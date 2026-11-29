@@ -24,11 +24,16 @@
 #include "../sensors/RvPointCloudCanvas.h"
 #include "../sensors/TactileCanvas.h"
 #ifndef DCTS_CUSTOMER_BUILD
+#include "../sensors/TactileGlyphs.h"
 #include "../sensors/TactileGloveCanvas.h"
+#include "../sensors/TactileGloveWidget.h"
+#include "../sensors/TactileProjection.h"
+#include "../sensors/TactileSceneAdapter.h"
 #endif
 #include "../sensors/RvCaptureCalibration.h"
 #include "../sensors/RvTunerWidget.h"
 #include <QApplication>
+#include <QButtonGroup>
 #include <QCheckBox>
 #include <QComboBox>
 #include <QDialog>
@@ -38,6 +43,7 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QElapsedTimer>
+#include <QEventLoop>
 #include <QFile>
 #include <QFileInfo>
 #include <QDir>
@@ -51,8 +57,14 @@
 #include <QProcess>
 #include <QPushButton>
 #include <QProgressBar>
+#include <QScrollArea>
+#include <QScrollBar>
 #include <QSpinBox>
+#include <QSplitter>
 #include <QSettings>
+#include <QSlider>
+#include <QTableWidget>
+#include <QToolButton>
 #include <QSet>
 #include <QTextStream>
 #include <QThread>
@@ -60,14 +72,610 @@
 #include <QToolBar>
 #include <QMouseEvent>
 #include <QWheelEvent>
+#include <QVector2D>
 #include <QtEndian>
+#include <algorithm>
 #include <cstring>
+#include <functional>
 #include <limits>
 
 namespace {
 void settle(int milliseconds){QElapsedTimer timer;timer.start();while(timer.elapsed()<milliseconds){QApplication::processEvents();QThread::msleep(5);}}
 
 #ifndef DCTS_CUSTOMER_BUILD
+void dragGlove(TactileGloveCanvas *scene, const QPoint &displacement, Qt::MouseButton button = Qt::LeftButton)
+{
+    const QPoint start = scene->rect().center();
+    const QPoint end = start + displacement;
+    QMouseEvent press(QEvent::MouseButtonPress, start, scene->mapToGlobal(start), button, button, Qt::NoModifier);
+    QMouseEvent move(QEvent::MouseMove, end, scene->mapToGlobal(end), Qt::NoButton, button, Qt::NoModifier);
+    QMouseEvent release(QEvent::MouseButtonRelease, end, scene->mapToGlobal(end), button, Qt::NoButton, Qt::NoModifier);
+    QApplication::sendEvent(scene, &press);
+    QApplication::sendEvent(scene, &move);
+    QApplication::sendEvent(scene, &release);
+}
+
+void sendGloveMouse(TactileGloveCanvas &view, QEvent::Type type, QPointF pos)
+{
+    const auto global = view.mapToGlobal(pos.toPoint());
+    QMouseEvent event(type, pos, global, Qt::LeftButton,
+                      type == QEvent::MouseButtonRelease ? Qt::NoButton : Qt::LeftButton, Qt::NoModifier);
+    QApplication::sendEvent(&view, &event);
+}
+
+void clickGlove(TactileGloveCanvas &view, QPointF pos, bool twice = false)
+{
+    sendGloveMouse(view, QEvent::MouseButtonPress, pos);
+    sendGloveMouse(view, QEvent::MouseButtonRelease, pos);
+    if (twice) {
+        sendGloveMouse(view, QEvent::MouseButtonDblClick, pos);
+        sendGloveMouse(view, QEvent::MouseButtonRelease, pos);
+    }
+}
+
+bool gloveInterpolatesOriginalReadings()
+{
+    using namespace tactileGlove;
+    ArrayReadings raw{}, baseline{};
+    for (int i = 0; i < PointsPerRegion; ++i) {
+        raw[i] = {double(i * 100), double(-i * 50), double(i - 5)};
+        baseline[i] = {100, -50, 10};
+    }
+    // I1 uses P1, P2, P6 and P7. I17 bisects P1 and P2 on the boundary.
+    return tactile::sameForce(samplePoint(raw, 24), raw[24])
+        && tactile::sameForce(samplePoint(raw, 25), {300, -150, -2})
+        && tactile::sameForce(samplePoint(raw, 41), {50, -25, -4.5})
+        && tactile::sameForce(displayPointForce(raw, baseline, 25, 150), {225, -112.5, -12})
+        && tactile::sameForce(displayPointForce(raw, raw, 48, 150), {});
+}
+
+bool gloveCoversPalmarSurfaces(QTextStream &out)
+{
+    using namespace tactileGlove;
+    bool ok = true;
+    for (const auto hand : {Hand::Left, Hand::Right}) {
+        const auto &mesh = model(hand);
+        const auto &coverage = fingerCoverage(hand);
+        int sparseTotal = 0, denseTotal = 0;
+        for (int f = 0; f < FingersPerHand; ++f) {
+            bool pointsOK = true;
+            QVector<int> sources;
+            for (int i = 0; i < RegionsPerHand; ++i) if (int(mesh.regions[i].finger) == f) sources.append(i);
+            const auto center = [&](int i) { return mesh.regions[i].points[PointsPerRegion / 2].position.toVector2D(); };
+            const auto axis = (center(sources.last()) - center(sources.first())).normalized();
+            const auto along = [&](int i) { return QVector2D::dotProduct(center(i), axis); };
+            // A linear XYZ field must be reproduced exactly between the arrays and clamped at either end.
+            const auto sum = [&](int i) -> tactile::Force {
+                const double x = along(i);
+                return {25 * x, -50 * x, 25 * (100 + x)};
+            };
+            int sparse = 0, dense = 0;
+            bool base = false, tip = false;
+            QSet<int> bridged;
+            for (const auto &row : coverage[f]) {
+                if (!sources.contains(row.lowerRegion) || !sources.contains(row.upperRegion)) return false;
+                const auto force = row.pointForce(sum(row.lowerRegion), sum(row.upperRegion));
+                dense += int(row.points.size());
+                if (!row.denseOnly) sparse += int(row.points.size());
+                for (const auto &point : row.points) {
+                    const auto xy = point.position.toVector2D();
+                    const float t = QVector2D::dotProduct(xy, axis);
+                    const double expected = std::clamp(t, along(sources.first()), along(sources.last()));
+                    pointsOK &= std::abs(force.x - expected) < 1e-3 && std::abs(force.y + 2 * expected) < 1e-3
+                        && std::abs(force.z - 100 - expected) < 1e-3 && std::abs(point.normal.lengthSquared() - 1) < 1e-4
+                        && point.normal.z() > 0;
+                    if (!row.denseOnly) {
+                        base |= t < along(sources.first());
+                        tip |= t > along(sources.last());
+                        if (row.upperWeight > .2f && row.upperWeight < .8f) bridged.insert(row.lowerRegion);
+                    }
+                    for (int region : sources) {
+                        const auto &p = mesh.regions[region].points;
+                        const auto column = (p[4].position - p[0].position).toVector2D();
+                        const auto alongPatch = (p[20].position - p[0].position).toVector2D();
+                        const auto delta = xy - center(region);
+                        pointsOK &= std::abs(QVector2D::dotProduct(delta, column.normalized())) > column.length() * .5f
+                            || std::abs(QVector2D::dotProduct(delta, alongPatch.normalized())) > alongPatch.length() * .5f;
+                    }
+                }
+            }
+            const bool fingerOK = pointsOK && base && tip && bridged.size() == sources.size() - 1
+                && sparse > 0 && dense > 1.75 * sparse && dense < 2.25 * sparse;
+            if (!fingerOK)
+                out << "Palmar finger " << fingerId(hand, Finger(f)) << ": valid points " << pointsOK
+                    << ", base " << base << ", tip " << tip << ", bridged " << bridged.size()
+                    << ", sparse " << sparse << ", dense " << dense << Qt::endl;
+            ok &= fingerOK;
+            sparseTotal += sparse;
+            denseTotal += dense;
+        }
+        out << "Glove palmar virtual points " << (hand == Hand::Left ? "left" : "right") << ": " << sparseTotal
+            << " at 25 per array, " << denseTotal << " at 49 per array" << Qt::endl;
+    }
+    return ok;
+}
+
+bool gloveAddsPointsOnlyOnFront(const QString &path, QTextStream &out, bool lowCost)
+{
+    using namespace tactileGlove;
+    auto *rendering = RenderingSettings::instance();
+    const bool previous = rendering->lowCostRendering();
+    const auto restore = qScopeGuard([&] { rendering->setLowCostRendering(previous); });
+    rendering->setLowCostRendering(lowCost);
+    TactileGloveCanvas view;
+    view.resize(800, 640);
+    Simulation simulation;
+    simulation.setPreset(Preset::Grip, 0);
+    simulation.tick(500'000'000, 5000);
+    view.setReadings(simulation.displayed(), simulation.baseline(), 0);
+    TactileGloveCanvas::Options options;
+    options.componentArrows = options.resultantArrows = false;
+    bool ok = true;
+    for (const bool dense : {false, true}) {
+        options.interpolated = dense;
+        for (const bool dots : {false, true}) {
+            options.dotMatrix = dots;
+            options.opacity = dots ? 0 : 1; // Also test orientation with the housing hidden.
+            options.fullFingerCoverage = false;
+            view.setOptions(options);
+            view.frontView();
+            const auto arrays = view.grab().toImage();
+            options.fullFingerCoverage = true;
+            view.setOptions(options);
+            const auto front = view.grab().toImage();
+            dragGlove(&view, {400, 0}); // Half a turn from the palm to the back.
+            const auto back = view.grab().toImage();
+            options.fullFingerCoverage = false;
+            view.setOptions(options);
+            const auto backArrays = view.grab().toImage();
+            const bool frontChanged = front != arrays, backMatches = back == backArrays;
+            out << "Palmar views " << (lowCost ? "low cost " : "standard ") << (dense ? 49 : 25) << (dots ? " dots" : " XYZ")
+                << ": front gained points " << frontChanged << ", back identical " << backMatches << Qt::endl;
+            ok &= frontChanged && backMatches;
+            if (lowCost && !dots) {
+                const auto prefix = path + (dense ? ".glove-palmar-49" : ".glove-palmar-25");
+                ok &= front.save(prefix + "-front.png") && back.save(prefix + "-back.png");
+            }
+        }
+    }
+    return ok;
+}
+
+bool measureGloveRefresh(QTimer *timer, QWidget *scene, QWidget *curve, int density, QTextStream &out)
+{
+    class PaintCount final : public QObject {
+    public:
+        int paints = 0;
+        bool eventFilter(QObject *, QEvent *event) override {
+            if (event->type() == QEvent::Paint) ++paints;
+            return false;
+        }
+    } sceneCount, curveCount;
+    if (!timer || !timer->isActive()) return false;
+    scene->installEventFilter(&sceneCount);
+    curve->installEventFilter(&curveCount);
+    QEventLoop run;
+    int frames = 0;
+    QObject::connect(timer, &QTimer::timeout, &run, [&] { ++frames; });
+    QElapsedTimer elapsed;
+    elapsed.start();
+    // Fill the ten-second history in the first pass; measure the denser view with a full chart.
+    QTimer::singleShot(density == 25 ? 11000 : 3000, Qt::PreciseTimer, &run, &QEventLoop::quit);
+    run.exec();
+    const double seconds = elapsed.nsecsElapsed() * 1e-9;
+    out << "Glove live, both hands, full coverage, " << density << " points per array, viewport "
+        << scene->width() << 'x' << scene->height() << ": " << frames / seconds << " samples/s, "
+        << sceneCount.paints / seconds << " scene paints/s, " << curveCount.paints / seconds << " curve paints/s" << Qt::endl;
+    return timer->interval() == 10 && timer->timerType() == Qt::PreciseTimer && frames > 0
+        && sceneCount.paints >= .85 * frames && curveCount.paints >= .85 * frames;
+}
+
+bool gloveBaseHasContinuousShading(const QImage &image, const TactileProjection &projection,
+                                   const tactileGlove::Region &proximal, QVector3D handOffset)
+{
+    auto along = proximal.points[22].position - proximal.points[2].position;
+    along.setZ(0);
+    along.normalize();
+    const QVector3D across(along.y(), -along.x(), 0);
+    // Cross the palm-to-finger transition below the first sensor row. A hard
+    // triangle boundary produces an abrupt step even when its edge is antialiased.
+    for (float lateral : {-3.f, 0.f, 3.f}) {
+        const auto start = handOffset + proximal.points[12].position + lateral * across;
+        int low = 255, high = 0, previous = -1;
+        for (int step = 0; step <= 46; ++step) {
+            const auto p = projection.project(start + (-18.f + .25f * step) * along).toPointF();
+            const auto pixel = (p * image.devicePixelRatio()).toPoint();
+            if (!image.rect().contains(pixel)) return false;
+            const int green = qGreen(image.pixel(pixel));
+            if (previous >= 0 && std::abs(green - previous) > 10) return false;
+            low = std::min(low, green);
+            high = std::max(high, green);
+            previous = green;
+        }
+        if (high - low < 12) return false;
+    }
+    return true;
+}
+
+bool gloveFocusesEachFinger(const QString &path, QTextStream &out)
+{
+    using namespace tactileGlove;
+    TactileGloveCanvas view;
+    view.resize(740, 720);
+    TactileGloveCanvas::Options options;
+    options.interpolated = true;
+    options.resultantArrows = options.componentArrows = false;
+    view.setOptions(options);
+    Simulation simulation;
+    simulation.setPreset(Preset::Grip, 0);
+    simulation.tick(670'000'000, 5000);
+    const auto &readings = simulation.displayed();
+    view.setReadings(readings, {}, 0);
+    int pickedArray = -1, pickedPoint = -1;
+    QObject::connect(&view, &TactileGloveCanvas::pointSelected, &view, [&](int array, int point) {
+        pickedArray = array;
+        pickedPoint = point;
+    });
+    for (const auto hand : {Hand::Left, Hand::Right}) {
+        const auto &glove = model(hand);
+        const auto other = hand == Hand::Right ? Hand::Left : Hand::Right;
+        const QVector3D offset((model(other).boundsSize.x() + 24) * (hand == Hand::Right ? .5f : -.5f), 0, 0);
+        for (int i = 0; i < RegionsPerHand; ++i) {
+            const auto &region = glove.regions[i];
+            if (region.segment != Segment::Proximal) continue;
+            view.frontView();
+            const auto before = view.grab().toImage();
+            const double overview = view.cameraDistance();
+            const TactileProjection wide(view.size(), {}, overview, 0, 0);
+            const auto gap = (region.points[12].position + glove.regions[i + 1].points[12].position) * .5f;
+            clickGlove(view, wide.project(gap + offset).toPointF(), true);
+            const auto failed = [&](const char *stage) {
+                out << "Finger " << int(hand) << '/' << int(region.finger) << ' ' << stage
+                    << ", overview " << overview << ", current " << view.cameraDistance() << Qt::endl;
+                return false;
+            };
+            if (std::abs(view.cameraDistance() - overview) > .01) return failed("jumped on entry");
+            settle(180);
+            const double midway = view.cameraDistance();
+            settle(390);
+            if (!(view.cameraDistance() < midway && midway < overview)) return failed("did not zoom through intermediate distance");
+            const auto image = view.grab().toImage();
+            const auto &bounds = glove.fingerBounds[int(region.finger)];
+            const auto target = (bounds.minimum + bounds.maximum) * .5f + offset;
+            const TactileProjection close(view.size(), target, view.cameraDistance(), 0, 0);
+            const auto location = [&](const SensorPoint &point) {
+                return close.project(point.position + point.normal * .45f + offset).toPointF();
+            };
+            const auto point = location(region.points[PointsPerRegion]);
+            pickedArray = pickedPoint = -1;
+            clickGlove(view, point);
+            if (pickedArray != arrayIndex(hand, i) || pickedPoint != PointsPerRegion) {
+                out << "Focused point mismatch " << int(hand) << '/' << i << " picked " << pickedArray << '/' << pickedPoint << Qt::endl;
+                return false;
+            }
+            if (hand == Hand::Right && region.finger == Finger::Middle) {
+                const auto peer = location(glove.regions[3].points[12]);
+                const auto pixel = [&](QPointF p) { return image.pixelColor((p * image.devicePixelRatio()).toPoint()); };
+                const auto selected = pixel(point), faded = pixel(peer);
+                if (!image.save(path + ".glove-finger-focus.png")) return failed("capture failed");
+                Readings flat{};
+                for (auto &array : flat) array.fill({0, 0, 1500});
+                view.setReadings(flat, {}, 0);
+                const auto uniform = view.grab().toImage();
+                if (!gloveBaseHasContinuousShading(uniform, close, region, offset)
+                    || !uniform.save(path + ".glove-finger-base.png")) return failed("abrupt palm-to-finger shading");
+                view.setReadings(readings, {}, 0);
+                const auto selectedColor = tactileGlyphs::forceColor(samplePoint(readings[arrayIndex(hand, i)], PointsPerRegion).z);
+                const auto peerColor = tactileGlyphs::forceColor(readings[arrayIndex(hand, 3)][12].z);
+                if (selected.rgb() != selectedColor.rgb() || faded == tactileGlyphs::Background
+                    || faded.green() >= peerColor.green() - 20) {
+                    out << "Digit colour " << selected.name() << " peer " << faded.name() << Qt::endl;
+                    return failed("unexpected foreground or context");
+                }
+                const auto focusedDistance = view.cameraDistance();
+                clickGlove(view, peer);
+                settle(150);
+                if (view.cameraDistance() <= focusedDistance) return failed("outside click waited to restore");
+                sendGloveMouse(view, QEvent::MouseButtonDblClick, peer);
+                sendGloveMouse(view, QEvent::MouseButtonRelease, peer);
+                settle(550);
+                const auto &indexBounds = glove.fingerBounds[int(Finger::Index)];
+                const TactileProjection retargeted(view.size(), (indexBounds.minimum + indexBounds.maximum) * .5f + offset,
+                                                   view.cameraDistance(), 0, 0);
+                const auto &indexPoint = glove.regions[3].points[12];
+                view.grab(); // Refresh picking geometry after the camera settles.
+                clickGlove(view, retargeted.project(indexPoint.position + indexPoint.normal * .45f + offset).toPointF());
+                if (pickedArray != arrayIndex(hand, 3) || pickedPoint != 12) return failed("retarget mismatch");
+            }
+            // A neighbouring fingertip can enter a viewport corner when the thumb is enlarged.
+            const auto current = view.grab().toImage();
+            QPointF background(-1, -1);
+            for (int y = 2; y < current.height() && background.x() < 0; y += 19)
+                for (int x = 2; x < current.width(); x += 19)
+                    if (current.pixelColor(x, y) == tactileGlyphs::Background) {
+                        background = QPointF(x, y) / current.devicePixelRatio();
+                        break;
+                    }
+            if (background.x() < 0) return failed("no empty background in frame");
+            clickGlove(view, background);
+            settle(570);
+            if (std::abs(view.cameraDistance() - overview) > .01 || view.grab().toImage() != before) return failed("did not restore original view");
+        }
+    }
+    return true;
+}
+
+bool gloveRestoresManualView()
+{
+    using namespace tactileGlove;
+    TactileGloveCanvas view;
+    view.resize(720, 720);
+    view.setHands(DisplayHands::Right);
+    view.frontView();
+    view.grab();
+    dragGlove(&view, {-40, 16});
+    dragGlove(&view, {18, -12}, Qt::MiddleButton);
+    const auto orbit = QQuaternion::fromEulerAngles(-7.2f, 18.f, 0);
+    const float scale = float(2 * view.cameraDistance() * TactileProjection::HalfFovTangent / view.height());
+    const auto target = orbit.rotatedVector(QVector3D(-18, -12, 0) * scale);
+    const auto center = view.rect().center();
+    QWheelEvent wheel(center, view.mapToGlobal(center), {}, {0, 120}, Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false);
+    QApplication::sendEvent(&view, &wheel);
+    const double distance = view.cameraDistance();
+    const auto before = view.grab().toImage();
+    const auto &glove = model(Hand::Right);
+    const TactileProjection wide(view.size(), target, distance, -7.2, 18.);
+    const auto tip = wide.project(glove.regions[7].points[12].position).toPointF();
+    clickGlove(view, tip, true);
+    settle(550);
+    if (view.cameraDistance() >= distance) return false;
+    const auto &bounds = glove.fingerBounds[int(Finger::Middle)];
+    const TactileProjection close(view.size(), (bounds.minimum + bounds.maximum) * .5f, view.cameraDistance(), 0, 0);
+    const auto palm = close.project(glove.regions[5].points[12].position - QVector3D(4, 21, 0)).toPointF();
+    const auto focused = view.grab().toImage();
+    if (!view.rect().contains(palm.toPoint()) || focused.pixelColor((palm * focused.devicePixelRatio()).toPoint()) == tactileGlyphs::Background)
+        return false;
+    clickGlove(view, palm);
+    settle(200);
+    const double returning = view.cameraDistance();
+    settle(380);
+    if (returning >= distance || distance != view.cameraDistance() || view.grab().toImage() != before) return false;
+    clickGlove(view, tip, true);
+    settle(130);
+    view.setHands(DisplayHands::Left);
+    const auto left = view.grab().toImage();
+    settle(550);
+    return view.grab().toImage() == left;
+}
+
+void measureGloveRendering(QTextStream &out, bool interpolated)
+{
+    using namespace tactileGlove;
+    TactileGloveCanvas view;
+    view.resize(720, 720);
+    view.frontView();
+    TactileGloveCanvas::Options options;
+    options.interpolated = interpolated;
+    view.setOptions(options);
+    Simulation simulation;
+    simulation.setPreset(Preset::Grip, 0);
+    QImage image(view.size() * view.devicePixelRatioF(), QImage::Format_RGB32);
+    image.setDevicePixelRatio(view.devicePixelRatioF());
+    for (const bool orbit : {false, true}) {
+        QVector<double> timings;
+        for (int frame = 0; frame < 37; ++frame) {
+            simulation.tick(frame * 33'000'000LL, 5000);
+            QElapsedTimer timer;
+            timer.start();
+            if (orbit) dragGlove(&view, {frame % 2 ? 12 : -12, 0});
+            view.setReadings(simulation.displayed(), simulation.baseline(), 150);
+            view.render(&image);
+            if (frame >= 5) timings.append(timer.nsecsElapsed() * 1e-6);
+        }
+        std::sort(timings.begin(), timings.end());
+        out << "Glove render " << (orbit ? "orbit" : "fixed") << ", " << (interpolated ? DensePointsPerRegion : PointsPerRegion)
+            << " points per array, " << image.width() << 'x' << image.height()
+            << " physical pixels, median " << timings[timings.size() / 2] << " ms" << Qt::endl;
+    }
+}
+
+bool hasSolidColor(const QImage &image, const QColor &color)
+{
+    const auto rgb = image.convertToFormat(QImage::Format_RGB32);
+    for (int y = 0; y < rgb.height(); ++y) {
+        const auto *row = reinterpret_cast<const QRgb *>(rgb.constScanLine(y));
+        if (std::find(row, row + rgb.width(), color.rgb()) != row + rgb.width()) return true;
+    }
+    return false;
+}
+
+void checkGloveTransitionOverlays(const std::function<void(const QString &, bool)> &check, const QString &path)
+{
+    using namespace tactileGlove;
+    TactileGloveCanvas view;
+    view.resize(620, 640);
+    view.setHands(DisplayHands::Right);
+    view.frontView();
+    TactileGloveCanvas::Options options;
+    options.interpolated = options.pointArrows = true;
+    view.setOptions(options);
+    Readings loaded{};
+    for (auto &array : loaded) array.fill({1700, -1300, 2000});
+    const auto loadedColor = tactileGlyphs::forceColor(2000);
+    const auto sensorsHidden = [&] {
+        // Both grabs happen in one event-loop turn, at exactly the same camera pose.
+        view.setReadings({}, {}, 0);
+        const auto unloadedImage = view.grab().toImage();
+        view.setReadings(loaded, {}, 0);
+        const auto loadedImage = view.grab().toImage();
+        return loadedImage == unloadedImage && !hasSolidColor(loadedImage, loadedColor)
+            && !hasSolidColor(unloadedImage, tactileGlyphs::forceColor(0));
+    };
+    // The joint is in the gap between physical arrays. Use its housing colour as the camera-alignment reference.
+    const auto before = view.grab().toImage();
+    options.fullFingerCoverage = true;
+    view.setOptions(options);
+    const auto &glove = model(Hand::Right);
+    const TactileProjection wide(view.size(), {}, view.cameraDistance(), 0, 0);
+    const auto joint = wide.project((glove.regions[5].points[12].position + glove.regions[6].points[12].position) * .5f).toPointF();
+    const auto wrist = wide.project({0, -.43f * glove.boundsSize.y(), 0}).toPointF();
+    clickGlove(view, joint, true);
+    const auto first = view.grab().toImage();
+    const auto sameSurface = [&](QPointF logical) {
+        const auto pixel = (logical * before.devicePixelRatio()).toPoint();
+        const auto expected = before.pixelColor(pixel);
+        return expected != tactileGlyphs::Background && std::abs(first.pixelColor(pixel).green() - expected.green()) <= 6;
+    };
+    check("GLOVE_ANIMATION_PREVIEW_ALIGNS_PALM_AND_FINGER_WITH_VIEWPORT", sameSurface(wrist) && sameSurface(joint));
+    const bool hiddenAtStart = sensorsHidden();
+    settle(170);
+    check("GLOVE_FOCUS_HIDES_ORIGINAL_INTERPOLATED_POINTS_AND_FORCE_ARROWS", hiddenAtStart && sensorsHidden());
+    view.grab().save(path + ".glove-focusing.png");
+    settle(500);
+    const auto focused = view.grab().toImage();
+    check("GLOVE_FOCUS_END_SHOWS_LATEST_READINGS", hasSolidColor(before, tactileGlyphs::forceColor(0))
+          && hasSolidColor(focused, loadedColor));
+    focused.save(path + ".glove-focused.png");
+
+    const auto &bounds = glove.fingerBounds[int(Finger::Middle)];
+    const TactileProjection close(view.size(), (bounds.minimum + bounds.maximum) * .5f, view.cameraDistance(), 0, 0);
+    const auto peer = close.project(glove.regions[3].points[12].position).toPointF();
+    clickGlove(view, peer, true);
+    settle(150);
+    check("GLOVE_RETARGET_HIDES_SENSOR_OVERLAYS", sensorsHidden());
+    settle(500);
+    check("GLOVE_RETARGET_END_SHOWS_SENSOR_OVERLAYS", hasSolidColor(view.grab().toImage(), loadedColor));
+
+    options.dotMatrix = true;
+    options.interpolated = false;
+    view.setOptions(options);
+    clickGlove(view, {2, 2});
+    settle(160);
+    check("GLOVE_RETURN_HIDES_DOT_MATRIX", sensorsHidden());
+    settle(500);
+    check("GLOVE_RETURN_END_SHOWS_DOT_MATRIX", hasSolidColor(view.grab().toImage(), loadedColor));
+    const auto wheel = [&] {
+        const auto center = view.rect().center();
+        QWheelEvent event(center, view.mapToGlobal(center), {}, {0, 120}, Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false);
+        const double distance = view.cameraDistance();
+        QApplication::sendEvent(&view, &event);
+        return view.cameraDistance() < distance && hasSolidColor(view.grab().toImage(), loadedColor);
+    };
+    check("GLOVE_MANUAL_WHEEL_KEEPS_SENSORS_VISIBLE", wheel());
+    const TactileProjection zoomed(view.size(), {}, view.cameraDistance(), 0, 0);
+    clickGlove(view, zoomed.project(glove.regions[7].points[12].position).toPointF(), true);
+    settle(100);
+    check("GLOVE_WHEEL_INTERRUPT_IMMEDIATELY_RESTORES_SENSORS", sensorsHidden() && wheel());
+}
+
+bool gloveUsesMagneticGlyphStyle(const QString &path)
+{
+    using namespace tactileGlove;
+    constexpr int regionIndex = 6;
+    constexpr int inspectedPoint = 24;
+    TactileGloveCanvas view;
+    view.resize(700, 760);
+    view.setHands(DisplayHands::Right);
+    dragGlove(&view, {-76, 38});
+    TactileSceneAdapter magnetic;
+    magnetic.setPalette(view.palette());
+    Readings readings{};
+    const int array = arrayIndex(Hand::Right, regionIndex);
+    readings[array][0] = {9000, 0, 0};
+    readings[array][12] = {0, 9000, 0};
+    readings[array][inspectedPoint] = {0, 0, 9000};
+    view.setReadings(readings, {}, 0);
+
+    TactileGloveCanvas::Options options;
+    options.gain = 10;
+    options.arrowWidth = 6;
+    options.componentArrows = options.resultantArrows = false;
+    view.setOptions(options);
+    const auto dots = view.grab().toImage();
+    view.setSelection(array, inspectedPoint, QStringLiteral("Right hand · Middle finger · Middle"));
+    const bool plainDots = dots == view.grab().toImage() && hasSolidColor(dots, magnetic.forceColor(9000));
+
+    options.pointArrows = true;
+    view.setOptions(options);
+    const auto point = view.grab().toImage();
+    options.pointArrows = false;
+    options.componentArrows = true;
+    view.setOptions(options);
+    const auto components = view.grab().toImage();
+    const QRect arrowArea(0, 0, components.width(), components.height() / 2);
+    options.componentArrows = false;
+    options.resultantArrows = true;
+    view.setOptions(options);
+    const auto resultant = view.grab().toImage();
+    options.pointArrows = options.componentArrows = true;
+    options.gain = 10;
+    options.arrowWidth = 1.5;
+    view.setOptions(options);
+    const bool captured = view.grab().save(path + ".glove-force-glyphs.png");
+
+    view.frontView();
+    const auto beforeClick = view.grab().toImage();
+    const auto &contact = model(Hand::Right).regions[regionIndex].points[inspectedPoint];
+    const TactileProjection projection(view.size(), {}, view.cameraDistance(), 0, 0);
+    const auto click = projection.project(contact.position).toPointF();
+    bool selected = false;
+    QObject::connect(&view, &TactileGloveCanvas::pointSelected, &view, [&](int clickedArray, int clickedPoint) {
+        selected = clickedArray == array && clickedPoint == inspectedPoint;
+    });
+    const auto global = view.mapToGlobal(click.toPoint());
+    QMouseEvent press(QEvent::MouseButtonPress, click, global, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+    QMouseEvent release(QEvent::MouseButtonRelease, click, global, Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+    QApplication::sendEvent(&view, &press);
+    QApplication::sendEvent(&view, &release);
+    const auto inspected = view.grab().toImage();
+    const QRect upper(0, 0, inspected.width(), inspected.height() / 2);
+    const bool inspectionOnly = selected && inspected != beforeClick && inspected.copy(upper) == beforeClick.copy(upper);
+    return plainDots && inspectionOnly && hasSolidColor(point, magnetic.textColor()) && hasSolidColor(resultant, magnetic.accent())
+        && std::all_of(std::begin(tactileGlyphs::AxisColors), std::end(tactileGlyphs::AxisColors),
+                       [&](const QColor &axis) { return hasSolidColor(components.copy(arrowArea), axis); }) && captured;
+}
+
+bool gloveUsesMagneticArrowScale()
+{
+    using namespace tactileGlove;
+    constexpr int region = 6, point = PointsPerRegion / 2;
+    constexpr double force = 9000;
+    TactileGloveCanvas view;
+    view.resize(700, 760);
+    view.setHands(DisplayHands::Right);
+    view.frontView();
+    Readings readings{};
+    readings[arrayIndex(Hand::Right, region)][point].x = force;
+    view.setReadings(readings, {}, 0);
+    TactileGloveCanvas::Options options;
+    options.componentArrows = options.resultantArrows = false;
+    options.arrowWidth = 3;
+    view.setOptions(options);
+    const auto dots = view.grab().toImage();
+    const auto &contact = model(Hand::Right).regions[region].points[point];
+    const auto axis = QVector3D::crossProduct({0, 1, 0}, contact.normal).normalized();
+    const auto anchor = contact.position + contact.normal * .45f;
+    const TactileProjection projection(view.size(), {}, view.cameraDistance(), 0, 0);
+    options.componentArrows = true;
+    for (double gain : {1., 3., 25.}) {
+        options.gain = gain;
+        view.setOptions(options);
+        const auto image = view.grab().toImage();
+        int edge = -1;
+        for (int y = 0; y < image.height(); ++y) {
+            for (int x = image.width() - 1; x > edge; --x) {
+                if (dots.pixel(x, y) == image.pixel(x, y)) continue;
+                edge = x;
+                break;
+            }
+        }
+        const double length = TactileSceneAdapter::componentArrow(force, 0, gain)["length"].toDouble();
+        const auto tip = projection.project(anchor + axis * float((length + 3) * tactileGlyphs::MillimetresPerUnit));
+        if (edge < 0 || std::abs(edge - tip.x() * image.devicePixelRatio()) > 2 * image.devicePixelRatio()) return false;
+    }
+    return true;
+}
+
 float firstGloveSurfaceAt(const tactileGlove::Model &glove, float x, float z)
 {
     float y = std::numeric_limits<float>::infinity();
@@ -111,14 +719,7 @@ bool gloveHasBlindCuffPocket(const tactileGlove::Model &glove)
 void orbitUnderGlove(TactileGloveCanvas *scene)
 {
     scene->frontView();
-    const QPoint start = scene->rect().center();
-    const QPoint end = start - QPoint(0, 188);
-    QMouseEvent press(QEvent::MouseButtonPress, start, scene->mapToGlobal(start), Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
-    QMouseEvent move(QEvent::MouseMove, end, scene->mapToGlobal(end), Qt::NoButton, Qt::LeftButton, Qt::NoModifier);
-    QMouseEvent release(QEvent::MouseButtonRelease, end, scene->mapToGlobal(end), Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
-    QApplication::sendEvent(scene, &press);
-    QApplication::sendEvent(scene, &move);
-    QApplication::sendEvent(scene, &release);
+    dragGlove(scene, {0, -188});
 }
 #endif
 }
@@ -269,70 +870,330 @@ int runPortSmokeTests(SensorMainWindow &window,LanguageManager &language,const Q
                     ++pointCount;
                 }
             }
-            patchLayout &= segments == std::array<int, 5>{5, 7, 7, 7, 5} && pointCount == 325;
+            patchLayout &= segments == std::array<int, 5>{5, 7, 7, 7, 5} && pointCount == 13 * 49;
         }
         check("GLOVE_PALM_POINT_LAYOUT", patchLayout);
+        check("GLOVE_INTERPOLATES_XYZ_FROM_NATIVE_POINTS_AND_BASELINE", gloveInterpolatesOriginalReadings());
+        check("GLOVE_PALMAR_COVERAGE_SPANS_EACH_FINGER_INTERPOLATES_OWN_ARRAYS_AND_DOUBLES_DENSITY",
+              gloveCoversPalmarSurfaces(out));
+        check("GLOVE_PALMAR_LOW_COST_RENDERING_PRESERVES_BACK_AT_BOTH_DENSITIES",
+              gloveAddsPointsOnlyOnFront(path, out, true));
+        check("GLOVE_PALMAR_STANDARD_RENDERING_PRESERVES_BACK_AT_BOTH_DENSITIES",
+              gloveAddsPointsOnlyOnFront(path, out, false));
         check("LEFT_GLOVE_HAS_OPEN_RIM_AND_BLIND_POCKET", gloveHasBlindCuffPocket(model(Hand::Left)));
         check("RIGHT_GLOVE_HAS_OPEN_RIM_AND_BLIND_POCKET", gloveHasBlindCuffPocket(model(Hand::Right)));
+        check("GLOVE_SHARES_MAGNETIC_DOTS_ARROWS_AND_POINT_INSPECTION", gloveUsesMagneticGlyphStyle(path));
+        check("GLOVE_ARROW_PROJECTION_MATCHES_MAGNETIC_GAIN_AND_CAP", gloveUsesMagneticArrowScale());
+        measureGloveRendering(out, false);
+        measureGloveRendering(out, true);
+        check("GLOVE_BOTH_HANDS_FOCUS_WITH_SMOOTH_BASE_FADE_RETARGET_AND_RESTORE", gloveFocusesEachFinger(path, out));
+        check("GLOVE_PALM_RESTORES_MANUAL_ORBIT_PAN_ZOOM_AND_HAND_SWITCH_CANCELS_FOCUS", gloveRestoresManualView());
+        checkGloveTransitionOverlays(check, path);
+        Simulation playable;
+        playable.setPreset(Preset::Grip, 0);
+        for (int i = 0; i <= 1010; ++i) playable.tick(i * 10'000'000LL, 5000);
+        check("GLOVE_100HZ_PRESERVES_TEN_SECONDS_OF_ORIGINAL_HISTORY", playable.history().size() == 1001
+              && playable.history().back().timeNs - playable.history().front().timeNs == 10'000'000'000);
+        playable.setPreset(Preset::Grip, 0);
+        const int gripArray = arrayIndex(Hand::Left, 3), gridCenter = PointsPerRegion / 2;
+        playable.tick(40'000'000, 5000);
+        const auto first = playable.latest()[gripArray][gridCenter];
+        playable.tick(340'000'000, 5000);
+        const auto trusted = playable.displayed()[gripArray][gridCenter];
+        check("GLOVE_SIMULATED_AXES_EVOLVE_BY_ARRAY_AND_HAND", !tactile::sameForce(first, trusted)
+            && !tactile::sameForce(trusted, playable.latest()[arrayIndex(Hand::Right, 3)][gridCenter])
+            && !tactile::sameForce(trusted, playable.latest()[gripArray + 1][gridCenter]));
+        playable.tick(650'000'000, 1);
+        check("GLOVE_JUMP_LIMIT_HOLDS_MODEL_HISTORY_BUT_UPDATES_TABLE", playable.holding() && playable.rejected() == 1
+            && playable.history().size() == 2 && tactile::sameForce(trusted, playable.displayed()[gripArray][gridCenter])
+            && !tactile::sameForce(trusted, playable.latest()[gripArray][gridCenter]));
+        playable.tare();
+        check("GLOVE_TARE_AND_XY_NOISE", playable.tared() && playable.history().empty()
+            && tactile::sameForce(displayForce(playable.displayed()[gripArray][gridCenter], playable.baseline()[gripArray][gridCenter], 150), {})
+            && tactile::sameForce(displayForce({100, 151, 34}, {}, 150), {0, 151, 34}));
+
         if (gloveDock) {
             const auto dockState = window.saveState(1);
             check("GLOVE_DOCK_HIDDEN_ON_FIRST_RUN", gloveDock->isHidden());
             gloveDock->toggleViewAction()->trigger();
             settle(80);
+            auto *gloveWidget = qobject_cast<TactileGloveWidget *>(gloveDock->widget());
             auto *scene = gloveDock->findChild<TactileGloveCanvas *>();
             auto *display = gloveDock->findChild<QPushButton *>("gloveDisplaySettings");
             auto *connection = gloveDock->findChild<QPushButton *>("gloveConnectionSettings");
             auto *connectButton = gloveDock->findChild<QPushButton *>("gloveConnect");
-            auto *hands = gloveDock->findChild<QComboBox *>("gloveHandSelection");
+            auto *hands = gloveDock->findChild<QButtonGroup *>("gloveHandSelection");
+            auto *fold = gloveDock->findChild<QToolButton *>("gloveFoldHands");
             auto *preset = gloveDock->findChild<QComboBox *>("gloveSimulationPreset");
+            auto *arrays = gloveDock->findChild<QComboBox *>("gloveArraySelection");
+            auto *table = gloveDock->findChild<QTableWidget *>("gloveArrayValues");
+            auto *curve = gloveDock->findChild<QWidget *>("gloveForceCurves");
+            auto *curveTotal = gloveDock->findChild<QPushButton *>("glovePlotResultant");
             check("GLOVE_OPENS_FROM_VIEW_MENU", gloveDock->isVisible() && scene && scene->isVisible());
             check("GLOVE_SETTINGS_DEFAULT_AND_CONNECTION_PLACEHOLDER", display && !display->isChecked()
                 && connection && connection->isChecked() && connectButton && !connectButton->isEnabled());
-            check("GLOVE_HAND_AND_PRESET_CONTROLS", hands && hands->count() == 3 && hands->currentIndex() == 2
-                && preset && preset->count() == 4 && preset->currentIndex() == 1);
-            if (scene && display && hands && preset) {
-                // Floating gives fixed-size snapshots while exercising the same dock and controls.
+            check("GLOVE_HAND_CARDS_AND_PRESET_CONTROLS", hands && hands->buttons().size() == 3 && hands->checkedId() == int(DisplayHands::Both)
+                && fold && preset && preset->count() == 4 && preset->currentIndex() == int(Preset::FingertipContact));
+            check("GLOVE_BOTH_HANDS_HAVE_26_ARRAYS_WITH_25_POINTS_EACH", arrays && arrays->count() == 26
+                && arrays->itemData(0) == arrayIndex(Hand::Left, 0) && arrays->itemData(13) == arrayIndex(Hand::Right, 0)
+                && table && table->rowCount() == 25 && table->item(24, 0)->text() == QStringLiteral("P25") && curve && curveTotal);
+            if (gloveWidget && scene && display && connection && hands && fold && preset && arrays && table && curve && curveTotal) {
                 const auto previousLanguage = language.language();
                 language.setLanguage(LanguageManager::Language::SimplifiedChinese, false);
                 gloveDock->setFloating(true);
-                gloveDock->resize(860, 690);
-                display->click();
-                settle(100);
+                gloveDock->resize(1150, 810);
+                settle(150);
+                auto *bothButton = hands->button(int(DisplayHands::Both));
+                auto *leftButton = hands->button(int(DisplayHands::Left));
+                auto *rightButton = hands->button(int(DisplayHands::Right));
                 check("GLOVE_CHINESE_CONTROLS", gloveDock->windowTitle() == QStringLiteral("触觉手套")
-                    && display->text() == QStringLiteral("显示设置") && hands->currentText() == QStringLiteral("双手"));
+                    && display->text() == QStringLiteral("显示设置") && bothButton->text() == QStringLiteral("双手"));
+                fold->click();
+                check("GLOVE_CARD_RAIL_FOLDS_WITHOUT_CHANGING_SELECTION", bothButton->isHidden()
+                    && leftButton->isHidden() && rightButton->isHidden() && hands->checkedId() == int(DisplayHands::Both));
+                fold->click();
                 const double pairDistance = scene->cameraDistance();
+                preset->setCurrentIndex(int(Preset::Grip));
+                arrays->setCurrentIndex(arrays->findData(arrayIndex(Hand::Right, 5)));
+                table->selectRow(gridCenter);
+                const QString before = table->item(gridCenter, 3)->text();
+                const auto firstPlot = curve->grab().toImage();
                 const auto active = scene->grab().toImage();
-                preset->setCurrentIndex(static_cast<int>(Preset::Rest));
-                const auto idle = scene->grab().toImage();
-                check("GLOVE_PRESET_CHANGES_RENDER_WITHOUT_REFITTING", !active.isNull() && !idle.isNull()
-                    && active != idle && scene->cameraDistance() == pairDistance);
-                preset->setCurrentIndex(static_cast<int>(Preset::FingertipContact));
+                settle(730);
+                check("GLOVE_ANIMATES_SCENE_VALUES_AND_CURVE_IN_PLACE",
+                    table->item(gridCenter, 3)->text() != before && firstPlot != curve->grab().toImage()
+                    && active != scene->grab().toImage() && std::abs(scene->cameraDistance() - pairDistance) < 1.);
+                settle(1700);
+                curveTotal->click();
+                check("GLOVE_CURVE_SWITCHES_TO_SELECTED_ARRAY_RESULTANT", curveTotal->isChecked() && table->rowCount() == 25);
+                curveTotal->click();
                 check("GLOVE_BOTH_HANDS_SCREENSHOT", gloveDock->grab().save(path + ".glove-both.png"));
-                hands->setCurrentIndex(static_cast<int>(DisplayHands::Left));
+
+                leftButton->click();
+                settle(180);
                 const double leftDistance = scene->cameraDistance();
-                preset->setCurrentIndex(static_cast<int>(Preset::Grip));
                 const auto left = scene->grab().toImage();
+                check("GLOVE_LEFT_CARD_SHOWS_13_LEFT_ARRAYS", arrays->count() == 13
+                    && arrays->currentData().toInt() == arrayIndex(Hand::Left, 5));
                 check("GLOVE_LEFT_HAND_SCREENSHOT", gloveDock->grab().save(path + ".glove-left.png"));
-                hands->setCurrentIndex(static_cast<int>(DisplayHands::Right));
+                rightButton->click();
+                settle(180);
                 const double rightDistance = scene->cameraDistance();
                 const auto right = scene->grab().toImage();
-                preset->setCurrentIndex(static_cast<int>(Preset::Pinch));
+                check("GLOVE_RIGHT_CARD_SHOWS_13_RIGHT_ARRAYS", arrays->count() == 13
+                    && arrays->currentData().toInt() == arrayIndex(Hand::Right, 5));
+                preset->setCurrentIndex(int(Preset::Pinch));
                 check("GLOVE_RIGHT_HAND_SCREENSHOT", gloveDock->grab().save(path + ".glove-right.png"));
-                hands->setCurrentIndex(static_cast<int>(DisplayHands::Both));
+                bothButton->click();
                 check("GLOVE_HAND_SWITCH_REFITS_VIEW", pairDistance > leftDistance && pairDistance > rightDistance
-                    && scene->cameraDistance() == pairDistance && !left.isNull() && !right.isNull() && left != right);
+                    && arrays->count() == 26 && std::abs(scene->cameraDistance() - pairDistance) < 1.
+                    && !left.isNull() && !right.isNull() && left != right);
+
+                auto *mode = gloveDock->findChild<QComboBox *>("gloveDisplayMode");
+                auto *density = gloveDock->findChild<QComboBox *>("gloveDensity");
+                auto *coverage = gloveDock->findChild<QPushButton *>("gloveFullFingerCoverage");
+                auto *frameTimer = gloveDock->findChild<QTimer *>("gloveFrameTimer");
+                auto *reverse = gloveDock->findChild<QPushButton *>("gloveReverseZArrows");
+                auto *pointArrows = gloveDock->findChild<QPushButton *>("glovePointArrows");
+                auto *resultant = gloveDock->findChild<QPushButton *>("gloveResultantArrows");
+                auto *components = gloveDock->findChild<QPushButton *>("gloveComponentArrows");
+                auto *showStatus = gloveDock->findChild<QPushButton *>("gloveShowStatus");
+                auto *hideReadings = gloveDock->findChild<QPushButton *>("gloveHideReadings");
+                auto *opacity = gloveDock->findChild<QSlider *>("gloveModelOpacity");
+                auto *gain = gloveDock->findChild<QDoubleSpinBox *>("gloveArrowGain");
+                auto *width = gloveDock->findChild<QDoubleSpinBox *>("gloveArrowWidthGain");
+                auto *resultantSize = gloveDock->findChild<QDoubleSpinBox *>("gloveResultantSizeGain");
+                auto *settingsPanel = gloveDock->findChild<QWidget *>("gloveDisplayPanel");
+                auto *detailsScroll = gloveDock->findChild<QScrollArea *>("gloveDetailsScroll");
+                auto *splitter = gloveDock->findChild<QSplitter *>("gloveContentSplitter");
+                auto *magnetic = window.tactile()->display();
+                auto *magneticGain = magnetic->findChild<QDoubleSpinBox *>("tactileArrowGain");
+                auto *magneticWidth = magnetic->findChild<QDoubleSpinBox *>("tactileArrowWidthGain");
+                auto *magneticResultant = magnetic->findChild<QDoubleSpinBox *>("tactileResultantSizeGain");
+                check("GLOVE_DISPLAY_SETTINGS_INCLUDE_NATIVE_AND_INTERPOLATED_GRIDS", mode && density && density->isEnabled()
+                    && density->count() == 2 && coverage && !coverage->isChecked() && reverse && pointArrows && resultant && components
+                    && showStatus && hideReadings && opacity && gain && width && resultantSize && settingsPanel && detailsScroll && splitter);
+                check("MAGNETIC_GAIN_CONTROLS_AVAILABLE", magneticGain && magneticWidth && magneticResultant);
+                if (mode && density && coverage && reverse && pointArrows && resultant && components && showStatus && hideReadings && opacity && gain && width && resultantSize
+                    && settingsPanel && detailsScroll && splitter && magneticGain && magneticWidth && magneticResultant) {
+                    const auto controls = gloveWidget->findChildren<QWidget *>();
+                    check("GLOVE_REMOVES_HOVER_GUIDES_AND_KEEPS_ACCESSIBLE_CONTROL_NAMES",
+                          std::all_of(controls.begin(), controls.end(), [](const auto *w) { return w->toolTip().isEmpty(); })
+                          && !fold->accessibleName().isEmpty() && coverage->accessibleName() == QStringLiteral("整指覆盖"));
+                    preset->setCurrentIndex(int(Preset::Grip));
+                    coverage->setChecked(true);
+                    settle(120);
+                    check("GLOVE_100HZ_SAMPLE_SCENE_AND_CURVE_WITH_25_POINT_COVERAGE", measureGloveRefresh(frameTimer, scene, curve, 25, out));
+                    density->setCurrentIndex(1);
+                    settle(120);
+                    check("GLOVE_100HZ_SAMPLE_SCENE_AND_CURVE_WITH_49_POINT_COVERAGE", measureGloveRefresh(frameTimer, scene, curve, 49, out));
+                    density->setCurrentIndex(0);
+                    coverage->setChecked(false);
+                    display->click();
+                    settle(80);
+                    gloveWidget->setRenderingActive(false);
+                    curveTotal->setChecked(true);
+                    const auto chartValues = [&] {
+                        QStringList values;
+                        for (auto *label : gloveWidget->findChildren<QLabel *>()) {
+                            const auto text = label->text();
+                            if (text.startsWith("X ") || text.startsWith("Y ") || text.startsWith("Z ")) values.append(text);
+                        }
+                        return values;
+                    };
+                    const auto nativeResultant = chartValues();
+                    const auto nativeScene = scene->grab().toImage();
+                    density->setCurrentIndex(1);
+                    check("GLOVE_49_POINT_SCENE_AND_TABLE_PRESERVE_NATIVE_RESULTANT", scene->options().interpolated
+                        && table->rowCount() == 49 && table->item(25, 0)->text() == QStringLiteral("I1")
+                        && table->item(48, 0)->text() == QStringLiteral("I24") && nativeScene != scene->grab().toImage()
+                        && nativeResultant.size() == 3 && nativeResultant == chartValues()
+                        && QSettings().value("tactileGlove/display/pointsPerArray").toInt() == 49);
+                    const auto arrayOnly = scene->grab().toImage();
+                    coverage->setChecked(true);
+                    const auto full49 = scene->grab().toImage();
+                    check("GLOVE_COVERAGE_ONLY_ADDS_DISPLAY_POINTS", scene->options().fullFingerCoverage && full49 != arrayOnly
+                          && table->rowCount() == 49 && arrays->count() == 26 && nativeResultant == chartValues()
+                          && QSettings().value("tactileGlove/display/gloveFullFingerCoverage").toBool());
+                    full49.save(path + ".glove-full-49.png");
+                    density->setCurrentIndex(0);
+                    const auto full25 = scene->grab().toImage();
+                    check("GLOVE_COVERAGE_DENSITY_SWITCH_PRESERVES_NATIVE_READINGS", full25 != nativeScene && full25 != full49
+                          && scene->options().fullFingerCoverage && table->rowCount() == 25 && nativeResultant == chartValues());
+                    full25.save(path + ".glove-full-25.png");
+                    coverage->setChecked(false);
+                    check("GLOVE_DISABLING_COVERAGE_RESTORES_ARRAYS_ONLY", scene->grab().toImage() == nativeScene);
+                    density->setCurrentIndex(1);
+                    curveTotal->setChecked(false);
+                    table->selectRow(48);
+                    const auto denseCurve = curve->grab().toImage();
+                    table->selectRow(25);
+                    check("GLOVE_INTERPOLATED_POINTS_SELECT_DISTINCT_CURVES", denseCurve != curve->grab().toImage());
+                    table->selectRow(48);
+                    density->setCurrentIndex(0);
+                    check("GLOVE_COLLAPSES_SELECTION_TO_NATIVE_POINT", table->rowCount() == 25 && table->currentRow() == 24
+                        && !scene->options().interpolated);
+                    const auto sameGainControl = [](const QDoubleSpinBox *a, const QDoubleSpinBox *b) {
+                        return a->minimum() == b->minimum() && a->maximum() == b->maximum()
+                            && a->singleStep() == b->singleStep() && a->decimals() == b->decimals()
+                            && a->size() == b->size() && a->toolTip().isEmpty() && !b->toolTip().isEmpty();
+                    };
+                    check("GLOVE_GAIN_CONTROL_FORMAT_MATCHES_MAGNETIC", sameGainControl(gain, magneticGain)
+                        && sameGainControl(width, magneticWidth) && sameGainControl(resultantSize, magneticResultant));
+                    const double savedMagneticGain = magneticGain->value(), savedMagneticWidth = magneticWidth->value();
+                    const double savedMagneticResultant = magneticResultant->value();
+                    const double savedGloveGain = gain->value(), savedGloveWidth = width->value(), savedGloveResultant = resultantSize->value();
+                    magneticGain->setValue(7.5);
+                    magneticWidth->setValue(2.3);
+                    magneticResultant->setValue(3.2);
+                    check("MAGNETIC_GAIN_EDITS_ARE_LOCAL_TO_ITS_MODULE", gain->value() == savedGloveGain
+                        && width->value() == savedGloveWidth && resultantSize->value() == savedGloveResultant);
+                    const auto originalDrawing = scene->grab().toImage();
+                    pointArrows->setChecked(true);
+                    components->setChecked(false);
+                    resultant->setChecked(false);
+                    reverse->setChecked(true);
+                    opacity->setValue(73);
+                    gain->setValue(2.);
+                    width->setValue(1.5);
+                    resultantSize->setValue(1.8);
+                    QSettings preferences;
+                    check("GLOVE_GAIN_EDITS_AND_PREFERENCES_ARE_MODULE_LOCAL", magneticGain->value() == 7.5
+                        && magneticWidth->value() == 2.3 && magneticResultant->value() == 3.2
+                        && preferences.value("tactile/display/arrowGain").toDouble() == 7.5
+                        && preferences.value("tactile/display/arrowWidthGain").toDouble() == 2.3
+                        && preferences.value("tactile/display/resultantSizeGain").toDouble() == 3.2
+                        && preferences.value("tactileGlove/display/gloveArrowGain").toDouble() == 2
+                        && preferences.value("tactileGlove/display/gloveArrowWidthGain").toDouble() == 1.5
+                        && preferences.value("tactileGlove/display/gloveResultantSizeGain").toDouble() == 1.8);
+                    magneticGain->setValue(savedMagneticGain);
+                    magneticWidth->setValue(savedMagneticWidth);
+                    magneticResultant->setValue(savedMagneticResultant);
+                    const auto &options = scene->options();
+                    check("GLOVE_FORCE_SETTINGS_UPDATE_SCENE", options.pointArrows && !options.componentArrows && !options.resultantArrows
+                        && options.reverseZ && options.opacity == .73 && options.gain == 2. && options.arrowWidth == 1.5
+                        && options.resultantSize == 1.8 && originalDrawing != scene->grab().toImage());
+                    scene->frontView();
+                    const double arrowFit = scene->cameraDistance();
+                    mode->setCurrentIndex(1);
+                    check("GLOVE_DOT_MATRIX_DISABLES_FORCE_ARROW_OPTIONS", scene->options().dotMatrix
+                        && !pointArrows->isEnabled() && !components->isEnabled() && !resultant->isEnabled()
+                        && scene->cameraDistance() > arrowFit);
+                    mode->setCurrentIndex(0);
+                    showStatus->setChecked(true);
+                    const auto *status = gloveDock->findChild<QLabel *>("gloveSimulationStatus");
+                    check("GLOVE_STATUS_IDENTIFIES_SIMULATION", status && !status->isHidden()
+                        && status->text().contains(QStringLiteral("模拟数据")));
+                    hideReadings->setChecked(true);
+                    check("GLOVE_HIDES_ARRAY_CURVE_AND_VALUES_TOGETHER", !curve->isVisible() && !table->isVisible());
+                    connection->setChecked(false);
+                    showStatus->setChecked(false);
+                    gloveDock->resize(1150, 1060);
+                    settle(110);
+                    const auto top = settingsPanel->mapTo(detailsScroll->widget(), QPoint()).y();
+                    const auto controlY = [&](const QWidget *control) { return control->mapTo(settingsPanel, QPoint()).y(); };
+                    check("GLOVE_HIDDEN_READINGS_LEAVE_SETTINGS_AT_CONTENT_HEIGHT", settingsPanel->isVisible() && top == 0
+                        && settingsPanel->height() <= settingsPanel->sizeHint().height() + 2
+                        && detailsScroll->viewport()->height() >= settingsPanel->height() + 120
+                        && controlY(resultant) == controlY(components) && controlY(pointArrows) == controlY(showStatus));
+                    check("GLOVE_SETTINGS_ONLY_PANE_DEFAULTS_TO_CONTENT_WIDTH", settingsPanel->width() <= settingsPanel->sizeHint().width() + 40
+                        && detailsScroll->horizontalScrollBar()->maximum() == 0);
+                    check("GLOVE_COMPACT_DISPLAY_SETTINGS_SCREENSHOT", gloveDock->grab().save(path + ".glove-compact-settings.png"));
+                    display->setChecked(false);
+                    settle(30);
+                    check("GLOVE_HIDING_ALL_SIDEBAR_PANELS_LEAVES_ONLY_THE_HAND_CARDS", detailsScroll->isHidden() && !bothButton->isHidden());
+                    connection->setChecked(true);
+                    settle(30);
+                    display->setChecked(true);
+                    settle(30);
+                    check("GLOVE_REOPENED_DISPLAY_SETTINGS_FIT_WITH_READINGS_HIDDEN", settingsPanel->isVisible()
+                        && detailsScroll->horizontalScrollBar()->maximum() == 0);
+                    connection->setChecked(false);
+                    gloveDock->resize(620, 960);
+                    settle(70);
+                    check("GLOVE_NARROW_DOCK_STACKS_VIEW_AND_SETTINGS", splitter->orientation() == Qt::Vertical);
+                    gloveDock->resize(1150, 960);
+                    const int maximumHeight = detailsScroll->maximumHeight();
+                    detailsScroll->setMaximumHeight(260);
+                    settle(70);
+                    auto *editor = gain->findChild<QLineEdit *>();
+                    auto *scrollbar = detailsScroll->verticalScrollBar();
+                    if (editor) editor->setFocus(Qt::OtherFocusReason);
+                    scrollbar->setValue(0);
+                    if (editor) {
+                        const auto center = editor->rect().center();
+                        QWheelEvent wheel(center, editor->mapToGlobal(center), {}, QPoint(0, -120),
+                            Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false);
+                        QApplication::sendEvent(editor, &wheel);
+                    }
+                    const bool wheelScroll = editor && gain->value() == 2. && scrollbar->value() > 0
+                        && splitter->orientation() == Qt::Horizontal;
+                    if (!wheelScroll) out << "Glove settings viewport " << detailsScroll->viewport()->width() << 'x'
+                        << detailsScroll->viewport()->height() << ", scrollbar " << scrollbar->value() << '/'
+                        << scrollbar->maximum() << ", gain " << gain->value() << Qt::endl;
+                    check("GLOVE_WHEEL_SCROLLS_SETTINGS_INSTEAD_OF_EDITING_A_FOCUSED_GAIN", wheelScroll);
+                    scrollbar->setValue(0);
+                    detailsScroll->setMaximumHeight(maximumHeight);
+                    hideReadings->setChecked(false);
+                    gloveDock->resize(1150, 810);
+                    settle(160);
+                    check("GLOVE_DISPLAY_SETTINGS_SCREENSHOT", gloveDock->grab().save(path + ".glove-settings.png"));
+                    display->setChecked(false);
+                    gloveWidget->setRenderingActive(true);
+                }
+
                 orbitUnderGlove(scene);
                 const auto cuffs = scene->grab().toImage();
                 check("GLOVE_BOTH_CUFFS_ROTATE_INTO_VIEW", !cuffs.isNull() && cuffs != active
                     && gloveDock->grab().save(path + ".glove-cuffs.png"));
-                hands->setCurrentIndex(static_cast<int>(DisplayHands::Right));
+                rightButton->click();
                 orbitUnderGlove(scene);
                 const QPoint center = scene->rect().center();
                 QWheelEvent zoom(center, scene->mapToGlobal(center), {}, QPoint(0, 240),
                                  Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false);
                 QApplication::sendEvent(scene, &zoom);
                 check("GLOVE_CUFF_DETAIL_SCREENSHOT", gloveDock->grab().save(path + ".glove-cuff-detail.png"));
-                hands->setCurrentIndex(static_cast<int>(DisplayHands::Both));
+                bothButton->click();
                 language.setLanguage(previousLanguage, false);
             }
             gloveDock->setFloating(false);

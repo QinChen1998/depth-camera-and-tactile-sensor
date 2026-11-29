@@ -122,6 +122,7 @@
     <ClCompile Include="sensors\TactileFrame.cpp"/>
     <ClCompile Include="sensors\TactileSceneAdapter.cpp"/>
     <ClCompile Include="sensors\TactileCanvas.cpp"/>
+    <ClCompile Include="sensors\TactileGlyphs.cpp"/>
     <ClCompile Include="sensors\TactileMesh.cpp"/>
     <ClCompile Include="sensors\TactileSerialSource.cpp"/>
     <ClCompile Include="sensors\TactileAutoZero.cpp"/>
@@ -183,7 +184,10 @@
     <QtMoc Include="sensors\TactileSceneAdapter.h"/>
     <QtMoc Include="sensors\TactileCanvas.h"/>
     <ClInclude Include="sensors\TactileMesh.h"/>
+    <ClInclude Include="sensors\TactilePlot.h"/>
+    <ClInclude Include="sensors\TactileViewControls.h"/>
     <ClInclude Include="sensors\TactileProjection.h"/>
+    <ClInclude Include="sensors\TactileGlyphs.h"/>
     <QtMoc Include="sensors\TactileSerialSource.h"/>
     <ClInclude Include="sensors\TactileSurfaceModel.h"/>
     <QtMoc Include="sensors\TactileVisualizationWidget.h"/>
@@ -195,6 +199,7 @@
   </ItemGroup>
   <ItemGroup Condition="'$(DctsEdition)' == 'Normal'">
     <ClCompile Include="sensors\TactileGloveCanvas.cpp"/>
+    <ClCompile Include="sensors\TactileGloveCoverage.cpp"/>
     <ClCompile Include="sensors\TactileGloveModel.cpp"/>
     <ClCompile Include="sensors\TactileGloveWidget.cpp"/>
     <ClInclude Include="sensors\TactileGloveModel.h"/>

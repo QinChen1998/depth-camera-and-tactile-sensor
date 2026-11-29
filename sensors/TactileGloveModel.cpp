@@ -1,4 +1,6 @@
 #include "TactileGloveModel.h"
+#include "TactileGlyphs.h"
+#include "TactileHistory.h"
 #include "TactileMesh.h"
 
 #include <QFile>
@@ -37,6 +39,42 @@ const std::array<Patch, RegionsPerHand> Patches{{
     {Finger::Little, Segment::Tip,      {79, 203},    {.44f, .90f},   9, 13},
 }};
 
+// Half-grid coordinates give four equally weighted neighbours at a cell centre
+// and two (each repeated twice) at an edge midpoint.
+constexpr std::array<int, 4> neighbours(int row, int col)
+{
+    const int upper = row / 2 * GridSide, lower = (row + 1) / 2 * GridSide;
+    return {upper + col / 2, upper + (col + 1) / 2, lower + col / 2, lower + (col + 1) / 2};
+}
+
+constexpr auto interpolationLayout()
+{
+    std::array<std::array<int, 4>, InterpolatedPoints> layout{};
+    int i = 0;
+    for (int row = 0; row < GridSide - 1; ++row)
+        for (int col = 0; col < GridSide - 1; ++col)
+            layout[i++] = neighbours(2 * row + 1, 2 * col + 1);
+    constexpr int last = 2 * (GridSide - 1);
+    for (const int mid : {1, last - 1}) {
+        layout[i++] = neighbours(0, mid);
+        layout[i++] = neighbours(last, mid);
+        layout[i++] = neighbours(mid, 0);
+        layout[i++] = neighbours(mid, last);
+    }
+    return layout;
+}
+
+constexpr auto Interpolation = interpolationLayout();
+
+template<class Read>
+tactile::Force sample(int point, Read read)
+{
+    if (point < PointsPerRegion) return read(point);
+    tactile::Force sum;
+    for (int index : Interpolation[point - PointsPerRegion]) sum += read(index);
+    return {sum.x * .25, sum.y * .25, sum.z * .25};
+}
+
 bool placeRegion(const Model &model, const Patch &patch, Hand hand, Region &region)
 {
     region.finger = patch.finger;
@@ -53,6 +91,11 @@ bool placeRegion(const Model &model, const Patch &patch, Hand hand, Region &regi
                 + across * (patch.width * (float(column) / (GridSide - 1) - .5f));
             region.points[row * GridSide + column].position = {mirror * p.x(), p.y(), -std::numeric_limits<float>::infinity()};
         }
+    }
+    for (int i = 0; i < InterpolatedPoints; ++i) {
+        QVector2D xy;
+        for (int index : Interpolation[i]) xy += region.points[index].position.toVector2D();
+        region.points[PointsPerRegion + i].position = QVector3D(xy * .25f, -std::numeric_limits<float>::infinity());
     }
 
     for (qsizetype i = 0; i < model.indices.size(); i += 3) {
@@ -83,6 +126,71 @@ bool placeRegion(const Model &model, const Patch &patch, Hand hand, Region &regi
     });
 }
 
+// Use the proximal and tip array centres to label the full thickness of each
+// digit. The proximal cutoff leaves the palm and the space between digits free.
+void labelFingers(Model &model, Hand hand, const QVector3D &center)
+{
+    struct Digit { QVector2D root, tip, axis; float width = 0; };
+    std::array<Digit, FingersPerHand> digits;
+    for (const auto &patch : Patches) {
+        auto &digit = digits[int(patch.finger)];
+        if (patch.segment == Segment::Proximal) {
+            digit.root = patch.center - patch.along.normalized() * 12.f;
+            digit.width = patch.width + 3.f;
+        } else if (patch.segment == Segment::Tip) {
+            digit.tip = patch.center + patch.along.normalized() * 14.f;
+        }
+    }
+    const float inf = std::numeric_limits<float>::infinity();
+    for (int f = 0; f < FingersPerHand; ++f) {
+        digits[f].axis = (digits[f].tip - digits[f].root).normalized();
+        model.fingerBounds[f] = {{inf, inf, inf}, {-inf, -inf, -inf}};
+    }
+    const auto classify = [&](QVector3D p) -> FingerVertex {
+        auto xy = (p + center).toVector2D();
+        if (hand == Hand::Left) xy.setX(-xy.x());
+        float closest = inf;
+        int finger = -1;
+        float depthAlongFinger = 0;
+        for (int f = 0; f < FingersPerHand; ++f) {
+            const auto &digit = digits[f];
+            const auto delta = xy - digit.root;
+            const float along = QVector2D::dotProduct(delta, digit.axis);
+            if (along < 0 || QVector2D::dotProduct(xy - digit.tip, digit.axis) > 0) continue;
+            const float across = std::abs(delta.x() * digit.axis.y() - delta.y() * digit.axis.x());
+            if (across < digit.width && across < closest) {
+                closest = across;
+                finger = f;
+                depthAlongFinger = along;
+            }
+        }
+        if (finger < 0) return {};
+        // Distance inside a rounded finger base, in millimetres. Widen the
+        // transition at the palm and keep the free sides of the digit crisp.
+        const float radius = digits[finger].width;
+        const float inset = radius - std::hypot(closest, std::max(0.f, radius - depthAlongFinger));
+        const float feather = std::clamp(12.f - .45f * depthAlongFinger, 2.f, 12.f);
+        const float t = std::clamp(inset / feather, 0.f, 1.f);
+        return {quint8(fingerId(hand, Finger(finger))), quint8(qRound(255 * t * t * (3 - 2 * t)))};
+    };
+    model.vertexFingers.reserve(model.vertices.size());
+    for (const auto &vertex : model.vertices) model.vertexFingers.append(classify(vertex));
+    model.faceFingers.reserve(model.indices.size() / 3);
+    for (qsizetype i = 0; i < model.indices.size(); i += 3) {
+        const auto &a = model.vertices[model.indices[i]], &b = model.vertices[model.indices[i + 1]],
+                   &c = model.vertices[model.indices[i + 2]];
+        const auto id = classify((a + b + c) / 3.f).id;
+        model.faceFingers.append(id);
+        if (!id) continue;
+        const int finger = (id - 1) % FingersPerHand;
+        auto &bounds = model.fingerBounds[finger];
+        for (int axis = 0; axis < 3; ++axis) {
+            bounds.minimum[axis] = std::min({bounds.minimum[axis], a[axis], b[axis], c[axis]});
+            bounds.maximum[axis] = std::max({bounds.maximum[axis], a[axis], b[axis], c[axis]});
+        }
+    }
+}
+
 Model load(Hand hand)
 {
     Model model;
@@ -107,8 +215,10 @@ Model load(Hand hand)
     for (auto &region : model.regions)
         for (auto &point : region.points) point.position -= center;
     for (auto &vertex : model.vertices) vertex -= center;
+    labelFingers(model, hand, center);
 
-    QVector<QVector3D> normals(model.vertices.size());
+    auto &normals = model.normals;
+    normals.resize(model.vertices.size());
     for (qsizetype i = 0; i < model.indices.size(); i += 3) {
         const auto a = model.indices[i], b = model.indices[i + 1], c = model.indices[i + 2];
         const auto cross = QVector3D::crossProduct(model.vertices[b] - model.vertices[a], model.vertices[c] - model.vertices[a]);
@@ -119,7 +229,8 @@ Model load(Hand hand)
     const auto light = QVector3D(-.42f, .46f, .78f).normalized();
     model.shades.reserve(normals.size());
     for (qsizetype i = 0; i < normals.size(); ++i) {
-        const auto angle = QVector3D::dotProduct(normals[i].normalized(), light);
+        normals[i].normalize();
+        const auto angle = QVector3D::dotProduct(normals[i], light);
         const auto shade = .50f + .48f * std::max(0.f, angle) + .16f * std::max(0.f, -angle);
         const float visibility = ambient.isEmpty() ? 1.f : ambient[i] / 255.f;
         model.shades.append(shade * visibility);
@@ -136,27 +247,125 @@ const Model &model(Hand hand)
     return hands[static_cast<int>(hand)];
 }
 
-float samplePressure(Preset preset, const Region &region, int point)
+namespace {
+ArrayReadings simulateArray(Preset preset, Hand hand, const Region &region, double seconds)
 {
     const auto tip = region.segment == Segment::Tip;
-    const auto fingertip = region.finger == Finger::Thumb || region.finger == Finger::Index;
-    float strength = 0;
+    const auto pinchingFinger = region.finger == Finger::Thumb || region.finger == Finger::Index;
+    const int finger = static_cast<int>(region.finger);
+    const double side = hand == Hand::Left ? -1 : 1;
+    const double phase = 2.2 * seconds + (side < 0 ? .48 : 0);
+    double strength = 0;
     switch (preset) {
     case Preset::Rest: break;
     case Preset::FingertipContact:
-        strength = tip ? .92f - .10f * static_cast<int>(region.finger) : 0;
+        strength = tip ? (.91 - .055 * finger) * (.53 + .45 * std::sin(phase - .85 * finger)) : 0;
         break;
     case Preset::Pinch:
-        strength = fingertip ? (tip ? 1.f : .20f) : 0;
+        strength = pinchingFinger ? (tip ? 1. : .20) * (.51 + .46 * std::sin(phase)) : 0;
         break;
     case Preset::Grip:
-        strength = (tip ? .88f : region.segment == Segment::Middle ? .79f : .68f)
-            - .07f * static_cast<int>(region.finger);
+        strength = ((tip ? .91 : region.segment == Segment::Middle ? .82 : .72) - .06 * finger)
+            * (.57 + .39 * std::sin(phase - .22 * finger - .19 * static_cast<int>(region.segment)));
         break;
     }
-    const float column = float(point % GridSide - GridSide / 2);
-    const float row = float(point / GridSide - GridSide / 2);
-    return strength * std::exp(-.16f * column * column - .11f * row * row);
+    const double slide = std::sin(.68 * phase + .75 * finger);
+    const double sweep = std::cos(.51 * phase - .22 * finger);
+    ArrayReadings result;
+    for (int point = 0; point < PointsPerRegion; ++point) {
+        const double column = point % GridSide - GridSide / 2 - .80 * slide;
+        const double row = point / GridSide - GridSide / 2 - .61 * sweep;
+        const double load = tactileGlyphs::PressureColorMaximum * strength
+            * std::exp(-.19 * column * column - .14 * row * row);
+        const double ripple = std::sin(phase * 1.9 + point * .44 + finger * .6);
+        result[point] = {std::round(side * (load * (.36 * slide + .095 * column) + 16 * ripple)),
+                         std::round(load * (.33 * sweep - .085 * row) + 13 * ripple),
+                         std::round(load + 17 + 16 * ripple)};
+    }
+    return result;
+}
+
+bool jumped(const Readings &latest, const Readings &previous, double limit)
+{
+    for (int array = 0; array < ArrayCount; ++array) {
+        for (int point = 0; point < PointsPerRegion; ++point) {
+            const auto delta = tactile::relativeForce(latest[array][point], previous[array][point]);
+            if (std::max({std::abs(delta.x), std::abs(delta.y), std::abs(delta.z)}) > limit) return true;
+        }
+    }
+    return false;
+}
+
+}
+
+void Simulation::setPreset(Preset preset, qint64 timeNs)
+{
+    m_preset = preset;
+    m_startNs = timeNs;
+    m_frames = m_rejected = 0;
+    m_baseline = {};
+    m_tared = false;
+    m_history.clear();
+    restartSegment();
+}
+
+void Simulation::restartSegment()
+{
+    m_fresh = m_break = true;
+    m_holding = false;
+}
+
+void Simulation::tick(qint64 timeNs, double jumpLimit)
+{
+    const double seconds = (timeNs - m_startNs) * 1e-9;
+    for (const auto hand : {Hand::Left, Hand::Right}) {
+        const auto &regions = model(hand).regions;
+        for (int region = 0; region < RegionsPerHand; ++region)
+            m_latest[arrayIndex(hand, region)] = simulateArray(m_preset, hand, regions[region], seconds);
+    }
+    ++m_frames;
+    m_holding = !m_fresh && jumped(m_latest, m_displayed, jumpLimit);
+    if (m_holding) {
+        ++m_rejected;
+        m_break = true;
+    } else {
+        m_displayed = m_latest;
+        m_history.push_back({timeNs, m_latest, m_break});
+        m_fresh = m_break = false;
+    }
+    constexpr size_t historyCapacity = 1 + tactile::TactileHistory::WindowNs * MaximumSimulationHz / 1'000'000'000;
+    while (!m_history.empty() && (m_history.size() > historyCapacity
+           || timeNs - m_history.front().timeNs > tactile::TactileHistory::WindowNs))
+        m_history.pop_front();
+}
+
+void Simulation::tare()
+{
+    m_baseline = m_displayed = m_latest;
+    m_tared = true;
+    m_history.clear();
+    restartSegment();
+}
+
+tactile::Force displayForce(const tactile::Force &raw, const tactile::Force &baseline, double noiseThreshold)
+{
+    return tactile::zeroSmallComponents(tactile::relativeForce(raw, baseline), noiseThreshold);
+}
+
+tactile::Force samplePoint(const ArrayReadings &values, int point)
+{
+    return sample(point, [&](int i) { return values[i]; });
+}
+
+tactile::Force displayPointForce(const ArrayReadings &raw, const ArrayReadings &baseline, int point, double noiseThreshold)
+{
+    return sample(point, [&](int i) { return displayForce(raw[i], baseline[i], noiseThreshold); });
+}
+
+QString pointLabel(int point)
+{
+    return point < PointsPerRegion ? QStringLiteral("P%1").arg(point + 1)
+                                   : QStringLiteral("I%1").arg(point - PointsPerRegion + 1);
 }
 
 }

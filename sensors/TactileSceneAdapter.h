@@ -1,5 +1,6 @@
 #pragma once
 #include "TactileFrame.h"
+#include "TactileGlyphs.h"
 #include <cmath>
 #include <QObject>
 #include <QVariantList>
@@ -50,7 +51,7 @@ public:
     void setModelOpacity(double value);
     void setLowCostRendering(bool value);
     bool lowCostRendering() const { return m_lowCostRendering; }
-    void setArrowGain(double gain) { if(std::isfinite(gain)&&gain>=0.1&&gain<=100&&gain!=m_arrowGain){m_arrowGain=gain;emit optionsChanged();} }
+    void setArrowGain(double gain) { if(gain>=tactileGlyphs::MinimumGain&&gain<=tactileGlyphs::MaximumDisplayGain&&gain!=m_arrowGain){m_arrowGain=gain;emit optionsChanged();} }
     double arrowGain() const { return m_arrowGain; }
     void setArrowWidthGain(double gain);
     double arrowWidthGain() const { return m_arrowWidthGain; }
@@ -76,12 +77,12 @@ public:
     bool resultantArrow() const {return m_resultantArrow;}
     bool componentArrows() const {return m_componentArrows;}
     // Match HandView's display environment, independent of the Widgets page palette.
-    QColor background() const {return QColor("#161b22");}
-    QColor textColor() const {return QColor("#d2dce8");}
-    QColor accent() const {return m_palette.color(QPalette::Highlight).lighter(145);}
-    QColor border() const {return QColor("#455365");}
+    QColor background() const {return tactileGlyphs::Background;}
+    QColor textColor() const {return tactileGlyphs::TextColor;}
+    QColor accent() const {return tactileGlyphs::resultantColor(m_palette);}
+    QColor border() const {return tactileGlyphs::Border;}
     static QVector3D pointPosition(int index, int type=0);
-    static constexpr double PressureColorMaximum=2500;
+    static constexpr double PressureColorMaximum=tactileGlyphs::PressureColorMaximum;
     static QColor forceColor(double z);
     static QVariantMap arrow(const tactile::Force &,double scale,double maximum);
     static QVariantMap componentArrow(double input,int axis,double gain=1,bool reverseZ=false);

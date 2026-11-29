@@ -3,40 +3,89 @@
 #include "TactileGloveModel.h"
 
 #include <QImage>
+#include <QVariantAnimation>
 #include <QWidget>
+#include <optional>
 
+class TactileProjection;
 class TactileGloveCanvas final : public QWidget {
     Q_OBJECT
 public:
+    struct Options {
+        bool dotMatrix = false, reverseZ = false, interpolated = false, fullFingerCoverage = false;
+        bool pointArrows = false, componentArrows = true, resultantArrows = true;
+        double opacity = .45, gain = 1, arrowWidth = 1, resultantSize = 1;
+    };
+
     explicit TactileGloveCanvas(QWidget *parent = nullptr);
     void setHands(tactileGlove::DisplayHands hands);
-    void setPreset(tactileGlove::Preset preset);
-    void setPressureArrows(bool visible);
+    void setOptions(const Options &options);
+    void setReadings(const tactileGlove::Readings &raw, const tactileGlove::Readings &baseline, double noiseThreshold);
+    void setSelection(int array, int point, const QString &regionLabel);
     void resetView();
     void frontView();
-    double cameraDistance() const { return m_distance; }
+    double cameraDistance() const { return m_camera.distance; }
+    const Options &options() const { return m_options; }
+
+signals:
+    void pointSelected(int array, int point);
 
 protected:
     void paintEvent(QPaintEvent *) override;
     void resizeEvent(QResizeEvent *) override;
     void mousePressEvent(QMouseEvent *) override;
     void mouseMoveEvent(QMouseEvent *) override;
+    void mouseReleaseEvent(QMouseEvent *) override;
+    void mouseDoubleClickEvent(QMouseEvent *) override;
     void wheelEvent(QWheelEvent *) override;
 
 private:
+    struct Camera {
+        QVector3D target;
+        double distance = 500, pitch = -9, yaw = 0;
+    };
+    struct HousingLayer {
+        QImage image;
+        QVector<float> inverseDepth;
+        QVector<quint8> owners;
+        void prepare(QSize size, double ratio);
+    };
+    struct Hit { QVector3D screen; double radius; int array, point; };
     bool includes(tactileGlove::Hand hand) const;
     QVector3D sceneSize() const;
     QVector3D handOffset(tactileGlove::Hand hand) const;
     void fitView();
+    Camera framedCamera(int finger, double pitch, double yaw) const;
+    void focusFinger(int id);
+    void restoreOverview();
+    void animateTo(const Camera &camera, double contextOpacity);
+    void stopFocus();
+    void beginManualNavigation();
     void invalidateView();
-    void renderHousing(const QSize &pixelSize, double pixelRatio);
+    void ensureHousing();
+    void rasterize(const tactileGlove::Model &glove, const QVector<QVector3D> &screen);
+    void drawForces(QPainter &painter, const TactileProjection &projection, bool focusedLayer,
+                    std::optional<tactile::Force> &inspected);
+    const Hit *pointAt(const QPointF &position, double tolerance) const;
+    int fingerAt(const QPointF &position);
 
-    QImage m_housing;
-    QVector<float> m_depth;
-    QVector3D m_target;
-    QPointF m_previous;
+    HousingLayer m_context, m_digit;
+    QImage m_dotImage;
+    QVector<QVector3D> m_projectedMesh;
+    QVector<Hit> m_hits;
+    QPointF m_previous, m_press;
     tactileGlove::DisplayHands m_hands = tactileGlove::DisplayHands::Both;
-    tactileGlove::Preset m_preset = tactileGlove::Preset::FingertipContact;
-    double m_yaw = 0, m_pitch = -9, m_distance = 500;
-    bool m_fit = true, m_arrows = false;
+    tactileGlove::Readings m_values{};
+    std::array<tactile::Force, tactileGlove::ArrayCount> m_resultants{};
+    Options m_options;
+    int m_selectedArray = -1, m_selectedPoint = -1;
+    QString m_selectedRegionLabel;
+    Camera m_camera, m_from, m_to;
+    std::optional<Camera> m_overview;
+    QVariantAnimation m_animation;
+    double m_contextOpacity = 1, m_fromOpacity = 1, m_toOpacity = 1;
+    int m_focusId = 0, m_firstClickFinger = -1;
+    Qt::MouseButton m_pressed = Qt::NoButton;
+    bool m_fit = true, m_dragged = false, m_inspecting = false;
+    bool m_overviewFit = false, m_returning = false, m_viewDirty = true;
 };

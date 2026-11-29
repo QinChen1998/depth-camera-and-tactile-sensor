@@ -1875,11 +1875,11 @@ Projected camera-Z %8 m</source>
     </message>
     <message>
       <source>Display mode</source>
-      <translation>显示方式</translation>
+      <translation>显示模式</translation>
     </message>
     <message>
       <source>XYZ axes</source>
-      <translation>xyz轴体</translation>
+      <translation>XYZ 三轴</translation>
     </message>
     <message>
       <source>Dot matrix</source>
@@ -3886,7 +3886,9 @@ SSH 指纹：%2
     <message><source>Device</source><translation>设备</translation></message>
     <message><source>Awaiting glove SDK</source><translation>等待手套 SDK</translation></message>
     <message><source>Connect</source><translation>连接</translation></message>
-    <message><source>Hands</source><translation>显示手套</translation></message>
+    <message><source>Set delta zero point</source><translation>设置 delta 零点</translation></message>
+    <message><source>Minimize connection settings</source><translation>最小化连接设置</translation></message>
+    <message><source>Minimize display settings</source><translation>最小化显示设置</translation></message>
     <message><source>Simulation preset</source><translation>模拟场景</translation></message>
     <message><source>Left hand</source><translation>左手</translation></message>
     <message><source>Right hand</source><translation>右手</translation></message>
@@ -3895,12 +3897,56 @@ SSH 指纹：%2
     <message><source>Fingertip contact</source><translation>指尖接触</translation></message>
     <message><source>Thumb-index pinch</source><translation>拇指食指捏合</translation></message>
     <message><source>Full-hand grip</source><translation>全手抓握</translation></message>
-    <message><source>Show pressure arrows</source><translation>显示压力箭头</translation></message>
-    <message><source>Simulated pressure</source><translation>模拟压力</translation></message>
-    <message><source>Left drag to rotate · Middle drag to pan · Scroll to zoom</source><translation>左键拖动旋转 · 中键拖动平移 · 滚轮缩放</translation></message>
+    <message><source>Show glove view buttons</source><translation>展开手套模型切换按钮</translation></message>
+    <message><source>Hide glove view buttons</source><translation>收起手套模型切换按钮</translation></message>
+    <message><source>Display mode</source><translation>显示模式</translation></message>
+    <message><source>XYZ axes</source><translation>XYZ 三轴</translation></message>
+    <message><source>Dot matrix</source><translation>点阵</translation></message>
+    <message><source>Reverse Z arrow direction</source><translation>翻转 Z 轴箭头方向</translation></message>
+    <message><source>Display jump limit</source><translation>显示突变阈值</translation></message>
+    <message><source>counts/frame</source><translation>counts/帧</translation></message>
+    <message><source>Suppress small readings</source><translation>抑制轻微读数</translation></message>
+    <message><source>Noise threshold</source><translation>噪声阈值</translation></message>
+    <message><source>counts</source><translation>counts</translation></message>
+    <message><source>Display gain</source><translation>显示倍率</translation></message>
+    <message><source>x</source><translation>倍</translation></message>
+    <message><source>Arrow thickness gain</source><translation>箭头粗细倍率</translation></message>
+    <message><source>Resultant arrow size gain</source><translation>合力箭头大小倍率</translation></message>
+    <message><source>Display method</source><translation>显示方式</translation></message>
+    <message><source>25 points per array</source><translation>每阵列 25 点</translation></message>
+    <message><source>49 points per array</source><translation>每阵列 49 点</translation></message>
+    <message><source>Full finger coverage</source><translation>整指覆盖</translation></message>
+    <message><source>Model visibility</source><translation>模型可见度</translation></message>
+    <message><source>Resultant</source><translation>合力箭头</translation></message>
+    <message><source>XYZ components</source><translation>XYZ 三轴</translation></message>
+    <message><source>Point forces</source><translation>点力箭头</translation></message>
+    <message><source>Show communication status</source><translation>显示通信状态</translation></message>
+    <message><source>Hide chart and values list</source><translation>隐藏曲线和数据列表</translation></message>
+    <message><source>Sensor array</source><translation>传感器阵列</translation></message>
+    <message><source>Thumb</source><translation>大拇指</translation></message>
+    <message><source>Index finger</source><translation>食指</translation></message>
+    <message><source>Middle finger</source><translation>中指</translation></message>
+    <message><source>Ring finger</source><translation>无名指</translation></message>
+    <message><source>Little finger</source><translation>小拇指</translation></message>
+    <message><source>Proximal</source><translation>近端</translation></message>
+    <message><source>Middle</source><translation>中段</translation></message>
+    <message><source>Fingertip</source><translation>指尖</translation></message>
+    <message><source>%1 · %2 · %3</source><translation>%1 · %2 · %3</translation></message>
+    <message><source>Array resultant</source><translation>阵列合力</translation></message>
+    <message><source>%1 · %2 · time (s)</source><translation>%1 · %2 · 时间 (s)</translation></message>
+    <message><source>simulated delta counts</source><translation>模拟差值 counts</translation></message>
+    <message><source>simulated counts</source><translation>模拟 counts</translation></message>
+    <message><source>Simulated zero-point deltas · counts</source><translation>模拟零点差值 · counts</translation></message>
+    <message><source>Simulated XYZ readings · counts</source><translation>模拟 XYZ 读数 · counts</translation></message>
+    <message><source>Simulation · %1 frames · %2 rejected</source><translation>模拟数据 · %1 帧 · 拒绝 %2 帧</translation></message>
+    <message><source> · holding last accepted frame</source><translation> · 保留上一合格帧</translation></message>
+    <message><source>Point</source><translation>测点</translation></message>
+    <message><source>Simulated Fz / counts</source><translation>模拟 Fz / counts</translation></message>
   </context>
   <context>
     <name>TactileGloveCanvas</name>
     <message><source>Glove surface unavailable.</source><translation>手套表面模型不可用。</translation></message>
+    <message><source>Simulated counts</source><translation>模拟计数</translation></message>
+    <message><source>Interpolated counts</source><translation>插值计数</translation></message>
   </context>
 </TS>

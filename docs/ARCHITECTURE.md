@@ -51,7 +51,7 @@ flowchart TD
 | `TactileDockWidget.*`、`sensors/TactileVisualizationWidget.*` | 磁触觉操作、曲线、三维显示与串口连接 |
 | `sensors/TactileSerialSource.*` | 串口测量、设备型号识别及有界自动置零 |
 | `sensors/TactileSceneAdapter.*`、`TactileSurfaceModel.*`、`TactileCanvas.*` | 触觉场景、PLY 表面和 Qt Widgets 投影 |
-| `sensors/TactileGloveWidget.*`、`TactileGloveModel.*`、`TactileGloveCanvas.*` | 手套设置、附着于左右手网格的指部阵列、离散压力与双手取景 |
+| `sensors/TactileGloveWidget.*`、`TactileGloveModel.*`、`TactileGloveCanvas.*` | 手套设置、动态三轴模拟、阵列曲线与读数、力箭头与双手取景 |
 | `sensors/DepthSdkClient.*`、`sensors/RvSessionSdk.cpp` | SDK 设备管理、RGB 和深度回调、同代次质量图及配对 |
 | `sensors/RvSessionController.*` | 设备身份、成像状态机、配对、结果时效、共享采集和停止 |
 | `sensors/RvHdVideoStream.h`、`RvCameraStream.h`、`RvDtofBoardStream.*` | 高清视频、RGB 处理及原生 dToF 接收 |
@@ -134,7 +134,15 @@ SDK 回调的 RGB 解码时间属于主机单调时钟。ToF 采集时间属于�
 
 新增源码、头文件和资源时同步维护编译、MOC、RCC 和 filters。修改翻译必须运行 lrelease。
 
-`tools/prepare_glove_meshes.py` 直接从 `archives/cad/tactile_glove/hollowed/` 中的两份定版 STL 生成同名 PLY。腕口盲孔的孔口约 37 × 11 mm，中心深 52 mm。PLY 按米存储顶点，`ambient` 字段记录内腔亮度随深度的衰减。正常版通过 `Component_tactile_glove.qrc` 编入并加载 `left_glove_hollow.ply` 和 `right_glove_hollow.ply`。`TactileGloveModel.cpp` 以右手 XY 坐标定义 13 个阵列，对左右网格分别取掌面交点。每个 5×5 测点直接读取自身的模拟压力，位置用于原型展示。
+`tools/prepare_glove_meshes.py` 直接从 `archives/cad/tactile_glove/hollowed/` 中的两份定版 STL 生成同名 PLY。腕口盲孔的孔口约 37 × 11 mm，中心深 52 mm。PLY 按米存储顶点，`ambient` 字段记录内腔亮度随深度的衰减。正常版通过 `Component_tactile_glove.qrc` 编入并加载 `left_glove_hollow.ply` 和 `right_glove_hollow.ply`。`TactileGloveModel.cpp` 以右手 XY 坐标定义 13 个阵列，对左右网格分别取掌面交点。
+
+手套模块可见时用 10 ms 精确定时器生成左右手的模拟 XYZ 帧，目标为 100 Hz。模型和曲线使用通过突变阈值的帧，列表显示当前帧。零点差值和 X/Y 小信号抑制采用同一显示规则。历史保存最近 10 秒的原始帧，曲线按当前阵列的测点或合力增量更新，阵列中的 25 点共用一个时间戳。`TactileViewControls.h` 和 `TactilePlot.h` 为磁触觉与手套共用的控件及曲线绘制。
+
+手套每阵列的 49 点档从 25 个原始读数生成 16 个格心和 8 个边界中点。插值点沿用对应阵列的表面投影，XYZ 分量在邻点置零和噪声处理后按权重取值。历史存储和阵列合力只使用原始点。
+
+整指覆盖首次启用时按手缓存各指正面的虚拟点。它以原阵列的行列间距沿指长和指宽布点，从模型掌面（+Z）取每个位置最靠前的表面交点，跳过已有阵列的占用范围。49 点档在行间交错加密。每行只读取本指相邻阵列的 XYZ 合力，按轴向距离加权后除以 25，再使用测点共用的颜色、箭头和抬升规则。
+
+手套视口按指根和指尖阵列的位置给左右手的网格面片分配手指编号。相机姿态固定时复用表面图和深度缓冲，拾取使用同一投影下的手指编号。聚焦时，选中手指单独绘制表面、测点和力箭头，其他手指保留为淡化的背景。指根亮度按顶点到圆弧边界的距离渐变，相邻三角形共用顶点权重。流畅渲染在拖动和取景动画期间降低表面图的分辨率，静止后按屏幕原生分辨率绘制。
 
 ## 配置和运行时定位
 

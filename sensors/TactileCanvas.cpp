@@ -1,4 +1,5 @@
 #include "TactileCanvas.h"
+#include "TactileGlyphs.h"
 #include "TactileProjection.h"
 #include "TactileSceneAdapter.h"
 #include "TactileSurfaceModel.h"
@@ -13,34 +14,14 @@
 namespace {
 constexpr double HalfFovTangent = TactileProjection::HalfFovTangent;
 constexpr float ToMillimetres = 1000;
-constexpr float GlyphMillimetres = .1f;
-const QColor AxisColors[] = {QColor("#ff525d"), QColor("#48e58b"), QColor("#40baff")};
 
 QVector3D pointPosition(const QVariantMap &point, bool dots) {
     return point[dots ? "dotPosition" : "position"].value<QVector3D>() * ToMillimetres;
 }
 
-void drawArrow(QPainter &painter, const TactileProjection &projection, const QVector3D &position,
-               const QVariantMap &arrow, const QColor &color, double width, double size = 1) {
-    if (!arrow["arrowVisible"].toBool()) return;
-    const auto tail = projection.project(position);
-    const auto direction = arrow["rotation"].value<QQuaternion>().rotatedVector({0, 1, 0});
-    const auto end = projection.project(position + direction * float(arrow["length"].toDouble() * size * GlyphMillimetres));
-    const auto tip = projection.project(position + direction * float((arrow["length"].toDouble() + 3) * size * GlyphMillimetres));
-    if (tail.z() <= 0 || end.z() <= 0 || tip.z() <= 0) return;
-    const auto start = tail.toPointF();
-    const auto shaftEnd = end.toPointF();
-    const auto head = tip.toPointF();
-    const auto offset = head - start;
-    const double extent = std::hypot(offset.x(), offset.y());
-    if (extent < .05) return;
-    const double shaft = std::max(.8, projection.pixels(width * size * GlyphMillimetres, end.z()));
-    const auto normal = QPointF(-offset.y(), offset.x()) * (shaft / extent);
-    painter.setPen(QPen(color, shaft, Qt::SolidLine, Qt::RoundCap));
-    painter.drawLine(start, shaftEnd);
-    painter.setPen(Qt::NoPen);
-    painter.setBrush(color);
-    painter.drawPolygon(QPolygonF{head, shaftEnd + normal, shaftEnd - normal});
+tactileGlyphs::Arrow sceneArrow(const QVariantMap &arrow) {
+    if (!arrow["arrowVisible"].toBool()) return {};
+    return {arrow["rotation"].value<QQuaternion>().rotatedVector({0, 1, 0}), arrow["length"].toDouble()};
 }
 }
 
@@ -157,7 +138,8 @@ int TactileCanvas::pickPoint(const QPointF &position) const {
         if (centre.z() <= 0 || !rect().contains(centre.toPoint())) continue;
         const auto delta = position - centre.toPointF();
         const auto distance = QPointF::dotProduct(delta, delta);
-        const auto radius = std::max(1.5, projection.pixels((m_dotMatrix ? 3.5 : point["radius"].toDouble()) * GlyphMillimetres, centre.z()));
+        const double units = m_dotMatrix ? tactileGlyphs::DotMatrixRadius : point["radius"].toDouble();
+        const auto radius = tactileGlyphs::screenDotRadius(projection, units, centre.z());
         if (distance <= radius * radius && centre.z() < front) { direct = i; front = centre.z(); }
         if (i < m_scene->rawPointCount() && distance < closestDistance) { closest = i; closestDistance = distance; }
     }
@@ -216,65 +198,39 @@ void TactileCanvas::paintEvent(QPaintEvent *) {
     painter.setOpacity(1);
     painter.setRenderHint(QPainter::Antialiasing, !m_scene->lowCostRendering());
     const TactileProjection projection(size(), m_target, m_distance, m_pitch, m_yaw);
-    const QVector3D origin(-18, -18, 0);
-    const QVector3D axes[] = {{3.3f, 0, 0}, {0, 3.3f, 0}, {0, 0, -3.3f}};
-    const auto centre = projection.project(origin);
-    if (centre.z() > 0) {
-        for (int i = 0; i < 3; ++i) {
-            const auto end = projection.project(origin + axes[i]);
-            if (end.z() <= 0) continue;
-            painter.setPen(AxisColors[i]);
-            painter.drawLine(centre.toPointF(), end.toPointF());
-            painter.drawText(end.toPointF() + QPointF(3, -3), QString(QChar('X' + i)));
-        }
-    }
+    tactileGlyphs::drawAxes(painter, projection, {-18, -18, 0}, 3.3f);
     if (m_scene->valid()) {
         const auto points = m_scene->points();
-        const auto widthGain = m_scene->arrowWidthGain();
-        struct Dot { QVector3D position; double radius; QColor color; };
-        QVector<Dot> dots;
+        const tactileGlyphs::Painter glyphs(painter, projection, m_scene->accent(), m_scene->arrowWidthGain());
+        QVector<tactileGlyphs::Dot> dots;
         dots.reserve(points.size());
         for (const auto &value : points) {
             const auto point = value.toMap();
             const auto position = pointPosition(point, m_dotMatrix);
             const auto display = projection.project(position);
             if (display.z() <= 0) continue;
-            const double radius = m_dotMatrix ? 3.5 : point["radius"].toDouble();
-            dots.append({display, std::max(1.5, projection.pixels(radius * GlyphMillimetres, display.z())),
+            const double radius = m_dotMatrix ? tactileGlyphs::DotMatrixRadius : point["radius"].toDouble();
+            dots.append({display, tactileGlyphs::screenDotRadius(projection, radius, display.z()),
                          point["color"].value<QColor>()});
             if (m_dotMatrix) continue;
-            if (m_scene->pointArrows()) drawArrow(painter, projection, position, point, m_scene->textColor(), radius * widthGain);
+            if (m_scene->pointArrows()) glyphs.drawPointArrow(position, sceneArrow(point), radius);
             if (m_scene->componentArrows()) {
                 const auto components = point["components"].toList();
                 for (int axis = 0; axis < components.size(); ++axis)
-                    drawArrow(painter, projection, position, components[axis].toMap(), AxisColors[axis], 1.75 * widthGain);
+                    glyphs.drawComponentArrow(position, sceneArrow(components[axis].toMap()), axis);
             }
         }
-        std::sort(dots.begin(), dots.end(), [](const Dot &a, const Dot &b) { return a.position.z() > b.position.z(); });
-        painter.setPen(Qt::NoPen);
-        for (const auto &dot : dots) {
-            painter.setBrush(dot.color);
-            painter.drawEllipse(dot.position.toPointF(), dot.radius, dot.radius);
-        }
+        glyphs.drawDots(dots);
         if (!m_dotMatrix && m_scene->resultantArrow()) {
             const auto resultant = m_scene->resultant();
-            drawArrow(painter, projection, pointPosition(resultant, false), resultant, m_scene->accent(),
-                      1.75 * widthGain, m_scene->resultantSizeGain());
+            glyphs.drawResultantArrow(pointPosition(resultant, false), sceneArrow(resultant), m_scene->resultantSizeGain());
         }
         if (m_inspectedPoint >= 0 && m_inspectedPoint < points.size()) {
             const auto point = points[m_inspectedPoint].toMap();
             const auto units = point["interpolated"].toBool() ? tr("Interpolated counts")
                 : m_scene->sourceLabel().contains("DELTA") ? tr("Delta counts") : tr("Raw counts");
-            const auto text = tr("%1\n%2  X %3  Y %4  Z %5").arg(point["id"].toString(), units)
-                .arg(point["fx"].toDouble(), 0, 'f', 0).arg(point["fy"].toDouble(), 0, 'f', 0).arg(point["fz"].toDouble(), 0, 'f', 0);
-            auto bounds = painter.fontMetrics().boundingRect(rect().adjusted(0, 0, -24, 0), Qt::TextWordWrap, text);
-            bounds.adjust(-6, -4, 6, 4);
-            bounds.moveBottomLeft(QPoint(6, height() - 6));
-            painter.setPen(m_scene->border());
-            painter.setBrush(m_scene->background());
-            painter.drawRect(bounds);
-            painter.setPen(m_scene->textColor());
-            painter.drawText(bounds.adjusted(6, 4, -6, -4), Qt::TextWordWrap, text);
+            tactileGlyphs::drawInspection(painter, rect(), point["id"].toString(), units,
+                {point["fx"].toDouble(), point["fy"].toDouble(), point["fz"].toDouble()});
         }
     }
     painter.end();

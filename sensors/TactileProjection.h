@@ -30,6 +30,10 @@ public:
 
     double pixels(double millimetres, float depth) const { return millimetres * m_focal / depth; }
 
+    bool facesCamera(const QVector3D &surface, const QVector3D &normal) const {
+        return QVector3D::dotProduct(m_eye - surface, normal) > 0;
+    }
+
 private:
     QPointF m_center;
     double m_focal;

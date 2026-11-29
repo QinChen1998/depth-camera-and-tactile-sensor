@@ -5,6 +5,8 @@
 #include "TactileSceneAdapter.h"
 #include "TactileSurfaceModel.h"
 #include "TactileCanvas.h"
+#include "TactileViewControls.h"
+#include "TactilePlot.h"
 #include <QCheckBox>
 #include <QSlider>
 #include <QTableWidget>
@@ -56,114 +58,8 @@ QSettings tactilePreferences() {
         QCoreApplication::organizationName(),QCoreApplication::applicationName());
 }
 
-// Keep each existing settings row independent; only the space between its
-// caption and editor grows when the dock is widened.
-QWidget *tactileSettingRow(QWidget *control,bool withUnit=false) {
-    auto *row=new QWidget;row->setProperty("tactileSettingRow",true);
-    auto *layout=new QHBoxLayout(row);layout->setContentsMargins(0,6,0,6);layout->setSpacing(8);
-    auto *label=new QLabel;label->setObjectName(control->objectName()+"Label");label->setBuddy(control);
-    layout->addWidget(label);layout->addStretch();layout->addWidget(control,0,Qt::AlignRight|Qt::AlignVCenter);
-    if(withUnit) {
-        auto *unit=new QLabel;unit->setObjectName(control->objectName()+"Unit");unit->setProperty("tactileUnit",true);
-        layout->addWidget(unit);
-    }
-    return row;
+
 }
-void tactileSettingCaption(QWidget *control,const QString &text,const QString &unit={}) {
-    auto *row=control->parentWidget();
-    row->findChild<QLabel *>(control->objectName()+"Label")->setText(text);
-    if(auto *units=row->findChild<QLabel *>(control->objectName()+"Unit")) {
-        units->setText(unit);
-        units->setFixedWidth(qMax(units->fontMetrics().horizontalAdvance("counts/frame"),units->fontMetrics().horizontalAdvance(unit)));
-    }
-    control->setAccessibleName(unit.isEmpty()?text:text+" ("+unit+")");
-}
-
-QToolButton *tactileMinimizeButton(QVBoxLayout *layout,QPushButton *toggle,const QString &name) {
-    auto *button=new QToolButton;button->setObjectName(name);
-    button->setAutoRaise(true);button->setFixedSize(28,24);button->setCursor(Qt::PointingHandCursor);
-    button->setIcon(button->style()->standardIcon(QStyle::SP_TitleBarMinButton));
-    auto *row=new QHBoxLayout;row->setContentsMargins(0,0,0,0);row->addStretch();row->addWidget(button);
-    layout->addLayout(row);
-    QObject::connect(button,&QToolButton::clicked,toggle,[toggle]{toggle->setChecked(false);});
-    return button;
-}
-
-class TactileSwitch final : public QPushButton {
-public:
-    TactileSwitch() {
-        setCheckable(true);setFixedSize(36,24);setCursor(Qt::PointingHandCursor);
-    }
-protected:
-    void paintEvent(QPaintEvent *) override {
-        QPainter p(this);p.setRenderHint(QPainter::Antialiasing);
-        const auto group=isEnabled()?QPalette::Active:QPalette::Disabled;
-        QColor track=isChecked()?palette().color(group,QPalette::Highlight):QColor(palette().color(QPalette::Base).lightness()<128?"#454950":"#e7e7e7");
-        if(!isEnabled())track.setAlpha(100);
-        if(underMouse()&&isEnabled())track=track.darker(106);
-        p.setPen(Qt::NoPen);p.setBrush(track);p.drawRoundedRect(QRectF(2,2,32,20),10,10);
-        p.setBrush(palette().color(group,QPalette::Base).lightness()>128?Qt::white:palette().color(group,QPalette::Text));
-        p.drawEllipse(QRectF(isChecked()?17:5,5,14,14));
-        if(hasFocus()){p.setBrush(Qt::NoBrush);p.setPen(QPen(palette().color(group,QPalette::Highlight),1,Qt::DotLine));p.drawRoundedRect(QRectF(rect()).adjusted(.5,.5,-.5,-.5),12,12);}
-    }
-};
-
-class TactileOptionWheelGuard final : public QObject {
-public:
-    explicit TactileOptionWheelGuard(QScrollArea *scroll):QObject(scroll),m_scroll(scroll) {}
-protected:
-    bool eventFilter(QObject *target,QEvent *event) override {
-        if(event->type()==QEvent::Wheel) {
-            // Route option wheels to the page explicitly. Popup wheels are
-            // consumed locally so they cannot edit or scroll the option list.
-            auto *control=qobject_cast<QWidget *>(target);
-            auto *wheel=static_cast<QWheelEvent *>(event);event->accept();
-            if(control&&control->window()==m_scroll->window()) {
-                QWheelEvent pageWheel(m_scroll->viewport()->mapFromGlobal(wheel->globalPosition()),wheel->globalPosition(),
-                    wheel->pixelDelta(),wheel->angleDelta(),wheel->buttons(),wheel->modifiers(),wheel->phase(),wheel->inverted());
-                QApplication::sendEvent(m_scroll->viewport(),&pageWheel);
-            }
-            return true;
-        }
-        return QObject::eventFilter(target,event);
-    }
-private:
-    QScrollArea *m_scroll;
-};
-}
-
-class TactileSettingsCombo : public QComboBox {
-public:
-    using QComboBox::QComboBox;
-protected:
-    void paintEvent(QPaintEvent *event) override {
-        QComboBox::paintEvent(event);
-        QPainter painter(this);painter.setRenderHint(QPainter::Antialiasing);
-        painter.setPen(QPen(palette().color(isEnabled()?QPalette::Active:QPalette::Disabled,QPalette::Text),1));
-        const QPointF center(width()-14,height()/2.0);
-        QPainterPath chevron;chevron.moveTo(center+QPointF(-3,-1.5));chevron.lineTo(center+QPointF(0,1.5));chevron.lineTo(center+QPointF(3,-1.5));painter.drawPath(chevron);
-    }
-};
-
-template<class Spin> class TactileSettingsSpin final : public Spin {
-public:
-    using Spin::Spin;
-protected:
-    void paintEvent(QPaintEvent *event) override {
-        Spin::paintEvent(event);
-        QStyleOptionSpinBox option;this->initStyleOption(&option);
-        QPainter painter(this);painter.setRenderHint(QPainter::Antialiasing);
-        const auto arrow=[&](QStyle::SubControl button,bool up,bool canStep) {
-            const auto area=this->style()->subControlRect(QStyle::CC_SpinBox,&option,button,this);
-            if(area.isEmpty())return;
-            painter.setPen(QPen(this->palette().color(this->isEnabled()&&canStep?QPalette::Active:QPalette::Disabled,QPalette::Text),1));
-            const QPointF center=QRectF(area).center();const qreal direction=up?-1:1;
-            QPainterPath path;path.moveTo(center+QPointF(-3,-1.5*direction));path.lineTo(center+QPointF(0,1.5*direction));path.lineTo(center+QPointF(3,-1.5*direction));painter.drawPath(path);
-        };
-        arrow(QStyle::SC_SpinBoxUp,true,option.stepEnabled.testFlag(QAbstractSpinBox::StepUpEnabled));
-        arrow(QStyle::SC_SpinBoxDown,false,option.stepEnabled.testFlag(QAbstractSpinBox::StepDownEnabled));
-    }
-};
 
 class TactilePortComboBox final : public TactileSettingsCombo {
 public:
@@ -173,109 +69,6 @@ private:
     std::function<void()> m_refresh;
 };
 
-class TactileFoldButton final : public QToolButton {
-public:
-    TactileFoldButton() {setCheckable(true);setFixedSize(32,32);setCursor(Qt::PointingHandCursor);}
-protected:
-    void paintEvent(QPaintEvent *) override {
-        QPainter p(this);p.setRenderHint(QPainter::Antialiasing);
-        const auto group=isEnabled()?QPalette::Active:QPalette::Disabled;
-        p.setPen(Qt::NoPen);p.setBrush(palette().color(group,isDown()?QPalette::Mid:underMouse()?QPalette::Midlight:QPalette::AlternateBase));
-        p.drawRoundedRect(QRectF(rect()).adjusted(.5,.5,-.5,-.5),11,11);
-        p.translate(width()/2.0,height()/2.0);
-        p.setPen(QPen(palette().color(group,QPalette::Text),1.4,Qt::SolidLine,Qt::RoundCap,Qt::RoundJoin));
-        QPainterPath corners;
-        if(isChecked()) {
-            corners.moveTo(-6,-1);corners.lineTo(-6,-6);corners.lineTo(-1,-6);
-            corners.moveTo(1,6);corners.lineTo(6,6);corners.lineTo(6,1);
-        } else {
-            corners.moveTo(-6,-1);corners.lineTo(-1,-1);corners.lineTo(-1,-6);
-            corners.moveTo(1,6);corners.lineTo(1,1);corners.lineTo(6,1);
-        }
-        p.drawPath(corners);
-        if(hasFocus()){p.setBrush(Qt::NoBrush);p.setPen(QPen(palette().color(group,QPalette::Highlight),1,Qt::DotLine));p.drawRoundedRect(QRectF(-13,-13,26,26),9,9);}
-    }
-};
-
-// Local display-only buttons. Animate the paint, never the layout or selection data.
-class TactileChoiceButton final : public QPushButton {
-public:
-    explicit TactileChoiceButton(int finger=-1,QWidget *parent=nullptr):QPushButton(parent),m_finger(finger) {
-        setCheckable(true);setCursor(Qt::PointingHandCursor);
-        setSizePolicy(finger<0?QSizePolicy::Expanding:QSizePolicy::Fixed,QSizePolicy::Fixed);
-        if (finger < 0) setMinimumSize(60, 32);
-        m_animation.setDuration(150);m_animation.setEasingCurve(QEasingCurve::OutCubic);
-        connect(&m_animation,&QVariantAnimation::valueChanged,this,[this](const QVariant &v){m_emphasis=v.toReal();update();});
-        connect(this,&QPushButton::toggled,this,[this]{animate();});
-    }
-    QSize sizeHint() const override
-    {
-        if (m_finger < 0) return QSize(fontMetrics().horizontalAdvance(text()) + 30, 34);
-        auto bold = font();
-        bold.setBold(true);
-        const QFontMetrics metrics(bold);
-        int captionWidth = 69;
-        for (const auto &word : text().split(' '))
-            captionWidth = qMax(captionWidth, metrics.horizontalAdvance(word) + 2);
-        return QSize(captionWidth + 8, 84 + captionHeight(captionWidth));
-    }
-    QSize minimumSizeHint() const override { return sizeHint(); }
-protected:
-    void enterEvent(QEnterEvent *e) override {m_hovered=true;animate();QPushButton::enterEvent(e);}
-    void leaveEvent(QEvent *e) override {m_hovered=false;animate();QPushButton::leaveEvent(e);}
-    void hideEvent(QHideEvent *e) override {m_animation.stop();m_hovered=false;m_emphasis=isChecked()?1:0;QPushButton::hideEvent(e);}
-    void paintEvent(QPaintEvent *) override {
-        QPainter p(this);p.setRenderHint(QPainter::Antialiasing);
-        const auto group=isEnabled()?QPalette::Active:QPalette::Disabled;
-        const auto base=palette().color(group,QPalette::Base),accent=palette().color(group,QPalette::Highlight);
-        auto blend=[](QColor a,QColor b,qreal t){return QColor::fromRgbF(a.redF()*(1-t)+b.redF()*t,a.greenF()*(1-t)+b.greenF()*t,a.blueF()*(1-t)+b.blueF()*t);};
-        const QRectF card=QRectF(rect()).adjusted(2,2, -2,-2).translated(0,isDown()?1:0);
-        p.setBrush(blend(base,accent,0.06+0.15*m_emphasis));
-        p.setPen(QPen(blend(palette().color(group,QPalette::Mid),accent,m_emphasis),isChecked()?1.6:1));
-        p.drawRoundedRect(card,m_finger<0?card.height()/2:16,m_finger<0?card.height()/2:16);
-        if(m_finger>=0){
-            p.save();p.translate(width()/2.0,48-m_emphasis*2);p.scale(1+m_emphasis*.08,1+m_emphasis*.08);
-            const QColor neutral=blend(palette().color(group,QPalette::Text),base,.55);
-            p.setPen(Qt::NoPen);p.setBrush(accent);
-            for(const auto &point:tactile::sensorLayout(m_finger).points)
-                p.drawEllipse(QPointF((point.position.x()-.5)*65,(point.position.y()-.5)*65),2.5,2.5);
-            p.restore();
-        }
-        auto f=font();f.setBold(isChecked());p.setFont(f);p.setPen(palette().color(group,QPalette::Text));
-        const int caption = m_finger < 0 ? 0 : captionHeight(width() - 8);
-        p.drawText(m_finger<0?card:QRectF(4,height()-5-caption,width()-8,caption),Qt::AlignCenter|Qt::TextWordWrap,text());
-        if(hasFocus()){p.setBrush(Qt::NoBrush);p.setPen(QPen(accent,1,Qt::DotLine));p.drawRoundedRect(card.adjusted(3,3,-3,-3),12,12);}
-    }
-private:
-    int captionHeight(int width) const
-    {
-        auto bold = font();
-        bold.setBold(true);
-        const QFontMetrics metrics(bold);
-        return qMax(32, metrics.boundingRect(QRect(0, 0, width, 0), Qt::TextWordWrap, text()).height() + 4);
-    }
-    void animate(){const qreal target=isChecked()?1:(m_hovered?.55:0);m_animation.stop();if(!isVisible()){m_emphasis=target;update();return;}m_animation.setStartValue(m_emphasis);m_animation.setEndValue(target);m_animation.start();}
-    int m_finger;
-    bool m_hovered=false;
-    qreal m_emphasis=0;
-    QVariantAnimation m_animation;
-};
-
-class TactileScale final : public QWidget {
-public:
-    explicit TactileScale(QWidget *parent=nullptr):QWidget(parent){setFixedHeight(32);}
-protected:
-    void paintEvent(QPaintEvent *) override {
-        QPainter painter(this); const QRectF bar(8,2,width()-16,8);
-        QLinearGradient gradient(bar.topLeft(),bar.topRight());
-        for(int i=0;i<=10;++i)gradient.setColorAt(i/10.0,TactileSceneAdapter::forceColor(TactileSceneAdapter::PressureColorMaximum*i/10.0));
-        painter.fillRect(bar,gradient);painter.setPen(palette().color(QPalette::Text));
-        painter.drawText(QRectF(8,12,width()-16,18),Qt::AlignLeft,"0");
-        painter.drawText(QRectF(8,12,width()-16,18),Qt::AlignCenter,"Fz / counts");
-        painter.drawText(QRectF(8,12,width()-16,18),Qt::AlignRight,QString::number(TactileSceneAdapter::PressureColorMaximum));
-    }
-};
-
 class TactileCurveCanvas final : public QWidget {
 public:
     explicit TactileCurveCanvas(TactileVisualizationWidget *owner) : QWidget(owner), m_owner(owner)
@@ -283,65 +76,23 @@ public:
 protected:
     void paintEvent(QPaintEvent *) override {
         m_owner->recordPaint();
-        QPainter p(this);p.setRenderHint(QPainter::Antialiasing);p.fillRect(rect(),palette().brush(QPalette::Base));
         const auto &samples=m_owner->history().samples();
         const qint64 end=samples.empty()?0:samples.back().timeNs;
         const int finger=m_owner->selectedFinger(), point=m_owner->selectedPoint();
         const auto rawCount=tactile::sensorLayout(finger).points.size();
         const auto baseline=m_owner->displayBaselineForce(point);
         const double noise=m_owner->noiseDisplayThreshold();
-        struct PlotSample { const tactile::HistorySample *sample; tactile::Force force; };
-        QVector<PlotSample> plot;
+        QVector<TactilePlotSample> plot;
         plot.reserve(qsizetype(samples.size()));
-        double low=0,high=0;
         for(const auto &sample:samples) {
             if(m_owner->awaitingDisplayZero())break;
             const auto &raw=sample.pointForces[finger];
-            if(raw.size()!=rawCount){plot.append(PlotSample{nullptr,{}});continue;}
+            if(raw.size()!=rawCount){plot.append(TactilePlotSample{});continue;}
             const auto f=tactile::zeroSmallComponents(
                 tactile::relativeForce(m_owner->displayPointForce(raw,point),baseline),noise);
-            plot.append(PlotSample{&sample,f});
-            low=std::min({low,f.x,f.y,f.z});high=std::max({high,f.x,f.y,f.z});
+            plot.append({sample.timeNs,f,sample.startsSegment,sample.bridgeFromPrevious});
         }
-        const double span=std::max(400.0,high-low);
-        const double magnitude=std::pow(10.0,std::floor(std::log10(span/4)));
-        const double tick=std::ceil(span*1.15/4/magnitude)*magnitude;
-        low=std::floor((low-span*.05)/tick)*tick;
-        high=std::ceil((high+span*.05)/tick)*tick;
-        const auto number=[](double value){return std::abs(value)>=1000?QString::number(value/1000,'g',4)+"k":QString::number(value,'f',0);};
-        const int margin=std::max(fontMetrics().horizontalAdvance(number(low)),fontMetrics().horizontalAdvance(number(high)))+12;
-        const QRectF area(margin,32,width()-margin-12,height()-60);
-        const QColor colors[]={QColor("#d94b56"),QColor("#229b61"),QColor("#298bd0")};
-        for(int axis=0;axis<3;++axis) {
-            const int x=margin+axis*(width()-margin-8)/3;
-            p.setPen(QPen(colors[axis],2));p.drawLine(x,14,x+16,14);
-            p.setPen(palette().color(QPalette::Text));p.drawText(QRectF(x+21,4,32,20),Qt::AlignLeft,QString("%1").arg(QString("XYZ").mid(axis,1)));
-        }
-        p.setPen(palette().color(QPalette::Mid));p.drawRect(area);
-        for(double value=low;value<=high+tick*.01;value+=tick) {
-            const double y=area.bottom()-(value-low)/(high-low)*area.height();
-            p.setPen(QPen(palette().color(QPalette::Mid),value==0?1.1:.5,value==0?Qt::SolidLine:Qt::DotLine));p.drawLine(QPointF(area.left(),y),QPointF(area.right(),y));
-            p.setPen(palette().color(QPalette::Text));p.drawText(QRectF(0,y-9,margin-6,18),Qt::AlignRight|Qt::AlignVCenter,number(value));
-        }
-        for(int sec=-10;sec<=0;sec+=2) {
-            const double x=area.right()+sec/10.0*area.width();
-            p.setPen(QPen(palette().color(QPalette::Mid),.5,Qt::DotLine));p.drawLine(QPointF(x,area.top()),QPointF(x,area.bottom()));
-            p.setPen(palette().color(QPalette::Text));p.drawText(QRectF(x-12,area.bottom()+3,24,18),Qt::AlignCenter,QString::number(sec));
-        }
-        p.save();p.setClipRect(area);
-        for(int axis=0;axis<3;++axis) {
-            p.setPen(QPen(colors[axis],1.8));QPainterPath path,bridges;bool first=true;QPointF previous;
-            for(const auto &[sample,f]:plot) {
-                if(!sample){first=true;continue;}
-                const double value=axis==0?f.x:axis==1?f.y:f.z;
-                const QPointF point(area.right()+double(sample->timeNs-end)/tactile::TactileHistory::WindowNs*area.width(),area.bottom()-(value-low)/(high-low)*area.height());
-                if(!first&&sample->startsSegment&&sample->bridgeFromPrevious){bridges.moveTo(previous);bridges.lineTo(point);}
-                if(first||sample->startsSegment)path.moveTo(point);else path.lineTo(point);first=false;previous=point;
-            }
-            p.drawPath(path);
-            p.setPen(QPen(colors[axis],1.4,Qt::DashLine));p.drawPath(bridges);
-        }
-        p.restore();
+        paintTactileCurve(*this,plot,end,tactile::TactileHistory::WindowNs);
     }
 private:
     TactileVisualizationWidget *m_owner;
@@ -357,8 +108,7 @@ TactileVisualizationWidget::TactileVisualizationWidget(QWidget *parent) : QWidge
     auto *bodyLayout=new QVBoxLayout(body);bodyLayout->setContentsMargins(0,0,0,0);bodyLayout->setSizeConstraint(QLayout::SetMinimumSize);
     createSerialControls(bodyLayout);
     m_displayControls=new QWidget;m_displayControls->setObjectName("tactileDisplayControls");
-    m_displayControls->setSizePolicy(QSizePolicy::Preferred,QSizePolicy::Fixed);
-    auto *displayLayout=new QVBoxLayout(m_displayControls);displayLayout->setContentsMargins(16,8,16,8);displayLayout->setSpacing(0);
+    auto *displayLayout=tactileSettingsPanelLayout(m_displayControls);
     m_minimizeDisplay=tactileMinimizeButton(displayLayout,m_displaySettings,"tactileMinimizeDisplay");
     bodyLayout->addWidget(m_displayControls);m_displayControls->hide();
     connect(m_displaySettings,&QPushButton::toggled,m_displayControls,&QWidget::setVisible);
@@ -381,7 +131,7 @@ TactileVisualizationWidget::TactileVisualizationWidget(QWidget *parent) : QWidge
     connect(m_adapter, &TactileSceneAdapter::surfaceChanged, this, [this] {
         m_viewError->setVisible(!m_canvas->ready());
     });
-    auto *forceScale=new TactileScale;forceScale->setObjectName("tactileForceScale");
+    auto *forceScale=new TactileForceScale;forceScale->setObjectName("tactileForceScale");forceScale->setCaption(QStringLiteral("Fz / counts"));
     leftLayout->addWidget(m_canvas,1);leftLayout->addWidget(forceScale);
     m_splitter->addWidget(left);
     auto *right=new QWidget;right->setObjectName("tactileRightPanel");auto *rightLayout=new QHBoxLayout(right);rightLayout->setContentsMargins(4,0,0,0);rightLayout->setSpacing(10);
@@ -428,17 +178,14 @@ TactileVisualizationWidget::TactileVisualizationWidget(QWidget *parent) : QWidge
     const auto noiseChanged=[this]{m_arrowFrom={};m_arrowTransition.invalidate();updateValues();};
     connect(m_noiseEnabled,&QPushButton::toggled,this,[this,noiseChanged](bool enabled){m_noiseThreshold->setEnabled(enabled);noiseChanged();});
     connect(m_noiseThreshold,&QSpinBox::valueChanged,this,noiseChanged);
-    m_arrowGain=new TactileSettingsSpin<QDoubleSpinBox>;m_arrowGain->setObjectName("tactileArrowGain");
-    m_arrowGain->setRange(0.1,100);m_arrowGain->setDecimals(1);m_arrowGain->setSingleStep(0.5);
-    m_arrowGain->setValue(1);displayLayout->addWidget(tactileSettingRow(m_arrowGain,true));
+    m_arrowGain=tactileGainControl("tactileArrowGain",tactileGlyphs::MaximumDisplayGain,.5);
+    displayLayout->addWidget(tactileSettingRow(m_arrowGain,true));
     connect(m_arrowGain,&QDoubleSpinBox::valueChanged,this,[this](double gain){m_adapter->setArrowGain(gain);updateValues();});
-    m_arrowWidthGain=new TactileSettingsSpin<QDoubleSpinBox>;m_arrowWidthGain->setObjectName("tactileArrowWidthGain");
-    m_arrowWidthGain->setRange(0.1,10);m_arrowWidthGain->setDecimals(1);m_arrowWidthGain->setSingleStep(0.1);
-    m_arrowWidthGain->setValue(1);displayLayout->addWidget(tactileSettingRow(m_arrowWidthGain,true));
+    m_arrowWidthGain=tactileGainControl("tactileArrowWidthGain",tactileGlyphs::MaximumSizeGain,.1);
+    displayLayout->addWidget(tactileSettingRow(m_arrowWidthGain,true));
     connect(m_arrowWidthGain,&QDoubleSpinBox::valueChanged,m_adapter,&TactileSceneAdapter::setArrowWidthGain);
-    m_resultantSizeGain=new TactileSettingsSpin<QDoubleSpinBox>;m_resultantSizeGain->setObjectName("tactileResultantSizeGain");
-    m_resultantSizeGain->setRange(0.1,10);m_resultantSizeGain->setDecimals(1);m_resultantSizeGain->setSingleStep(0.1);
-    m_resultantSizeGain->setValue(1);displayLayout->addWidget(tactileSettingRow(m_resultantSizeGain,true));
+    m_resultantSizeGain=tactileGainControl("tactileResultantSizeGain",tactileGlyphs::MaximumSizeGain,.1);
+    displayLayout->addWidget(tactileSettingRow(m_resultantSizeGain,true));
     connect(m_resultantSizeGain,&QDoubleSpinBox::valueChanged,m_adapter,&TactileSceneAdapter::setResultantSizeGain);
     m_filterStatus=new QLabel;m_filterStatus->setObjectName("tactileFilterStatus");
     m_filterStatus->setWordWrap(false);
@@ -456,24 +203,19 @@ TactileVisualizationWidget::TactileVisualizationWidget(QWidget *parent) : QWidge
         m_canvas->setInspectedPoint(-1);
         updateValues();
     });
-    auto *opacityField=new QWidget;auto *opacityRow=new QHBoxLayout(opacityField);opacityRow->setContentsMargins(0,8,0,8);
     m_opacityLabel=new QLabel;
     m_opacitySlider=new QSlider(Qt::Horizontal);m_opacitySlider->setObjectName("tactileModelOpacity");
     m_opacitySlider->setRange(0,100);m_opacitySlider->setValue(qRound(m_adapter->modelOpacity()*100));
-    m_opacityValue=new QLabel(QString::number(m_opacitySlider->value())+"%");m_opacityValue->setMinimumWidth(40);
-    m_opacityLabel->setBuddy(m_opacitySlider);
-    opacityRow->addWidget(m_opacityLabel);opacityRow->addWidget(m_opacitySlider,1);opacityRow->addWidget(m_opacityValue);
-    displayLayout->addWidget(opacityField);
+    m_opacityValue=new QLabel(QString::number(m_opacitySlider->value())+"%");
+    displayLayout->addWidget(tactileOpacityRow(m_opacityLabel,m_opacitySlider,m_opacityValue));
     connect(m_opacitySlider,&QSlider::valueChanged,this,[this](int value){m_adapter->setModelOpacity(value/100.0);m_opacityValue->setText(QString::number(value)+"%");});
     m_pointsToggle=new TactileSwitch;m_pointsToggle->setObjectName("pointArrowsToggle");m_pointsToggle->setChecked(false);
     m_resultantToggle=new TactileSwitch;m_resultantToggle->setObjectName("resultantArrowToggle");m_resultantToggle->setChecked(true);
     m_componentsToggle=new TactileSwitch;m_componentsToggle->setObjectName("componentArrowsToggle");m_componentsToggle->setChecked(true);
-    auto *arrowControls=new QHBoxLayout;arrowControls->setSpacing(24);
-    arrowControls->addWidget(tactileSettingRow(m_resultantToggle),1);arrowControls->addWidget(tactileSettingRow(m_componentsToggle),1);displayLayout->addLayout(arrowControls);
-    auto *displayOptions=new QHBoxLayout;displayOptions->setSpacing(24);displayOptions->addWidget(tactileSettingRow(m_pointsToggle),1);
     m_statusToggle=new TactileSwitch;m_statusToggle->setObjectName("tactileShowStatus");
     m_adapter->setCommunicationStatusVisible(false);
-    displayOptions->addWidget(tactileSettingRow(m_statusToggle),1);displayLayout->addLayout(displayOptions);
+    addTactileSettingPair(displayLayout,m_resultantToggle,m_componentsToggle);
+    addTactileSettingPair(displayLayout,m_pointsToggle,m_statusToggle);
     m_hideReadingsToggle=new TactileSwitch;m_hideReadingsToggle->setObjectName("tactileHideReadings");
     displayLayout->addWidget(tactileSettingRow(m_hideReadingsToggle));
     connect(m_hideReadingsToggle,&QPushButton::toggled,detail,[this,readings](bool hidden){
@@ -524,20 +266,7 @@ TactileVisualizationWidget::TactileVisualizationWidget(QWidget *parent) : QWidge
     connect(m_componentsToggle,&QPushButton::toggled,this,&TactileVisualizationWidget::saveDisplaySettings);
     connect(m_hideReadingsToggle,&QPushButton::toggled,this,&TactileVisualizationWidget::saveDisplaySettings);
     connect(m_splitter,&QSplitter::splitterMoved,this,&TactileVisualizationWidget::saveSplitterLayout);
-    // Wheel scrolling is navigation, never an option edit, even with focus.
-    // Include popup views and editable children; keep page scrollbars
-    // and the Quick 3D camera outside this local guard.
-    auto *wheelGuard=new TactileOptionWheelGuard(sideScroll);
-    for(auto *combo:findChildren<QComboBox *>()) {
-        combo->installEventFilter(wheelGuard);
-        if(combo->lineEdit())combo->lineEdit()->installEventFilter(wheelGuard);
-        combo->view()->installEventFilter(wheelGuard);combo->view()->viewport()->installEventFilter(wheelGuard);
-    }
-    for(auto *spin:findChildren<QAbstractSpinBox *>()) {
-        spin->installEventFilter(wheelGuard);
-        for(auto *edit:spin->findChildren<QLineEdit *>())edit->installEventFilter(wheelGuard);
-    }
-    for(auto *slider:findChildren<QSlider *>())slider->installEventFilter(wheelGuard);
+    guardTactileSettingsWheel(this,sideScroll);
 }
 TactileVisualizationWidget::~TactileVisualizationWidget() {saveSplitterLayout();m_initialResponseTimer.stop();m_portScanTimer.stop();m_timer.stop();m_serial.stop();delete m_canvas;m_canvas=nullptr;}
 void TactileVisualizationWidget::updateSensorChoices()
@@ -574,7 +303,7 @@ void TactileVisualizationWidget::restoreSplitterLayout()
     if(m_splitter->width()<=0||m_splitter->height()<=0)return;
     m_restoringSplitter=true;const QSignalBlocker blocker(m_splitter);
     const bool compact=m_hideReadingsToggle->isChecked()&&!m_connectionSettings->isChecked()&&!m_displaySettings->isChecked();
-    const auto orientation=!compact&&width()<640?Qt::Vertical:Qt::Horizontal;
+    const auto orientation=tactileContentOrientation(width(),compact);
     auto settings=tactilePreferences();settings.beginGroup("tactile/layout");
     const auto state=settings.value(orientation==Qt::Horizontal?"horizontal":"vertical").toByteArray();
     bool restored=!compact&&!state.isEmpty()&&state.size()<=4096&&m_splitter->restoreState(state);
@@ -603,9 +332,9 @@ void TactileVisualizationWidget::restoreDisplaySettings()
     m_noiseThreshold->setValue(int(number("noiseThreshold",150,1,5000)));
     m_noiseEnabled->setChecked(flag("noiseEnabled",true));
     m_reverseZArrows->setChecked(flag("reverseZArrows",false));
-    m_arrowGain->setValue(number("arrowGain",1,.1,100));
-    m_arrowWidthGain->setValue(number("arrowWidthGain",1,.1,10));
-    m_resultantSizeGain->setValue(number("resultantSizeGain",1,.1,10));
+    m_arrowGain->setValue(number("arrowGain",1,m_arrowGain->minimum(),m_arrowGain->maximum()));
+    m_arrowWidthGain->setValue(number("arrowWidthGain",1,m_arrowWidthGain->minimum(),m_arrowWidthGain->maximum()));
+    m_resultantSizeGain->setValue(number("resultantSizeGain",1,m_resultantSizeGain->minimum(),m_resultantSizeGain->maximum()));
     const int mode=m_displayMode->findData(settings.value("visualization","xyz").toString());
     m_displayMode->setCurrentIndex(mode<0?0:mode);
     const int grid=m_density->findData(settings.value("outputGridSize",settings.value("gridSize",3)).toInt());
@@ -967,7 +696,7 @@ void TactileVisualizationWidget::resizeEvent(QResizeEvent *e)
 {
     QWidget::resizeEvent(e);
     const bool compact=m_hideReadingsToggle->isChecked()&&!m_connectionSettings->isChecked()&&!m_displaySettings->isChecked();
-    const auto orientation=!compact&&width()<640?Qt::Vertical:Qt::Horizontal;
+    const auto orientation=tactileContentOrientation(width(),compact);
     // Dragged sizes were saved by splitterMoved; the old axis may already be squeezed by this resize.
     if(m_splitter->orientation()!=orientation){m_splitter->setOrientation(orientation);if(m_splitterReady)restoreSplitterLayout();}
 }
@@ -980,62 +709,8 @@ void TactileVisualizationWidget::changeEvent(QEvent *e) {
 }
 void TactileVisualizationWidget::updateSettingsStyle()
 {
-    auto *body=findChild<QWidget *>("tactileSettingsBody");
-    if(!body)return;
-    const auto appearance=palette();
-    const bool dark=appearance.color(QPalette::Base).lightness()<128;
-    // Re-polishing the owner itself can discard an explicit external palette.
-    // Keep this stylesheet inside the scrolling content and preserve the owner.
-    const auto settingsStyle=QString::fromLatin1(R"(
-        QWidget#tactileDisplayControls, QWidget#tactileSerialControls {
-            background: %4; border: 1px solid %1; border-radius: 12px;
-        }
-        QWidget[tactileSettingRow="true"] { border: 0; border-bottom: 1px solid %1; }
-        QLabel[tactileUnit="true"] { color: %2; }
-        QComboBox[tactileCompactControl="true"], QAbstractSpinBox[tactileCompactControl="true"] {
-            background: %4; color: %6; border: 1px solid %1; border-radius: 8px; padding: 3px 8px;
-        }
-        QComboBox[tactileCompactControl="true"]::drop-down { border: 0; background: transparent; width: 24px; }
-        QComboBox[tactileCompactControl="true"]::down-arrow { image: none; width: 0; height: 0; }
-        QComboBox[tactileCompactControl="true"] QLineEdit { background: transparent; border: 0; padding: 0; }
-        QAbstractSpinBox[tactileCompactControl="true"] { padding-right: 24px; }
-        QAbstractSpinBox[tactileCompactControl="true"]::up-button {
-            subcontrol-origin: border; subcontrol-position: top right; width: 20px; height: 14px;
-            background: transparent; border: 0; border-left: 1px solid %1; border-top-right-radius: 7px;
-        }
-        QAbstractSpinBox[tactileCompactControl="true"]::down-button {
-            subcontrol-origin: border; subcontrol-position: bottom right; width: 20px; height: 14px;
-            background: transparent; border: 0; border-left: 1px solid %1; border-bottom-right-radius: 7px;
-        }
-        QAbstractSpinBox[tactileCompactControl="true"]::up-button:hover,
-        QAbstractSpinBox[tactileCompactControl="true"]::down-button:hover { background: %3; }
-        QComboBox[tactileCompactControl="true"]:focus, QAbstractSpinBox[tactileCompactControl="true"]:focus {
-            border-color: %5;
-        }
-        QComboBox[tactileCompactControl="true"]:disabled, QAbstractSpinBox[tactileCompactControl="true"]:disabled {
-            color: %2; background: %3;
-        }
-        QPushButton[tactileCompactControl="true"] {
-            background: %7; border: 1px solid transparent; border-radius: 8px; padding: 3px 8px;
-        }
-        QPushButton[tactileCompactControl="true"]:hover { background: %8; }
-        QPushButton[tactileCompactControl="true"]:pressed { background: %9; }
-        QPushButton[tactileCompactControl="true"]:checked { border-color: %5; }
-        QPushButton[tactileCompactControl="true"]:focus { border-color: %5; }
-        QPushButton[tactileCompactControl="true"]:disabled { color: %2; }
-    )").arg(dark?"#454950":"#e7e7e7",dark?"#999da5":"#858585",dark?"#30343b":"#f5f5f5",
-        appearance.color(QPalette::Base).name(),appearance.color(QPalette::Highlight).name(),appearance.color(QPalette::Text).name(),
-        UiStyle::actionButtonColor(appearance,UiStyle::ButtonState::Normal).name(),
-        UiStyle::actionButtonColor(appearance,UiStyle::ButtonState::Hovered).name(),
-        UiStyle::actionButtonColor(appearance,UiStyle::ButtonState::Pressed).name());
-    // Dock transitions may report an unchanged palette. Avoid a full widget
-    // re-polish in that path, which can stall frame delivery and focus handling.
-    const bool restyle=body->styleSheet()!=settingsStyle;
-    if(!restyle&&body->palette()==appearance)return;
-    if(restyle)body->setStyleSheet(settingsStyle);
-    body->setPalette(appearance);
-    // Styled descendants do not inherit subsequent palette changes by default.
-    for(auto *control:body->findChildren<QWidget *>())control->setPalette(appearance);
+    if(auto *body=findChild<QWidget *>("tactileSettingsBody"))
+        applyTactileSettingsStyle(body,palette());
 }
 void TactileVisualizationWidget::retranslate()
 {
@@ -1047,15 +722,11 @@ void TactileVisualizationWidget::retranslate()
 
     m_chartLabel->setText((hasDisplayBaseline()?tr("P%1 · delta counts · time (s)"):tr("P%1 · displayed counts · time (s)")).arg(selectedPoint()+1));
     m_tareButton->setText(tr("Set delta zero point"));
-    tactileSettingCaption(m_displayMode,tr("Display mode"));
-    m_displayMode->setItemText(0,tr("XYZ axes"));m_displayMode->setItemText(1,tr("Dot matrix"));
-    m_displayMode->setAccessibleName(tr("Display mode"));
+    translateTactileDisplayMode(m_displayMode);
+    translateTactileGains(m_arrowGain,m_arrowWidthGain,m_resultantSizeGain);
     m_displayMode->setToolTip(tr("Point colors show Z pressure from 0 to 2500 counts; higher values keep the maximum color. Dot matrix spheres rise outward with positive Z only. X/Y do not move the dots; zero or negative Z leaves them on the surface."));
-    tactileSettingCaption(m_arrowGain,tr("Display gain"),tr("x"));
     m_arrowGain->setToolTip(tr("Scale arrow lengths or dot lift from 0.1x to 100x. Dot lift scales linearly with positive Z and gain; arrow lengths remain capped. Raw data, delta and curves stay unchanged."));
-    tactileSettingCaption(m_arrowWidthGain,tr("Arrow thickness gain"),tr("x"));
     m_arrowWidthGain->setToolTip(tr("Scale the shaft and head widths of all force arrows from 0.1x to 10x. Length uses its own gain; 1x restores the original thickness."));
-    tactileSettingCaption(m_resultantSizeGain,tr("Resultant arrow size gain"),tr("x"));
     m_resultantSizeGain->setToolTip(tr("Scale the entire resultant arrow from 0.1x to 10x around its base, including the shaft and head. 1x uses the current display and thickness gains."));
     tactileSettingCaption(m_jumpThreshold,tr("Display jump limit"),tr("counts/frame"));
     m_jumpThreshold->setToolTip(tr("Hardware only: compare every axis with the last displayed raw frame. Reject the whole display frame above this limit; CRC/range errors are always skipped. Current readings remain in the list, following the display noise threshold. Increase the limit if a real force step is intentionally large."));
@@ -1117,14 +788,9 @@ void TactileVisualizationWidget::retranslate()
     // Resolve widths from the current language, never from the dock width or
     // a changing port list. Language changes may resize controls; window changes cannot.
     for(auto *combo:{m_port,m_baud,m_displayMode,m_density}) {
-        int width=combo==m_port?112:96;
-        if(combo!=m_port)for(int i=0;i<combo->count();++i)width=qMax(width,combo->fontMetrics().horizontalAdvance(combo->itemText(i))+48);
-        combo->setProperty("tactileCompactControl",true);combo->setFixedSize(width,30);
+        sizeTactileSettingsCombo(combo,combo==m_port?112:96,combo!=m_port);
     }
-    for(auto *spin:findChildren<QAbstractSpinBox *>()) {
-        spin->setProperty("tactileCompactControl",true);spin->setButtonSymbols(QAbstractSpinBox::UpDownArrows);
-        spin->setFixedSize(96,30);
-    }
+    sizeTactileSettingsSpins(this);
     for(auto *button:findChildren<QPushButton *>()) {
         if(m_fingers->buttons().contains(button)||dynamic_cast<TactileSwitch *>(button))continue;
         button->setProperty("tactileCompactControl",true);
@@ -1153,9 +819,8 @@ void TactileVisualizationWidget::createSerialControls(QVBoxLayout *root)
     m_serialStatus->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Fixed);
     m_serialStatus->setFixedHeight(m_serialStatus->fontMetrics().height()+4);root->addWidget(m_serialStatus);
     m_serialControls=new QWidget;m_serialControls->setObjectName("tactileSerialControls");
-    auto *serialLayout=new QVBoxLayout(m_serialControls);serialLayout->setContentsMargins(16,8,16,8);serialLayout->setSpacing(0);
+    auto *serialLayout=tactileSettingsPanelLayout(m_serialControls,QSizePolicy::Maximum);
     m_minimizeConnection=tactileMinimizeButton(serialLayout,m_connectionSettings,"tactileMinimizeConnection");
-    m_serialControls->setSizePolicy(QSizePolicy::Preferred,QSizePolicy::Maximum);
     m_port=new TactilePortComboBox([this]{refreshSerialPorts();});m_port->setObjectName("tactilePort");m_port->setEditable(false);m_port->setMinimumContentsLength(7);
     m_baud=new TactileSettingsCombo;m_baud->setObjectName("tactileBaud");m_baud->addItems({"38400","115200","921600"});m_baud->setCurrentText("921600");
     m_slave=new TactileSettingsSpin<QSpinBox>;m_slave->setObjectName("tactileSlave");m_slave->setRange(0,127);m_slave->setValue(1);m_slave->setKeyboardTracking(false);
