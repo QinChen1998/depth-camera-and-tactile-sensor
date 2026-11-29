@@ -23,6 +23,9 @@
 #include "../sensors/DepthSdkClient.h"
 #include "../sensors/RvPointCloudCanvas.h"
 #include "../sensors/TactileCanvas.h"
+#ifndef DCTS_CUSTOMER_BUILD
+#include "../sensors/TactileGloveCanvas.h"
+#endif
 #include "../sensors/RvCaptureCalibration.h"
 #include "../sensors/RvTunerWidget.h"
 #include <QApplication>
@@ -55,12 +58,69 @@
 #include <QThread>
 #include <QTimer>
 #include <QToolBar>
+#include <QMouseEvent>
 #include <QWheelEvent>
 #include <QtEndian>
 #include <cstring>
+#include <limits>
 
 namespace {
 void settle(int milliseconds){QElapsedTimer timer;timer.start();while(timer.elapsed()<milliseconds){QApplication::processEvents();QThread::msleep(5);}}
+
+#ifndef DCTS_CUSTOMER_BUILD
+float firstGloveSurfaceAt(const tactileGlove::Model &glove, float x, float z)
+{
+    float y = std::numeric_limits<float>::infinity();
+    for (qsizetype i = 0; i < glove.indices.size(); i += 3) {
+        const auto &a = glove.vertices[glove.indices[i]];
+        const auto ab = glove.vertices[glove.indices[i + 1]] - a;
+        const auto ac = glove.vertices[glove.indices[i + 2]] - a;
+        const float area = ab.x() * ac.z() - ab.z() * ac.x();
+        if (std::abs(area) < 1e-6f) continue;
+        const float dx = x - a.x(), dz = z - a.z();
+        const float u = (dx * ac.z() - dz * ac.x()) / area;
+        const float v = (ab.x() * dz - ab.z() * dx) / area;
+        if (std::min({u, v, 1 - u - v}) >= -1e-5f) y = std::min(y, a.y() + u * ab.y() + v * ac.y());
+    }
+    return y;
+}
+
+bool gloveHasBlindCuffPocket(const tactileGlove::Model &glove)
+{
+    if (!glove.valid) return false;
+    const float cuffY = -.5f * glove.boundsSize.y();
+    const float inf = std::numeric_limits<float>::infinity();
+    float left = inf, right = -inf, front = inf, back = -inf;
+    for (const auto &p : glove.vertices) {
+        if (std::abs(p.y() - cuffY) > .01f) continue;
+        left = std::min(left, p.x());
+        right = std::max(right, p.x());
+        front = std::min(front, p.z());
+        back = std::max(back, p.z());
+    }
+    if (right - left < 43 || back - front < 13) return false;
+    const float x = (left + right) * .5f, z = (front + back) * .5f;
+    const float depth = firstGloveSurfaceAt(glove, x, z) - cuffY;
+    return std::abs(depth - 52) < .1f
+        && std::abs(firstGloveSurfaceAt(glove, x - 20, z) - cuffY) < .1f
+        && std::abs(firstGloveSurfaceAt(glove, x + 20, z) - cuffY) < .1f
+        && std::abs(firstGloveSurfaceAt(glove, x, z - 6) - cuffY) < .1f
+        && std::abs(firstGloveSurfaceAt(glove, x, z + 6) - cuffY) < .1f;
+}
+
+void orbitUnderGlove(TactileGloveCanvas *scene)
+{
+    scene->frontView();
+    const QPoint start = scene->rect().center();
+    const QPoint end = start - QPoint(0, 188);
+    QMouseEvent press(QEvent::MouseButtonPress, start, scene->mapToGlobal(start), Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+    QMouseEvent move(QEvent::MouseMove, end, scene->mapToGlobal(end), Qt::NoButton, Qt::LeftButton, Qt::NoModifier);
+    QMouseEvent release(QEvent::MouseButtonRelease, end, scene->mapToGlobal(end), Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+    QApplication::sendEvent(scene, &press);
+    QApplication::sendEvent(scene, &move);
+    QApplication::sendEvent(scene, &release);
+}
+#endif
 }
 
 int runPortSmokeTests(SensorMainWindow &window,LanguageManager &language,const QString &path)
@@ -171,7 +231,7 @@ int runPortSmokeTests(SensorMainWindow &window,LanguageManager &language,const Q
     }
     settle(900);
     const auto docks=window.findChildren<QDockWidget *>(QString(),Qt::FindDirectChildrenOnly);
-    check("EXACTLY_FOUR_MODULES",docks.size()==4);
+    check("MODULE_COUNT_BY_EDITION",docks.size()==(AppEdition::Customer ? 4 : 5));
     check("NO_INFERENCE_BACKEND_SELECTOR",!window.findChild<QAction *>("inferenceDeviceAction"));
     check("NO_TENSORRT_PREVIEW_MENU",!window.findChild<QAction *>("tensorRtPreviewAction"));
     check("NO_DTOF_TUNER_UI",!window.findChild<RvTunerWidget *>());
@@ -188,6 +248,98 @@ int runPortSmokeTests(SensorMainWindow &window,LanguageManager &language,const Q
     check("MODULES_AVAILABLE_ONLY_IN_VIEW_MENU",!toolbar&&viewToggles);
     for(const auto *name:{"tactileDock","depthMapDock","pointCloudDock","rtspCameraDock"})
         check(QString("DOCK_")+name,window.findChild<QDockWidget *>(name)!=nullptr);
+    auto *gloveDock = window.findChild<QDockWidget *>("tactileGloveDock");
+    const auto gloveMeshes = QDir(":/tactile-glove").entryList(QDir::Files, QDir::Name);
+    check("GLOVE_MODULE_AND_RESOURCES_BY_EDITION", AppEdition::Customer
+        ? !gloveDock && gloveMeshes.isEmpty()
+        : gloveDock && gloveMeshes == QStringList{QStringLiteral("left_glove_hollow.ply"), QStringLiteral("right_glove_hollow.ply")});
+#ifndef DCTS_CUSTOMER_BUILD
+    {
+        using namespace tactileGlove;
+        bool patchLayout = true;
+        for (const auto hand : {Hand::Left, Hand::Right}) {
+            const auto &glove = model(hand);
+            std::array<int, 5> segments{};
+            int pointCount = 0;
+            patchLayout &= glove.valid && !glove.indices.isEmpty();
+            for (const auto &region : glove.regions) {
+                segments[static_cast<int>(region.finger)] |= 1 << static_cast<int>(region.segment);
+                for (const auto &point : region.points) {
+                    patchLayout &= point.position.z() > 0 && std::abs(point.normal.lengthSquared() - 1) < 1e-4f;
+                    ++pointCount;
+                }
+            }
+            patchLayout &= segments == std::array<int, 5>{5, 7, 7, 7, 5} && pointCount == 325;
+        }
+        check("GLOVE_PALM_POINT_LAYOUT", patchLayout);
+        check("LEFT_GLOVE_HAS_OPEN_RIM_AND_BLIND_POCKET", gloveHasBlindCuffPocket(model(Hand::Left)));
+        check("RIGHT_GLOVE_HAS_OPEN_RIM_AND_BLIND_POCKET", gloveHasBlindCuffPocket(model(Hand::Right)));
+        if (gloveDock) {
+            const auto dockState = window.saveState(1);
+            check("GLOVE_DOCK_HIDDEN_ON_FIRST_RUN", gloveDock->isHidden());
+            gloveDock->toggleViewAction()->trigger();
+            settle(80);
+            auto *scene = gloveDock->findChild<TactileGloveCanvas *>();
+            auto *display = gloveDock->findChild<QPushButton *>("gloveDisplaySettings");
+            auto *connection = gloveDock->findChild<QPushButton *>("gloveConnectionSettings");
+            auto *connectButton = gloveDock->findChild<QPushButton *>("gloveConnect");
+            auto *hands = gloveDock->findChild<QComboBox *>("gloveHandSelection");
+            auto *preset = gloveDock->findChild<QComboBox *>("gloveSimulationPreset");
+            check("GLOVE_OPENS_FROM_VIEW_MENU", gloveDock->isVisible() && scene && scene->isVisible());
+            check("GLOVE_SETTINGS_DEFAULT_AND_CONNECTION_PLACEHOLDER", display && !display->isChecked()
+                && connection && connection->isChecked() && connectButton && !connectButton->isEnabled());
+            check("GLOVE_HAND_AND_PRESET_CONTROLS", hands && hands->count() == 3 && hands->currentIndex() == 2
+                && preset && preset->count() == 4 && preset->currentIndex() == 1);
+            if (scene && display && hands && preset) {
+                // Floating gives fixed-size snapshots while exercising the same dock and controls.
+                const auto previousLanguage = language.language();
+                language.setLanguage(LanguageManager::Language::SimplifiedChinese, false);
+                gloveDock->setFloating(true);
+                gloveDock->resize(860, 690);
+                display->click();
+                settle(100);
+                check("GLOVE_CHINESE_CONTROLS", gloveDock->windowTitle() == QStringLiteral("触觉手套")
+                    && display->text() == QStringLiteral("显示设置") && hands->currentText() == QStringLiteral("双手"));
+                const double pairDistance = scene->cameraDistance();
+                const auto active = scene->grab().toImage();
+                preset->setCurrentIndex(static_cast<int>(Preset::Rest));
+                const auto idle = scene->grab().toImage();
+                check("GLOVE_PRESET_CHANGES_RENDER_WITHOUT_REFITTING", !active.isNull() && !idle.isNull()
+                    && active != idle && scene->cameraDistance() == pairDistance);
+                preset->setCurrentIndex(static_cast<int>(Preset::FingertipContact));
+                check("GLOVE_BOTH_HANDS_SCREENSHOT", gloveDock->grab().save(path + ".glove-both.png"));
+                hands->setCurrentIndex(static_cast<int>(DisplayHands::Left));
+                const double leftDistance = scene->cameraDistance();
+                preset->setCurrentIndex(static_cast<int>(Preset::Grip));
+                const auto left = scene->grab().toImage();
+                check("GLOVE_LEFT_HAND_SCREENSHOT", gloveDock->grab().save(path + ".glove-left.png"));
+                hands->setCurrentIndex(static_cast<int>(DisplayHands::Right));
+                const double rightDistance = scene->cameraDistance();
+                const auto right = scene->grab().toImage();
+                preset->setCurrentIndex(static_cast<int>(Preset::Pinch));
+                check("GLOVE_RIGHT_HAND_SCREENSHOT", gloveDock->grab().save(path + ".glove-right.png"));
+                hands->setCurrentIndex(static_cast<int>(DisplayHands::Both));
+                check("GLOVE_HAND_SWITCH_REFITS_VIEW", pairDistance > leftDistance && pairDistance > rightDistance
+                    && scene->cameraDistance() == pairDistance && !left.isNull() && !right.isNull() && left != right);
+                orbitUnderGlove(scene);
+                const auto cuffs = scene->grab().toImage();
+                check("GLOVE_BOTH_CUFFS_ROTATE_INTO_VIEW", !cuffs.isNull() && cuffs != active
+                    && gloveDock->grab().save(path + ".glove-cuffs.png"));
+                hands->setCurrentIndex(static_cast<int>(DisplayHands::Right));
+                orbitUnderGlove(scene);
+                const QPoint center = scene->rect().center();
+                QWheelEvent zoom(center, scene->mapToGlobal(center), {}, QPoint(0, 240),
+                                 Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false);
+                QApplication::sendEvent(scene, &zoom);
+                check("GLOVE_CUFF_DETAIL_SCREENSHOT", gloveDock->grab().save(path + ".glove-cuff-detail.png"));
+                hands->setCurrentIndex(static_cast<int>(DisplayHands::Both));
+                language.setLanguage(previousLanguage, false);
+            }
+            gloveDock->setFloating(false);
+            window.restoreState(dockState, 1);
+        }
+    }
+#endif
     auto *models=window.findChild<QComboBox *>("rvDepthModel");
     const QString visibleHostModel=QLatin1String(RvCameraView::DepthPro2Model);
     const QString visibleHostScheme=QLatin1String(RvSessionController::HostAssistImagingScheme);

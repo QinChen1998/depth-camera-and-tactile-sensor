@@ -2,11 +2,11 @@
 
 上位机由 `RvAssistDepth` 管理独立的 Depth Pro 2-S TensorRT worker。应用负责同帧配对、全局尺度校正、诊断和加载错误反馈。
 
-本项目是独立的 Windows x64 传感器上位机，主窗口提供磁触觉、深度图、点云和摄像头原视频。dToF 运行预设由成像方案选择。当前安装构建与历史模型保护见 [安装包与模型保护](MODEL_PROTECTION.md)，维护约束见工作区的 AGENTS.md（仅本地保存）。
+本项目是独立的 Windows x64 传感器上位机，主窗口提供磁触觉、深度图、点云和摄像头原视频。正常版增加触觉手套模拟。dToF 运行预设由成像方案选择。当前安装构建与历史模型保护见 [安装包与模型保护](MODEL_PROTECTION.md)，维护约束见工作区的 AGENTS.md（仅本地保存）。
 
 ## 产品边界
 
-主窗口提供四个模块，以及设备管理、渲染、语言、停靠和布局预设。「文件 → 测量采集」可记录 RV1103 成像数据，也可使用已安装的 Orbbec SDK v2 采集 Gemini 335 原生深度。已有上位机方案统一迁移到「上位机辅助推理」。
+主窗口提供设备管理、渲染、语言、停靠和布局预设。「文件 → 测量采集」可记录 RV1103 成像数据，也可使用已安装的 Orbbec SDK v2 采集 Gemini 335 原生深度。已有上位机方案统一迁移到「上位机辅助推理」。
 
 | 显示名称 | 产品入口 ID | 输出 |
 |---|---|---|
@@ -28,6 +28,7 @@
 flowchart TD
     Main[main.cpp] --> Window[SensorMainWindow]
     Window --> Tactile[磁触觉显示与串口源]
+    Window --> Glove[触觉手套 Qt 视口与模拟压力]
     Window --> Session[RvSessionController 共享成像会话]
     Session --> Camera[原视频页面]
     Session --> Depth[深度页面]
@@ -50,6 +51,7 @@ flowchart TD
 | `TactileDockWidget.*`、`sensors/TactileVisualizationWidget.*` | 磁触觉操作、曲线、三维显示与串口连接 |
 | `sensors/TactileSerialSource.*` | 串口测量、设备型号识别及有界自动置零 |
 | `sensors/TactileSceneAdapter.*`、`TactileSurfaceModel.*`、`TactileCanvas.*` | 触觉场景、PLY 表面和 Qt Widgets 投影 |
+| `sensors/TactileGloveWidget.*`、`TactileGloveModel.*`、`TactileGloveCanvas.*` | 手套设置、附着于左右手网格的指部阵列、离散压力与双手取景 |
 | `sensors/DepthSdkClient.*`、`sensors/RvSessionSdk.cpp` | SDK 设备管理、RGB 和深度回调、同代次质量图及配对 |
 | `sensors/RvSessionController.*` | 设备身份、成像状态机、配对、结果时效、共享采集和停止 |
 | `sensors/RvHdVideoStream.h`、`RvCameraStream.h`、`RvDtofBoardStream.*` | 高清视频、RGB 处理及原生 dToF 接收 |
@@ -119,6 +121,7 @@ SDK 回调的 RGB 解码时间属于主机单调时钟。ToF 采集时间属于�
 | `assets/camera/` | 标定、几何、校正图及来源信息 |
 | `assets/tactile/`、`models/tactile/` | 磁触觉布局与 PLY 表面 |
 | `archives/cad/tactile/` | 三种触觉的 STEP 原件；由 `models/tactile/surface_layouts.json` 相对定位并记录 SHA256，不参与运行 |
+| `assets/tactile_glove/`、`archives/cad/tactile_glove/hollowed/` | 正常版编译的左右手镂空 PLY，以及对应的两份定版 STL |
 | `archives/validation/` | 历史构建日志、验证归档、逐文件 SHA-256 清单和原路径索引 |
 | `SensorResources.qrc`、`Component_depth.qrc`、`Component_tactile.qrc` | 编译进程序的翻译、相机校正图和触觉表面 |
 | `translations/` | TS 源和 lrelease 生成的 QM；QM 随资源编译 |
@@ -130,6 +133,8 @@ SDK 回调的 RGB 解码时间属于主机单调时钟。ToF 采集时间属于�
 | `x64/validation/` | 当前测试输出、安装工具和历史路径指引。历史材料按原路径查询 本地归档索引 `archives/README.md` |
 
 新增源码、头文件和资源时同步维护编译、MOC、RCC 和 filters。修改翻译必须运行 lrelease。
+
+`tools/prepare_glove_meshes.py` 直接从 `archives/cad/tactile_glove/hollowed/` 中的两份定版 STL 生成同名 PLY。腕口盲孔的孔口约 37 × 11 mm，中心深 52 mm。PLY 按米存储顶点，`ambient` 字段记录内腔亮度随深度的衰减。正常版通过 `Component_tactile_glove.qrc` 编入并加载 `left_glove_hollow.ply` 和 `right_glove_hollow.ply`。`TactileGloveModel.cpp` 以右手 XY 坐标定义 13 个阵列，对左右网格分别取掌面交点。每个 5×5 测点直接读取自身的模拟压力，位置用于原型展示。
 
 ## 配置和运行时定位
 

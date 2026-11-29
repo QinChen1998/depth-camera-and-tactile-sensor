@@ -43,6 +43,7 @@ private:
     DepthMapWidget *m_depth;
     RtspCameraPage *m_camera;
     QDockWidget *m_depthDock, *m_cameraDock, *m_pointCloudDock;
+    QDockWidget *m_gloveDock = nullptr;
     void updateCameraVisibility();
     QPointer<RvDeviceManagerDialog> m_devices;
     QPointer<MeasurementCaptureDialog> m_measurement;

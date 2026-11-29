@@ -3501,6 +3501,7 @@ Range %6 mm (radial) | SNR %7 | slot %8 | Signal %9 | Noise encoded %10</source>
   </context>
   <context>
     <name>SensorMainWindow</name>
+    <message><source>Tactile Glove</source><translation>触觉手套</translation></message>
     <message>
       <source>Measurement Capture...</source>
       <translation>测量采集…</translation>
@@ -3876,4 +3877,30 @@ SSH 指纹：%2
     <message><source>Delta counts</source><translation>差值计数</translation></message>
     <message><source>Raw counts</source><translation>原始计数</translation></message>
 </context>
+  <context>
+    <name>TactileGloveWidget</name>
+    <message><source>Connection settings</source><translation>连接设置</translation></message>
+    <message><source>Display settings</source><translation>显示设置</translation></message>
+    <message><source>Reset view</source><translation>重置视角</translation></message>
+    <message><source>Front view</source><translation>正面视角</translation></message>
+    <message><source>Device</source><translation>设备</translation></message>
+    <message><source>Awaiting glove SDK</source><translation>等待手套 SDK</translation></message>
+    <message><source>Connect</source><translation>连接</translation></message>
+    <message><source>Hands</source><translation>显示手套</translation></message>
+    <message><source>Simulation preset</source><translation>模拟场景</translation></message>
+    <message><source>Left hand</source><translation>左手</translation></message>
+    <message><source>Right hand</source><translation>右手</translation></message>
+    <message><source>Both hands</source><translation>双手</translation></message>
+    <message><source>At rest</source><translation>静置</translation></message>
+    <message><source>Fingertip contact</source><translation>指尖接触</translation></message>
+    <message><source>Thumb-index pinch</source><translation>拇指食指捏合</translation></message>
+    <message><source>Full-hand grip</source><translation>全手抓握</translation></message>
+    <message><source>Show pressure arrows</source><translation>显示压力箭头</translation></message>
+    <message><source>Simulated pressure</source><translation>模拟压力</translation></message>
+    <message><source>Left drag to rotate · Middle drag to pan · Scroll to zoom</source><translation>左键拖动旋转 · 中键拖动平移 · 滚轮缩放</translation></message>
+  </context>
+  <context>
+    <name>TactileGloveCanvas</name>
+    <message><source>Glove surface unavailable.</source><translation>手套表面模型不可用。</translation></message>
+  </context>
 </TS>

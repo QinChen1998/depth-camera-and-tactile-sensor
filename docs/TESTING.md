@@ -19,7 +19,7 @@ python -B tools/run_offline_tests.py --configuration Debug --qt-root $qt --outpu
 
 | 标志 | 覆盖范围 |
 |---|---|
-| `port-ui-smoke-test` | 四个模块、七个成像入口及其设置恢复、B 策略、单目深度图与点云联动、单帧点云替换、米制快照、点云坐标、色标和清屏 |
+| `port-ui-smoke-test` | 版本对应的模块与成像入口、设置恢复、B 策略、单目深度图与点云联动、米制快照、点云坐标与色标、正常版触觉手套的点阵、模拟数据、自动取景与腕口盲孔 |
 | `rv-tuner-test` | 调参协议、互斥、异步停止、板端模式、Native16 分片、8×8 和 16×16 原生 ToF 的设置映射、米制帧与停止释放 |
 | `tactile-serial-test` | 串口协议、型号、零点、失败与恢复 |
 | `tactile-visualization-test` | 触觉显示、面板可见性、选择、曲线和断开 |
