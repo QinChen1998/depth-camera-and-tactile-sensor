@@ -8,6 +8,7 @@
 #include "../sensors/RvDepthView.h"
 #include "../sensors/RvDtofBoardStream.h"
 #include "../sensors/RvCameraView.h"
+#include "../sensors/RvAssistFusion.h"
 #include "../sensors/RvDepthDiagnostic.h"
 #include "../sensors/DepthSdkClient.h"
 #include "../sensors/RvDeviceManagerDialog.h"
@@ -433,6 +434,13 @@ static int runHostLiveValidation(SensorMainWindow &window,const QString &path,bo
         };
         QObject::connect(s,&RvSessionController::assistDepthSnapshotReady,&context,
             [&](const QByteArray &bytes,const QJsonObject &m,const QImage &rgb,const RvTofFrame &tof,const QByteArray &payload) {
+                const QPoint offset = s->tofProjectionOffset();
+                const auto stamped = m.value(RvAssistFusion::ProjectionOffsetField);
+                if (stamped != QJsonArray{offset.x(), offset.y()}
+                    || (!tof.samples.isEmpty() && tof.metadata.value(RvAssistFusion::ProjectionOffsetField) != stamped)) {
+                    fail("Depth and paired ToF must carry the active projection offset");
+                    return;
+                }
                 accept(bytes,m);
                 if(diagnosticDirectory.isEmpty()||invalid)
                     return;
@@ -593,6 +601,7 @@ static int runHostLiveValidation(SensorMainWindow &window,const QString &path,bo
         if(depthOnly)result["tof_distance_mode"]=last["tof_distance_mode"];
         result["camera_dock_policy"]=cameraVisibility;result["camera_disabled"]=depthOnly;
         result["imaging_switch"]=s->imagingSwitchDiagnostics();
+        if (onHost) result[RvAssistFusion::ProjectionOffsetField] = last.value(RvAssistFusion::ProjectionOffsetField);
         if(onHost){result["inference"]=stats(inference);result["host_total"]=stats(total);result["paired_frames"]=paired;result["reused_native_frames"]=reused;result["dtof_corrected_frames"]=corrected;result["unpaired_frames"]=unpaired;result["historical_scale_frames"]=historical;result["maximum_pair_delta_ms"]=maximumPairDelta;result["backend"]=last["assist_backend"];result["host_model"]=last["assist_host_model"];result["graph_sha256"]=last["assist_graph_sha256"];result["tof_calibration"]=last["tof_calibration"];result["camera_mount_rotation_degrees"]=last["camera_mount_rotation_degrees"];result["input_rotation_degrees"]=last["assist_input_rotation_degrees"];}
         QJsonObject timing;for(auto it=performance.begin();it!=performance.end();++it)timing[it.key()]=stats(it.value());
         result["performance"]=timing;

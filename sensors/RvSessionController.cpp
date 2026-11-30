@@ -514,6 +514,8 @@ RvSessionController::RvSessionController(QObject *parent,const QString &deviceSt
     });
 
     m_assist=new RvAssistDepth(this);
+    loadTofProjectionOffset();
+    connect(this, &RvSessionController::deviceChanged, this, &RvSessionController::loadTofProjectionOffset);
     connect(m_assist,&RvAssistDepth::inferenceUnavailable,this,
             [this](const QString &explanation, const QString &detail, bool initializationFailed) {
         if (m_destroying) return;
@@ -564,6 +566,8 @@ RvSessionController::RvSessionController(QObject *parent,const QString &deviceSt
             ||metadata["frame_id"].toDouble()>m_currentMetadata["frame_id"].toDouble()
             ||metadata["frame_id"].toDouble()<=m_lastAssistFrame)return;
         if(m_imagingSwitchActive&&metadata["assist_host_model"]!=assistHostModel())return;
+        const RvAssistFusion::NativeProjectionSettings projection(metadata);
+        if (!projection.valid || projection.offset != tofProjectionOffset()) return;
         m_lastAssistFrame=metadata["frame_id"].toDouble();
         m_recoveryDisplayTimer.stop();
         const auto fit=metadata["assist_fusion"].toObject();
@@ -678,6 +682,7 @@ RvSessionController::~RvSessionController()
     // QObject destroys children after member timers. Tear down every callback
     // source first so process/media/network completion cannot enter dead timers.
     m_destroying = true;
+    saveTofProjectionOffset();
     if (m_sdk) {
         m_sdk->disconnect(this);
         delete m_sdk;
@@ -788,6 +793,50 @@ void RvSessionController::setMonocularDisplay(bool enabled)
     if((enabled&&(!hostHdAssist()||!assistDepthEnabled()))||m_monocularDisplay==enabled)return;
     m_monocularDisplay=enabled;
     emit monocularDisplayChanged(enabled);
+}
+
+QPoint RvSessionController::tofProjectionOffset() const
+{
+    return m_assist ? m_assist->projectionOffset() : QPoint{};
+}
+
+void RvSessionController::setTofProjectionOffset(QPoint offset)
+{
+    if (m_destroying || AppEdition::Customer || !hostHdAssist() || !assistDepthEnabled()) return;
+    applyTofProjectionOffset(offset);
+}
+
+void RvSessionController::loadTofProjectionOffset()
+{
+    if (AppEdition::Customer) return;
+    const auto key = QStringLiteral("depth/tofProjectionOffset/")
+        + (m_device.serial.isEmpty() ? QStringLiteral("unassigned") : m_device.serial);
+    if (key == m_tofProjectionSettingsKey) return;
+
+    saveTofProjectionOffset();
+    m_tofProjectionSettingsKey = key;
+    const QVariant saved = QSettings().value(key);
+    const QPoint offset = saved.toPoint();
+    const bool valid = saved.metaType().id() == QMetaType::QPoint
+        && RvAssistFusion::boundedProjectionOffset(offset) == offset;
+    m_loadedTofProjectionOffset = valid ? offset : RvAssistFusion::DefaultProjectionOffset;
+    applyTofProjectionOffset(m_loadedTofProjectionOffset);
+}
+
+void RvSessionController::saveTofProjectionOffset() const
+{
+    if (!m_tofProjectionSettingsKey.isEmpty() && tofProjectionOffset() != m_loadedTofProjectionOffset)
+        QSettings().setValue(m_tofProjectionSettingsKey, tofProjectionOffset());
+}
+
+void RvSessionController::applyTofProjectionOffset(QPoint offset)
+{
+    if (!m_assist->setProjectionOffset(offset)) return;
+
+    // If the source stalls during adjustment, the last visible frame must still expire.
+    setProperty("rvAssistMetadata", QVariant());
+    emit tofProjectionOffsetChanged(m_assist->projectionOffset());
+    setMonocularDisplay(false);
 }
 QString RvSessionController::legacyHostInputRotationKey(const RvDeviceProfile &device) {
     return "depth/device/"+device.id+(device.cameraMountRotation==180?"/cameraMount180":"")+"/inputRotation";

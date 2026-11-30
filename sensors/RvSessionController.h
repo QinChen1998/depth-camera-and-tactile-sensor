@@ -81,6 +81,8 @@ public:
     bool lowResolutionTofSelected() const { return RvDtofCandidates::sensorDepthPreset(m_dtofMode) != nullptr; }
     bool monocularDisplay() const {return m_monocularDisplay;}
     void setMonocularDisplay(bool enabled);
+    QPoint tofProjectionOffset() const;
+    void setTofProjectionOffset(QPoint offset);
     QString assistExperiment() const;
     int assistInputRotationDegrees() const;
     QString assistHostModel() const;
@@ -141,6 +143,7 @@ signals:
     void depthStreamCleared(const QString &reason);
     void assistStateChanged();
     void monocularDisplayChanged(bool enabled);
+    void tofProjectionOffsetChanged(QPoint offset);
     void assistDepthSnapshotReady(const QByteArray &depth,const QJsonObject &metadata,const QImage &camera,
                                   const RvTofFrame &tof=RvTofFrame(),const QByteArray &diagnostic=QByteArray(),
                                   const QImage &inferenceInput=QImage());
@@ -176,6 +179,9 @@ private:
     void setAutomaticConnectionStage(AutomaticConnectionStage stage);
     bool selectNativeDepth(const char *scheme, int mode, const RvDtofCandidates::Settings &settings, bool rememberSelection);
     bool fallBackToBoardDepth();
+    void loadTofProjectionOffset();
+    void saveTofProjectionOffset() const;
+    void applyTofProjectionOffset(QPoint offset);
     void startImaging();
     void syncConfiguration(const QJsonObject &metadata);
     void updateState();
@@ -255,6 +261,8 @@ private:
     qint64 m_hdRealtimeOffsetNs=0,m_hdBoardSampleNs=0,m_hdSampleReceivedNs=0;
     int m_hdClockSamples=0;
     RvAssistDepth *m_assist = nullptr;
+    QString m_tofProjectionSettingsKey;
+    QPoint m_loadedTofProjectionOffset;
     QString m_confirmedBoot;
     QString m_assistInfo;
     int m_assistLoadingState=0;

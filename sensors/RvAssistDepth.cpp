@@ -140,7 +140,8 @@ bool matchesIdentity(const QJsonObject &value, const QString &prefix = {})
 }
 }
 
-RvAssistDepth::RvAssistDepth(QObject *parent) : QObject(parent)
+RvAssistDepth::RvAssistDepth(QObject *parent)
+    : QObject(parent), m_projectionOffset(AppEdition::Customer ? QPoint{} : RvAssistFusion::DefaultProjectionOffset)
 {
     m_timeout.setSingleShot(true);
     connect(&m_timeout, &QTimer::timeout, this, &RvAssistDepth::handleTimeout);
@@ -215,6 +216,15 @@ void RvAssistDepth::setInputRotationDegrees(int degrees) {
     // Rotate the model input independently of the calibrated output and display.
     if((degrees!=0&&degrees!=180) || degrees==m_inputRotation)return;
     m_inputRotation=degrees;cancel(tr("Host inference input orientation changed; waiting for a new paired frame"));
+}
+
+bool RvAssistDepth::setProjectionOffset(QPoint offset)
+{
+    offset = RvAssistFusion::boundedProjectionOffset(offset);
+    if (offset == m_projectionOffset) return false;
+    m_projectionOffset = offset;
+    m_depthPro2Scale.reset();
+    return true;
 }
 
 void RvAssistDepth::setEnabled(bool enabled) {
@@ -388,12 +398,12 @@ void RvAssistDepth::readOutput()
     }
 }
 
-RvAssistFusion::Result RvAssistDepth::correctDepthPro2(const QByteArray &depth,const Input &current,QJsonObject &metadata,QByteArray &diagnostic)
+RvAssistFusion::Result RvAssistDepth::correctDepthPro2(const QByteArray &depth,Input &current,QJsonObject &metadata,QByteArray &diagnostic)
 {
     QElapsedTimer clock;clock.start();
     const auto &view=View;
     const bool paired=!current.tof.samples.isEmpty();
-    auto tof=current.tof;
+    auto &tof=current.tof;
     const auto projection=RvAssistFusion::defaultNativeProjection(tof);
     if(paired&&projection!=QLatin1String(RvAssistFusion::CloseNative48Projection)){
         RvAssistFusion::Result rejected;
@@ -401,6 +411,11 @@ RvAssistFusion::Result RvAssistDepth::correctDepthPro2(const QByteArray &depth,c
         return rejected;
     }
     tof.metadata.insert(QLatin1String(RvAssistFusion::NativeProjectionField),projection);
+    // The GPU returns monocular camera Z. Apply the current alignment on the
+    // host so even an in-flight RGB request uses one offset for its entire result.
+    const QJsonArray offset{m_projectionOffset.x(), m_projectionOffset.y()};
+    tof.metadata[RvAssistFusion::ProjectionOffsetField] = offset;
+    metadata[RvAssistFusion::ProjectionOffsetField] = offset;
     std::vector<float> mono(depth.size()/int(sizeof(float)));
     qFromLittleEndian<quint32>(depth.constData(),qsizetype(mono.size()),mono.data());
     const auto &cal=RvAssistFusion::calibrationForFov(tof.metadata["dtof_fov_correction"].toInt());
@@ -465,7 +480,7 @@ bool RvAssistDepth::acceptResponse(const QJsonObject &response, const QByteArray
         fail(tr("Unexpected host depth result"));
         return false;
     }
-    const auto current = std::exchange(m_current, {});
+    auto current = std::exchange(m_current, {});
     m_busy = false;
     m_timeout.stop();
     auto metadata = response["metadata"].toObject();
@@ -521,10 +536,7 @@ bool RvAssistDepth::acceptResponse(const QJsonObject &response, const QByteArray
     }
     QElapsedTimer publishClock;
     publishClock.start();
-    auto pairedTof = current.tof;
-    pairedTof.metadata.insert(QLatin1String(RvAssistFusion::NativeProjectionField),
-                              metadata.value(RvAssistFusion::NativeProjectionField));
-    emit resultReady(fused.depth, metadata, current.camera, current.epoch, pairedTof, diagnostic, current.camera);
+    emit resultReady(fused.depth, metadata, current.camera, current.epoch, current.tof, diagnostic, current.camera);
     if (!alive) return false;
     m_lastGuiPublishMs = publishClock.nsecsElapsed() / 1e6;
     return m_enabled && !m_stopping;
@@ -571,6 +583,9 @@ int runRvAssistDepthTests(const QString &reportPath) {
         report["width"]=metadata.value("width");report["height"]=metadata.value("height");
         report["experiment"]=metadata["assist_experiment"];report["tof_reused"]=metadata["tof_reused"];
         report["native_bytes"]=tof.samples.size();
+        report["projection_offset_px"]=metadata[RvAssistFusion::ProjectionOffsetField];
+        report["native_projection_offset_px"]=tof.metadata[RvAssistFusion::ProjectionOffsetField];
+        report["fusion_mode"]=metadata["assist_fusion"].toObject()["fusion_mode"];
         report["monocular_bytes"]=RvDepthDiagnostic::monocularDepth(diagnostic,metadata).size();
         loop.quit();
     });
@@ -633,6 +648,8 @@ int runRvAssistDepthTests(const QString &reportPath) {
     const bool passed=report["depth_bytes"].toInt()==profile.depthBytes()
         &&report["width"]==profile.outputWidth&&report["height"]==profile.outputHeight
         &&report["experiment"]==experiment&&report["native_bytes"].toInt(-1)==samples.size()
+        &&report["projection_offset_px"].toArray()==QJsonArray{-36,53}
+        &&(!testReuse||report["native_projection_offset_px"]==report["projection_offset_px"])
         &&report["monocular_bytes"].toInt()==profile.depthBytes()&&(!testReuse||report["tof_reused"]==true)
         &&report["backend"]==QLatin1String(RvCameraView::DepthPro2Backend);
     report["pass"]=passed;
