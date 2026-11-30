@@ -1,51 +1,18 @@
 #include "TactileSurfaceModel.h"
+#include "TactileMesh.h"
 #include <QCryptographicHash>
 #include <QFile>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
-#include <QtEndian>
 #include <array>
 #include <cmath>
-#include <cstring>
 
 namespace {
 bool loadHousing(const QByteArray &bytes, TactileSurfaceModel &model) {
-    const auto headerEnd = bytes.indexOf("end_header\n");
-    if (headerEnd < 0 || headerEnd > 512) return false;
-    const auto lines = bytes.left(headerEnd).split('\n');
-    if (lines.size() != 9 || lines[0] != "ply" || lines[1] != "format binary_little_endian 1.0"
-        || !lines[2].startsWith("element vertex ") || lines[3] != "property float x" || lines[4] != "property float y"
-        || lines[5] != "property float z" || !lines[6].startsWith("element face ")
-        || lines[7] != "property list uchar uint vertex_indices") return false;
-    bool vertexCountOk = false, faceCountOk = false;
-    const int vertices = lines[2].mid(15).toInt(&vertexCountOk);
-    const int faces = lines[6].mid(13).toInt(&faceCountOk);
-    const auto start = headerEnd + qsizetype(sizeof("end_header\n") - 1);
-    if (!vertexCountOk || !faceCountOk || vertices <= 0 || vertices > 100000 || faces <= 0 || faces > 100000
-        || bytes.size() != start + vertices * 12 + faces * 13) return false;
-    auto *data = bytes.constData() + start;
-    model.meshVertices.reserve(vertices);
-    for (int i = 0; i < vertices; ++i, data += 12) {
-        QVector3D position;
-        for (int axis = 0; axis < 3; ++axis) {
-            const auto bits = qFromLittleEndian<quint32>(data + axis * 4);
-            float value;
-            std::memcpy(&value, &bits, sizeof(value));
-            if (!std::isfinite(value) || std::abs(value) > 1) return false;
-            position[axis] = value;
-        }
-        model.meshVertices.append((model.meshRotation.rotatedVector(position) + model.meshPosition) * 1000);
-    }
-    model.meshIndices.reserve(faces * 3);
-    for (int i = 0; i < faces; ++i, data += 13) {
-        if (data[0] != 3) return false;
-        for (int j = 0; j < 3; ++j) {
-            const auto vertex = qFromLittleEndian<quint32>(data + 1 + j * 4);
-            if (vertex >= quint32(vertices)) return false;
-            model.meshIndices.append(vertex);
-        }
-    }
+    if (!readTactilePly(bytes, model.meshVertices, model.meshIndices)) return false;
+    for (auto &position : model.meshVertices)
+        position = (model.meshRotation.rotatedVector(position) + model.meshPosition) * 1000;
     return true;
 }
 

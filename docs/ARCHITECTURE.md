@@ -2,11 +2,11 @@
 
 上位机由 `RvAssistDepth` 管理独立的 Depth Pro 2-S TensorRT worker。应用负责同帧配对、全局尺度校正、诊断和加载错误反馈。
 
-本项目是独立的 Windows x64 传感器上位机，主窗口提供磁触觉、深度图、点云和摄像头原视频。dToF 运行预设由成像方案选择。当前安装构建与历史模型保护见 [安装包与模型保护](MODEL_PROTECTION.md)，维护约束见工作区的 AGENTS.md（仅本地保存）。
+本项目是独立的 Windows x64 传感器上位机，主窗口提供磁触觉、深度图、点云和摄像头原视频。正常版增加触觉手套模拟。dToF 运行预设由成像方案选择。当前安装构建与历史模型保护见 [安装包与模型保护](MODEL_PROTECTION.md)，维护约束见工作区的 AGENTS.md（仅本地保存）。
 
 ## 产品边界
 
-主窗口提供四个模块，以及设备管理、渲染、语言、停靠和布局预设。「文件 → 测量采集」可记录 RV1103 成像数据，也可使用已安装的 Orbbec SDK v2 采集 Gemini 335 原生深度。已有上位机方案统一迁移到「上位机辅助推理」。
+主窗口提供设备管理、渲染、语言、停靠和布局预设。「文件 → 测量采集」可记录 RV1103 成像数据，也可使用已安装的 Orbbec SDK v2 采集 Gemini 335 原生深度。已有上位机方案统一迁移到「上位机辅助推理」。
 
 | 显示名称 | 产品入口 ID | 输出 |
 |---|---|---|
@@ -28,6 +28,7 @@
 flowchart TD
     Main[main.cpp] --> Window[SensorMainWindow]
     Window --> Tactile[磁触觉显示与串口源]
+    Window --> Glove[触觉手套 Qt 视口与模拟压力]
     Window --> Session[RvSessionController 共享成像会话]
     Session --> Camera[原视频页面]
     Session --> Depth[深度页面]
@@ -50,6 +51,7 @@ flowchart TD
 | `TactileDockWidget.*`、`sensors/TactileVisualizationWidget.*` | 磁触觉操作、曲线、三维显示与串口连接 |
 | `sensors/TactileSerialSource.*` | 串口测量、设备型号识别及有界自动置零 |
 | `sensors/TactileSceneAdapter.*`、`TactileSurfaceModel.*`、`TactileCanvas.*` | 触觉场景、PLY 表面和 Qt Widgets 投影 |
+| `sensors/TactileGloveWidget.*`、`TactileGloveModel.*`、`TactileGloveCanvas.*` | 手套设置、动态三轴模拟、阵列曲线与读数、力箭头与双手取景 |
 | `sensors/DepthSdkClient.*`、`sensors/RvSessionSdk.cpp` | SDK 设备管理、RGB 和深度回调、同代次质量图及配对 |
 | `sensors/RvSessionController.*` | 设备身份、成像状态机、配对、结果时效、共享采集和停止 |
 | `sensors/RvHdVideoStream.h`、`RvCameraStream.h`、`RvDtofBoardStream.*` | 高清视频、RGB 处理及原生 dToF 接收 |
@@ -119,6 +121,7 @@ SDK 回调的 RGB 解码时间属于主机单调时钟。ToF 采集时间属于�
 | `assets/camera/` | 标定、几何、校正图及来源信息 |
 | `assets/tactile/`、`models/tactile/` | 磁触觉布局与 PLY 表面 |
 | `archives/cad/tactile/` | 三种触觉的 STEP 原件；由 `models/tactile/surface_layouts.json` 相对定位并记录 SHA256，不参与运行 |
+| `assets/tactile_glove/`、`archives/cad/tactile_glove/hollowed/` | 正常版编译的左右手镂空 PLY，以及对应的两份定版 STL |
 | `archives/validation/` | 历史构建日志、验证归档、逐文件 SHA-256 清单和原路径索引 |
 | `SensorResources.qrc`、`Component_depth.qrc`、`Component_tactile.qrc` | 编译进程序的翻译、相机校正图和触觉表面 |
 | `translations/` | TS 源和 lrelease 生成的 QM；QM 随资源编译 |
@@ -130,6 +133,24 @@ SDK 回调的 RGB 解码时间属于主机单调时钟。ToF 采集时间属于�
 | `x64/validation/` | 当前测试输出、安装工具和历史路径指引。历史材料按原路径查询 本地归档索引 `archives/README.md` |
 
 新增源码、头文件和资源时同步维护编译、MOC、RCC 和 filters。修改翻译必须运行 lrelease。
+
+`tools/prepare_glove_meshes.py` 直接从 `archives/cad/tactile_glove/hollowed/` 中的两份定版 STL 生成同名 PLY。腕口盲孔的孔口约 37 × 11 mm，中心深 52 mm。PLY 按米存储顶点，`ambient` 字段记录内腔亮度随深度的衰减。正常版通过 `Component_tactile_glove.qrc` 编入并加载 `left_glove_hollow.ply` 和 `right_glove_hollow.ply`。`TactileGloveModel.cpp` 以右手 XY 坐标定义 13 个阵列，对左右网格分别取掌面交点。
+
+手套模块可见时用 10 ms 精确定时器生成左右手的模拟 XYZ 帧，目标为 100 Hz。模型和曲线使用通过突变阈值的帧，列表显示当前帧。零点差值和 X/Y 小信号抑制采用同一显示规则。历史保存最近 10 秒的原始帧，曲线按当前阵列的测点或合力增量更新，阵列中的 25 点共用一个时间戳。`TactileViewControls.h` 和 `TactilePlot.h` 为磁触觉与手套共用的控件及曲线绘制。
+
+手套的「标准插值」将 5×5 原始阵列加密为 9×9。I1–I20 为同列相邻测点的中点，I21–I40 为同排相邻测点的中点，I41–I56 为各网格单元的中心。中点取两个原始测点的平均值，单元中心取四角的平均值，均使用置零和噪声处理后的 XYZ 分量。所有点按各自的 XY 投影到指腹。旧设置值 45、49 和当前值 81 都对应此档。「稠密插值」为禁用的预留项。历史存储和阵列合力只使用原始点。
+
+「法向力与切向力」模式用 Fz 为贴面点着色。「法向力热图与切向力」通过手套表面深度反投影，将可见指腹像素映射到阵列行列坐标。每个像素缓存最多四个原始测点的索引、插值权重和阵列外的衰减距离。视角或覆盖范围改变时更新映射，每帧用当前显示读数着色。两种模式共用切向箭头绘制路径。各阵列按行朝指尖、按列跨指宽，为原始点缓存适配左右手表面法线的切向基。整手视图把各点的 Fx、Fy 转换到模型坐标求和，再投影到阵列中心切平面。阵列合力曲线与箭头使用相同的切向分量。聚焦后仅选中手指的原始点绘制切向箭头，阵列内插值点与指腹覆盖点仅着色。
+
+指腹网格首次使用时按手缓存。行列步长取自各 5×5 阵列的原始点，四指的列编号固定为 −2 至 2，拇指为 −2 至 3。「每阵列 25 点」沿用整数列。「标准插值」采用半行、半列步长，指身列数分别为 9 和 11。指尖补点需要相邻原列支撑。相邻阵列从各自边缘逐列衔接，行距与朝向平滑过渡。指根截止于近端阵列朝手掌的一行，末段用椭圆弧收口。两手共用这套局部坐标，掌面投影确定点的高度、法线和可见性。
+
+热图按每根手指的网格横截面求中心，用可见表面的三维位置确定掌侧角度。指身横向覆盖 ±87°，两侧最外 12° 渐隐。指尖沿指长逐渐收窄。指根和指尖各用约 0.65 个原始行距过渡到透明。关闭整指覆盖时，各块阵列在自己的首末行做相同过渡。视角缓存另对可见轮廓向内约 4 个逻辑像素渐隐，让斜视下的边缘也能融入模型。透明度独立于法向力采样和切向箭头。越过外侧点列后，距离计算纳入表面高度变化，沿侧壁继续衰减。两档点密度共用热图。
+
+热图的「零受力显示模型原色」默认开启，随手套显示设置保存。模拟法向信号的空载偏置为 17 counts，波动幅值为 16 counts。开启时，法向显示读数在 33 counts 及以下完全透出底层模型，33 到 300 counts 之间平滑显色，随后按正常色标显示。该透明度只影响热图的合成。图例的低端随开关和模型可见度更新。关闭时，零受力使用原有蓝色。
+
+阵列外的点阵与热图共用同一取值函数。阵列间取同列最近的实测边缘，拇指外侧与指尖取对应的边缘测点。越接近空隙中线，两个边缘的同向分量越接近较弱一侧的值，反向分量过渡到零。阵列外的半列或半行补点也受相邻两个实测边缘点中较弱者约束。各分量按到最近阵列的距离衰减，每个原始点距扣减 625 counts，归零后停止。当前色标满量程为 2500 counts，对应最多 4 个原始点距的显示范围。阵列内的热图对实测点作双线性插值。
+
+手套视口按指根和指尖阵列的位置给左右手的网格面片分配手指编号。相机姿态固定时复用表面图和深度缓冲，拾取使用同一投影下的手指编号。聚焦时，选中手指单独绘制表面、测点和力箭头，其他手指保留为淡化的背景。指根亮度按顶点到圆弧边界的距离渐变，相邻三角形共用顶点权重。流畅渲染在拖动和取景动画期间降低表面图的分辨率，静止后按屏幕原生分辨率绘制。
 
 ## 配置和运行时定位
 

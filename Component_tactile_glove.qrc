@@ -1,0 +1,6 @@
+<RCC>
+  <qresource prefix="/tactile-glove">
+    <file alias="left_glove_hollow.ply">assets/tactile_glove/left_glove_hollow.ply</file>
+    <file alias="right_glove_hollow.ply">assets/tactile_glove/right_glove_hollow.ply</file>
+  </qresource>
+</RCC>

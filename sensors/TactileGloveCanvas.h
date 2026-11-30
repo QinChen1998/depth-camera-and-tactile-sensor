@@ -1,0 +1,102 @@
+#pragma once
+
+#include "TactileGloveModel.h"
+
+#include <QGradient>
+#include <QImage>
+#include <QVariantAnimation>
+#include <QWidget>
+#include <optional>
+
+class TactileProjection;
+class TactileGloveCanvas final : public QWidget {
+    Q_OBJECT
+public:
+    struct Options {
+        tactileGlove::DisplayMode mode = tactileGlove::DisplayMode::Xyz;
+        bool reverseZ = false, interpolated = false, fullFingerCoverage = false;
+        bool modelColorAtRest = true;
+        bool pointArrows = false, componentArrows = true, resultantArrows = true;
+        double opacity = .45, gain = 1, arrowWidth = 1, resultantSize = 1;
+    };
+
+    explicit TactileGloveCanvas(QWidget *parent = nullptr);
+    void setHands(tactileGlove::DisplayHands hands);
+    void setOptions(const Options &options);
+    void setReadings(const tactileGlove::Readings &raw, const tactileGlove::Readings &baseline, double noiseThreshold);
+    void setSelection(int array, int point, const QString &regionLabel);
+    void resetView();
+    void frontView();
+    double cameraDistance() const { return m_camera.distance; }
+    const Options &options() const { return m_options; }
+    QGradientStops heatmapScaleStops() const;
+
+signals:
+    void pointSelected(int array, int point);
+
+protected:
+    void paintEvent(QPaintEvent *) override;
+    void resizeEvent(QResizeEvent *) override;
+    void mousePressEvent(QMouseEvent *) override;
+    void mouseMoveEvent(QMouseEvent *) override;
+    void mouseReleaseEvent(QMouseEvent *) override;
+    void mouseDoubleClickEvent(QMouseEvent *) override;
+    void wheelEvent(QWheelEvent *) override;
+
+private:
+    static QRgb housingColor(double shade) { return qRgb(qRound(176 * shade), qRound(193 * shade), qRound(212 * shade)); }
+    struct Camera {
+        QVector3D target;
+        double distance = 500, pitch = -9, yaw = 0;
+    };
+    struct HousingLayer {
+        QImage image;
+        QVector<float> inverseDepth;
+        QVector<quint8> owners;
+        struct HeatPixel { tactileGlove::PressureSample sample; int offset; quint8 shade; };
+        QImage heatImage;
+        QVector<quint8> palmarShade;
+        std::array<QVector<HeatPixel>, 2> heatPixels;
+        void prepare(QSize size, double ratio, bool heatmap);
+    };
+    struct Hit { QVector3D screen; double radius; int array, point; };
+    bool includes(tactileGlove::Hand hand) const;
+    QVector3D sceneSize() const;
+    QVector3D handOffset(tactileGlove::Hand hand) const;
+    void fitView();
+    Camera framedCamera(int finger, double pitch, double yaw) const;
+    void focusFinger(int id);
+    void restoreOverview();
+    void animateTo(const Camera &camera, double contextOpacity);
+    void stopFocus();
+    void beginManualNavigation();
+    void invalidateView();
+    void ensureHousing();
+    void rasterize(const tactileGlove::Model &glove, const QVector<QVector3D> &screen);
+    void mapPressureSurface(HousingLayer &layer, const TactileProjection &projection, bool focusedLayer);
+    void drawPressureSurface(QPainter &painter, HousingLayer &layer);
+    void drawForces(QPainter &painter, const TactileProjection &projection, bool focusedLayer,
+                    std::optional<tactile::Force> &inspected);
+    const Hit *pointAt(const QPointF &position, double tolerance) const;
+    int fingerAt(const QPointF &position);
+
+    HousingLayer m_context, m_digit;
+    QImage m_dotImage;
+    QVector<QVector3D> m_projectedMesh;
+    QVector<Hit> m_hits;
+    QPointF m_previous, m_press;
+    tactileGlove::DisplayHands m_hands = tactileGlove::DisplayHands::Both;
+    tactileGlove::Readings m_values{};
+    std::array<tactile::Force, tactileGlove::ArrayCount> m_resultants{};
+    Options m_options;
+    int m_selectedArray = -1, m_selectedPoint = -1;
+    QString m_selectedRegionLabel;
+    Camera m_camera, m_from, m_to;
+    std::optional<Camera> m_overview;
+    QVariantAnimation m_animation;
+    double m_contextOpacity = 1, m_fromOpacity = 1, m_toOpacity = 1;
+    int m_focusId = 0, m_firstClickFinger = -1;
+    Qt::MouseButton m_pressed = Qt::NoButton;
+    bool m_fit = true, m_dragged = false, m_inspecting = false;
+    bool m_overviewFit = false, m_returning = false, m_viewDirty = true;
+};

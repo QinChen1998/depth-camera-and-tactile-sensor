@@ -122,6 +122,8 @@
     <ClCompile Include="sensors\TactileFrame.cpp"/>
     <ClCompile Include="sensors\TactileSceneAdapter.cpp"/>
     <ClCompile Include="sensors\TactileCanvas.cpp"/>
+    <ClCompile Include="sensors\TactileGlyphs.cpp"/>
+    <ClCompile Include="sensors\TactileMesh.cpp"/>
     <ClCompile Include="sensors\TactileSerialSource.cpp"/>
     <ClCompile Include="sensors\TactileAutoZero.cpp"/>
     <ClInclude Include="sensors\TactileAutoZero.h"/>
@@ -181,6 +183,11 @@
     <ClInclude Include="sensors\TactileMetrics.h"/>
     <QtMoc Include="sensors\TactileSceneAdapter.h"/>
     <QtMoc Include="sensors\TactileCanvas.h"/>
+    <ClInclude Include="sensors\TactileMesh.h"/>
+    <ClInclude Include="sensors\TactilePlot.h"/>
+    <ClInclude Include="sensors\TactileViewControls.h"/>
+    <ClInclude Include="sensors\TactileProjection.h"/>
+    <ClInclude Include="sensors\TactileGlyphs.h"/>
     <QtMoc Include="sensors\TactileSerialSource.h"/>
     <ClInclude Include="sensors\TactileSurfaceModel.h"/>
     <QtMoc Include="sensors\TactileVisualizationWidget.h"/>
@@ -189,6 +196,17 @@
     <QtRcc Include="SensorResources.qrc"/>
     <QtRcc Include="Component_depth.qrc"/>
     <QtRcc Include="Component_tactile.qrc"/>
+  </ItemGroup>
+  <ItemGroup Condition="'$(DctsEdition)' == 'Normal'">
+    <ClCompile Include="sensors\TactileGloveCanvas.cpp"/>
+    <ClCompile Include="sensors\TactileGloveCoverage.cpp"/>
+    <ClCompile Include="sensors\TactileGloveHeatmap.cpp"/>
+    <ClCompile Include="sensors\TactileGloveModel.cpp"/>
+    <ClCompile Include="sensors\TactileGloveWidget.cpp"/>
+    <ClInclude Include="sensors\TactileGloveModel.h"/>
+    <QtMoc Include="sensors\TactileGloveCanvas.h"/>
+    <QtMoc Include="sensors\TactileGloveWidget.h"/>
+    <QtRcc Include="Component_tactile_glove.qrc"/>
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets"/>
   <Import Project="$(QtMsBuild)\qt.targets"/>

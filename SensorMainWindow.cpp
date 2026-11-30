@@ -12,6 +12,9 @@
 #include "sensors/RvPointCloudWidget.h"
 #include "sensors/RvTunerController.h"
 #include "sensors/TactileVisualizationWidget.h"
+#ifndef DCTS_CUSTOMER_BUILD
+#include "sensors/TactileGloveWidget.h"
+#endif
 #include <QApplication>
 #include <QActionGroup>
 #include <QCloseEvent>
@@ -117,6 +120,18 @@ SensorMainWindow::SensorMainWindow(LanguageManager *language, QWidget *parent)
     connect(m_pointCloudDock, &QDockWidget::visibilityChanged, pointCloud, &RvPointCloudWidget::setRenderingActive);
     connect(m_session,&RvSessionController::dtofCandidateSelectionChanged,this,&SensorMainWindow::updateCameraVisibility);
     m_docks={m_tactile,m_depthDock,m_pointCloudDock,m_cameraDock};
+#ifndef DCTS_CUSTOMER_BUILD
+    m_gloveDock = new QDockWidget(this);
+    m_gloveDock->setObjectName("tactileGloveDock");
+    m_gloveDock->toggleViewAction()->setObjectName("tactileGloveAction");
+    auto *glove = new TactileGloveWidget(m_gloveDock);
+    m_gloveDock->setWidget(glove);
+    connect(m_gloveDock, &QDockWidget::visibilityChanged, glove, &TactileGloveWidget::setRenderingActive);
+    connect(m_gloveDock->toggleViewAction(), &QAction::triggered, m_gloveDock, [this](bool visible) {
+        if (visible) m_gloveDock->raise();
+    });
+    m_docks.insert(1, m_gloveDock);
+#endif
     for(auto *dock:m_docks)dock->setAllowedAreas(Qt::AllDockWidgetAreas);
     connect(m_session->tuner(),&RvTunerController::shutdownFinished,this,[this]{
         if(m_closing){m_tunerCloseReady=true;QTimer::singleShot(0,this,&QWidget::close);}
@@ -278,6 +293,12 @@ void SensorMainWindow::resetLayout()
 {
     for(auto *dock:m_docks){removeDockWidget(dock);dock->setFloating(false);}
     addDockWidget(Qt::LeftDockWidgetArea,m_tactile);
+    if (m_gloveDock) {
+        addDockWidget(Qt::LeftDockWidgetArea, m_gloveDock);
+        tabifyDockWidget(m_tactile, m_gloveDock);
+        m_gloveDock->hide();
+        m_tactile->raise();
+    }
     addDockWidget(Qt::RightDockWidgetArea,m_depthDock);
     splitDockWidget(m_depthDock,m_cameraDock,Qt::Vertical);
     tabifyDockWidget(m_depthDock, m_pointCloudDock);
@@ -336,6 +357,7 @@ void SensorMainWindow::retranslate()
 {
     setWindowTitle(QApplication::applicationDisplayName() + QStringLiteral("（%1）").arg(AppEdition::label()));
     m_tactile->setWindowTitle(tr("Magnetic tactile sensors"));m_depthDock->setWindowTitle(tr("Depth Map"));
+    if (m_gloveDock) m_gloveDock->setWindowTitle(tr("Tactile Glove"));
     m_pointCloudDock->setWindowTitle(tr("Point Cloud"));
     m_cameraDock->setWindowTitle(tr("Camera raw video"));
     m_file->setTitle(tr("File"));m_exit->setText(tr("Exit"));m_view->setTitle(tr("View"));

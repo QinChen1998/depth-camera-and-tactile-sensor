@@ -4,6 +4,10 @@
 #include <algorithm>
 #include <cmath>
 namespace {
+using tactileGlyphs::ComponentScale;
+using tactileGlyphs::PointScale;
+using tactileGlyphs::ResultantScale;
+
 QVariantMap pressureArrow(const tactile::Force &force,double scale,double maximum,bool reverseZ=false) {
     auto value=TactileSceneAdapter::arrow({force.x,force.y,reverseZ?force.z:-force.z},scale,maximum);
     value["fz"]=std::isfinite(force.z)?force.z:0;
@@ -26,15 +30,14 @@ QVariantMap TactileSceneAdapter::surface() const {
 }
 
 QColor TactileSceneAdapter::forceColor(double z) {
-    const double pressure=std::isfinite(z)?std::clamp(z/PressureColorMaximum,0.0,1.0):0;
-    return QColor::fromHsvF((210-210*pressure)/360,.65,.8);
+    return tactileGlyphs::forceColor(z);
 }
 QVariantMap TactileSceneAdapter::componentArrow(double input,int axis,double gain,bool reverseZ) {
     // Counts, not calibrated N. Optional deadband is applied before glyphs.
     const double value=std::isfinite(input)?input:0;
-    const double magnitude=std::abs(value),scale=45.0/32767.0*gain;
+    const double magnitude=std::abs(value),scale=ComponentScale.unitsPerCount*gain;
     const bool finite=std::isfinite(scale)&&scale>0&&axis>=0&&axis<3;
-    const bool visible=finite&&magnitude>1e-6;
+    const bool visible=finite&&magnitude>tactileGlyphs::MinimumForce;
     // Axis directions have only six possible rotations, independent of force.
     static const QQuaternion rotations[3][2]={
         {QQuaternion::rotationTo({0,1,0},{1,0,0}),QQuaternion::rotationTo({0,1,0},{-1,0,0})},
@@ -42,7 +45,7 @@ QVariantMap TactileSceneAdapter::componentArrow(double input,int axis,double gai
         {QQuaternion::rotationTo({0,1,0},{0,0,-1}),QQuaternion::rotationTo({0,1,0},{0,0,1})}};
     const bool reversed=reverseZ&&axis==2;
     QVariantMap result{{"arrowVisible",visible},{"rotation",QVariant::fromValue(visible?rotations[axis][(value<0)!=reversed?1:0]:QQuaternion())},
-        {"length",visible?std::min(45.0,magnitude*scale):0},{"magnitude",finite?magnitude:0},
+        {"length",visible?tactileGlyphs::arrowLength(magnitude,scale,ComponentScale.maximum):0},{"magnitude",finite?magnitude:0},
         {"fx",finite&&axis==0?value:0},{"fy",finite&&axis==1?value:0},{"fz",finite&&axis==2?(reversed?value:-value):0}};
     result["value"]=value;
     // Tail stays at the contact; pressure extends into the translucent model.
@@ -52,10 +55,10 @@ QVariantMap TactileSceneAdapter::componentArrow(double input,int axis,double gai
 QVariantMap TactileSceneAdapter::arrow(const tactile::Force &force,double scale,double maximum) {
     const double norm=std::hypot(force.x,force.y,force.z);
     const bool finite=std::isfinite(norm)&&std::isfinite(scale)&&std::isfinite(maximum)&&scale>0&&maximum>0;
-    const bool visible=finite&&norm>1e-6;
+    const bool visible=finite&&norm>tactileGlyphs::MinimumForce;
     const QVector3D direction=visible?QVector3D(float(force.x/norm),float(force.y/norm),float(force.z/norm)):QVector3D(0,1,0);
     return {{"arrowVisible",visible},{"rotation",QVariant::fromValue(visible?QQuaternion::rotationTo(QVector3D(0,1,0),direction):QQuaternion())},
-        {"length",visible?std::min(maximum,norm*scale):0},{"magnitude",finite?norm:0},
+        {"length",visible?tactileGlyphs::arrowLength(norm,scale,maximum):0},{"magnitude",finite?norm:0},
         {"fx",finite?force.x:0},{"fy",finite?force.y:0},{"fz",finite?force.z:0}};
 }
 void TactileSceneAdapter::setGridSize(int size) {
@@ -73,7 +76,7 @@ void TactileSceneAdapter::rebuildPoints(const tactile::Finger *finger,int select
         // toMap() copy afterwards detaches and copies every property per point.
         // Positive compression remains a display displacement in metres.
         const double z=point["fz"].toDouble();
-        const float lift=float((std::isfinite(z)?std::max(0.0,z):0.0)*45.0/32767.0*m_arrowGain*.0001);
+        const float lift=float(tactileGlyphs::dotLiftMillimetres(z,m_arrowGain)*.001);
         const auto dot=point["position"].value<QVector3D>()+QVector3D(0,0,lift);
         point["dotPosition"]=QVariant::fromValue(dot);
         if(firstDot){m_dotMinimum=m_dotMaximum=dot;firstDot=false;}
@@ -82,10 +85,10 @@ void TactileSceneAdapter::rebuildPoints(const tactile::Finger *finger,int select
     };
     for(int index=0;index<rawCount;++index) {
         const auto force=finger?finger->modules[0].points[index].force:tactile::Force{};
-        auto p=pressureArrow(force,40.0/32767.0*m_arrowGain,60,m_reverseZArrows);
+        auto p=pressureArrow(force,PointScale.unitsPerCount*m_arrowGain,PointScale.maximum,m_reverseZArrows);
         p["components"]=QVariantList{componentArrow(force.x,0,m_arrowGain),componentArrow(force.y,1,m_arrowGain),componentArrow(force.z,2,m_arrowGain,m_reverseZArrows)};
         const auto label=QString("P%1").arg(index+1);
-        p["position"]=QVariant::fromValue(pointPosition(index,m_type));p["radius"]=1.75;p["color"]=forceColor(force.z);
+        p["position"]=QVariant::fromValue(pointPosition(index,m_type));p["radius"]=tactileGlyphs::MeasuredRadius;p["color"]=forceColor(force.z);
         p["label"]=label;p["id"]=tactile::sensorLayout().fingerIds[m_type]+"/"+label;p["interpolated"]=false;
         p["selected"]=finger!=nullptr;appendPoint(p);
     }
@@ -97,10 +100,10 @@ void TactileSceneAdapter::rebuildPoints(const tactile::Finger *finger,int select
                 const auto &raw=finger->modules[0].points[sample.sources[j]].force;
                 force.x+=raw.x*sample.weights[j];force.y+=raw.y*sample.weights[j];force.z+=raw.z*sample.weights[j];
             }
-            auto p=pressureArrow(force,40.0/32767.0*m_arrowGain,60,m_reverseZArrows);
+            auto p=pressureArrow(force,PointScale.unitsPerCount*m_arrowGain,PointScale.maximum,m_reverseZArrows);
             p["components"]=QVariantList{componentArrow(force.x,0,m_arrowGain),componentArrow(force.y,1,m_arrowGain),componentArrow(force.z,2,m_arrowGain,m_reverseZArrows)};
             const auto label=QString("I%1").arg(++index);
-            p["position"]=QVariant::fromValue(sample.position);p["radius"]=1.25;p["color"]=forceColor(force.z);
+            p["position"]=QVariant::fromValue(sample.position);p["radius"]=tactileGlyphs::InterpolatedRadius;p["color"]=forceColor(force.z);
             p["label"]=label;p["id"]=tactile::sensorLayout().fingerIds[m_type]+"/"+label;p["interpolated"]=true;
             p["selected"]=finger!=nullptr;appendPoint(p);
         }
@@ -109,7 +112,7 @@ void TactileSceneAdapter::rebuildPoints(const tactile::Finger *finger,int select
 }
 void TactileSceneAdapter::invalidate(bool typeChanged) {
     m_valid=false;rebuildPoints(nullptr,-1);
-    m_resultant=pressureArrow({},12,90);m_resultant["position"]=QVariant::fromValue(QVector3D());
+    m_resultant=pressureArrow({},ResultantScale.unitsPerCount,ResultantScale.maximum);m_resultant["position"]=QVariant::fromValue(QVector3D());
     if(typeChanged)emit surfaceChanged();
     emit frameChanged();
 }
@@ -130,7 +133,7 @@ void TactileSceneAdapter::publish(const tactile::Frame &frame,int finger,bool mo
         f.resultant=f.modules[0].resultant;
     }
     rebuildPoints(&f,moduleMode?module:-1);
-    m_resultant=pressureArrow(moduleMode?f.modules[module].resultant:f.resultant,12.0/32767.0*m_arrowGain,90,m_reverseZArrows);
+    m_resultant=pressureArrow(moduleMode?f.modules[module].resultant:f.resultant,ResultantScale.unitsPerCount*m_arrowGain,ResultantScale.maximum,m_reverseZArrows);
     m_resultant["position"]=QVariant::fromValue(tactileSurfaceModel(m_type).resultantPosition+m_resultant["offset"].value<QVector3D>()*.0001f);m_valid=true;
     if(typeChanged)emit surfaceChanged();
     emit frameChanged();
@@ -141,11 +144,11 @@ void TactileSceneAdapter::setResultantArrow(bool value){if(value!=m_resultantArr
 void TactileSceneAdapter::setComponentArrows(bool value){if(value!=m_componentArrows){m_componentArrows=value;emit optionsChanged();}}
 void TactileSceneAdapter::setDotMatrix(bool value){if(value!=m_dotMatrix){m_dotMatrix=value;emit optionsChanged();}}
 void TactileSceneAdapter::setArrowWidthGain(double gain){
-    if(!std::isfinite(gain)||gain<0.1||gain>10||gain==m_arrowWidthGain)return;
+    if(!(gain>=tactileGlyphs::MinimumGain&&gain<=tactileGlyphs::MaximumSizeGain)||gain==m_arrowWidthGain)return;
     m_arrowWidthGain=gain;emit optionsChanged();
 }
 void TactileSceneAdapter::setResultantSizeGain(double gain){
-    if(!std::isfinite(gain)||gain<0.1||gain>10||gain==m_resultantSizeGain)return;
+    if(!(gain>=tactileGlyphs::MinimumGain&&gain<=tactileGlyphs::MaximumSizeGain)||gain==m_resultantSizeGain)return;
     m_resultantSizeGain=gain;emit optionsChanged();
 }
 
