@@ -3,6 +3,14 @@
 <TS version="2.1" language="zh_CN" sourcelanguage="en_US">
   <context>
     <name>DepthMapWidget</name>
+    <message><source>Move ToF points left</source><translation>向左移动 ToF 测点</translation></message>
+    <message><source>Move ToF points right</source><translation>向右移动 ToF 测点</translation></message>
+    <message><source>Move ToF points up</source><translation>向上移动 ToF 测点</translation></message>
+    <message><source>Move ToF points down</source><translation>向下移动 ToF 测点</translation></message>
+    <message><source>ToF Δx %1, Δy %2 px</source><translation>ToF 偏移 Δx %1，Δy %2 px</translation></message>
+    <message><source>Reset offset</source><translation>偏移归零</translation></message>
+    <message><source>Move by one grid pixel, or five with Shift. Δx and Δy use the unrotated 480×640 grid. The depth map and point cloud use this alignment.</source><translation>沿画面方向每次移动 1 个网格像素，按住 Shift 移动 5 个。Δx 和 Δy 按未旋转的 480×640 网格显示。深度图与点云共用此校正。</translation></message>
+    <message><source>Waiting for the next aligned frame...</source><translation>等待按新偏移校正的帧…</translation></message>
 
 
 
@@ -3271,6 +3279,11 @@ Range %6 mm (radial) | SNR %7 | slot %8 | Signal %9 | Noise encoded %10</source>
 </context>
   <context>
     <name>RvPointCloudWidget</name>
+    <message><source>Smooth (120×160)</source><translation>流畅（120×160）</translation></message>
+    <message><source>Full (480×640)</source><translation>全分辨率（480×640）</translation></message>
+    <message><source>Point cloud resolution</source><translation>点云分辨率</translation></message>
+    <message><source>Point cloud sampling resolution. Depth fusion and saving use 480×640.</source><translation>调整点云绘制的采样分辨率。深度融合和保存使用 480×640。</translation></message>
+    <message><source>Waiting for ToF-corrected depth...</source><translation>等待 ToF 校正深度…</translation></message>
     <message><source>Stop point cloud</source><translation>停止点云</translation></message>
     <message><source>Resume point cloud</source><translation>恢复点云</translation></message>
     <message><source>Point cloud stopped</source><translation>点云已停止</translation></message>

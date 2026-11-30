@@ -256,6 +256,7 @@ std::vector<RvDepthView::TofPoint> RvDepthView::projectTofPoints()const
     if(!cal.valid||frame.sampleCount()!=cal.nativeCount())
         return {};
     const auto &view=RvCameraView::outputProfile(frame.metadata["assist_host_model"].toString());
+    const RvAssistFusion::NativeProjectionSettings projection(frame.metadata);
     std::array<bool,RvDepthDiagnostic::ReasonBytes> adopted{};
     for(const auto &id:imageOverlay.adopted){
         const int index=id.toInt(-1);
@@ -267,7 +268,7 @@ std::vector<RvDepthView::TofPoint> RvDepthView::projectTofPoints()const
     for(int id=0;id<frame.sampleCount();++id){
         if(!frame.valid(id)||frame.rangeUq2(id)==0)
             continue;
-        const auto point=RvAssistFusion::projectNativePoint(frame.rangeUq2(id)*.00025,id,cal,view,frame);
+        const auto point=RvAssistFusion::projectNativePoint(frame.rangeUq2(id)*.00025,id,cal,view,projection);
         const auto pixel=point.pixel+QPointF(.5,.5);
         if(point.cameraZ>0&&QRectF(imageOverlay.rgb.rect()).contains(pixel))
             points.push_back({pixel,float(point.cameraZ),adopted[id]});

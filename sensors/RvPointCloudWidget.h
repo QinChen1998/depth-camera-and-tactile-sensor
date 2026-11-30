@@ -53,12 +53,13 @@ private:
     NativeFrame projectTofFrame(bool mesh) const;
     void presentNativeFrame();
     void publishMesh(const MeshData &mesh);
+    const QByteArray &displayedDepth() const;
     static MeshData makeMeshData(const QVector<MeshVertex> &vertices, const QVector<quint32> &indices);
     void startDepthConversion();
     void finishDepthConversion();
     static void projectDepth(QPromise<DepthProjection> &work, const QByteArray &depth,
                              const RvCameraView::Profile &camera, double colorMinimum, double colorMaximum,
-                             bool dynamic, bool mesh);
+                             bool dynamic, bool mesh, int sampleStep);
     void colorNativeFrame(NativeFrame &frame) const;
     void setupDisplayControls(QVBoxLayout &layout);
     void applyDepthColorRange();
@@ -73,6 +74,7 @@ private:
     RvPointCloudCanvas *const m_view;
     QLabel *const m_status;
     QComboBox *const m_displayMode;
+    QComboBox *const m_resolution;
     QComboBox *const m_colorMode;
     QPushButton *const m_pause;
     QPushButton *const m_reset;
@@ -92,6 +94,7 @@ private:
     RvTofFrame m_latestTof;
     QByteArray m_latestDepth, m_latestMonocularDepth;
     QFutureWatcher<DepthProjection> m_depthConversion;
+    int m_conversionStep = 1, m_displayedStep = 1;
     quint64 m_depthEpoch = 0;
     quint64 m_conversionEpoch = 0;
     double m_depthColorMinimum = PointCloudColorScale::DefaultMinimumM;

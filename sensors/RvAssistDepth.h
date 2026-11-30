@@ -20,6 +20,8 @@ public:
     // Pure conversion; safe on the bounded RGB preparation worker.
     static QByteArray preparePlanarInput(const QImage &image);
     void setInputRotationDegrees(int degrees);
+    QPoint projectionOffset() const { return m_projectionOffset; }
+    bool setProjectionOffset(QPoint offset);
     static bool hostModelAvailable(const QString &model);
     static QString preflightError(const QString &model);
     int inputRotationDegrees() const {return m_inputRotation;}
@@ -41,7 +43,7 @@ private:
     void sendLatest();
     void readOutput();
     bool acceptResponse(const QJsonObject &response,const QByteArray &depth,QElapsedTimer &responseClock);
-    RvAssistFusion::Result correctDepthPro2(const QByteArray &depth,const Input &current,QJsonObject &metadata,QByteArray &diagnostic);
+    RvAssistFusion::Result correctDepthPro2(const QByteArray &depth,Input &current,QJsonObject &metadata,QByteArray &diagnostic);
     void handleTimeout();
     void fail(const QString &reason);
     QString m_token;
@@ -55,6 +57,7 @@ private:
     QByteArray m_lastHdTofSamples;
     QJsonObject m_lastHdTofContext;
     RvAssistFusion::ScaleContinuity m_depthPro2Scale;
+    QPoint m_projectionOffset;
     QJsonObject m_dropReasons;
     double m_lastGuiPublishMs=0;
     bool m_enabled=false,m_ready=false,m_busy=false,m_stopping=false,m_failed=false,m_destroying=false,m_cancelling=false;

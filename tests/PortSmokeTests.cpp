@@ -55,6 +55,7 @@
 #include <QThread>
 #include <QTimer>
 #include <QToolBar>
+#include <QToolButton>
 #include <QWheelEvent>
 #include <QtEndian>
 #include <cstring>
@@ -237,6 +238,9 @@ int runPortSmokeTests(SensorMainWindow &window,LanguageManager &language,const Q
         check("OTHER_IMAGING_SCHEMES_ABSENT", rejected && !session->setDtofCandidate(RvCaptureContract::Native8, {}));
         session->setAssistDepthEnabled(true);
         session->setMonocularDisplay(true);
+        session->setTofProjectionOffset({4, 7});
+        check("CUSTOMER_HAS_NO_HOST_TOF_ALIGNMENT", session->tofProjectionOffset().isNull()
+            && !window.depth()->findChild<QWidget *>("tofProjectionControls"));
         RvAssistDepth inference;
         inference.setEnabled(true);
         check("CUSTOMER_HOST_RUNTIME_DISABLED", !session->assistDepthEnabled() && !session->monocularDisplay()
@@ -289,6 +293,10 @@ int runPortSmokeTests(SensorMainWindow &window,LanguageManager &language,const Q
     const bool hostAvailable=session->hostInferencePreflightError().isEmpty();
     check("FIRST_RUN_USES_AVAILABLE_DEFAULT",session->currentImagingScheme()==(hostAvailable?visibleHostScheme:ordinaryScheme)
         &&models&&models->currentData()==session->currentImagingScheme()&&session->assistDepthEnabled()==hostAvailable);
+    const QPoint factoryOffset(-36, 53);
+    const auto *offsetLabel = window.depth()->findChild<QLabel *>("tofProjectionOffset");
+    check("FIRST_RUN_TOF_ALIGNMENT", session->tofProjectionOffset() == factoryOffset
+        && offsetLabel && offsetLabel->text().contains("-36") && offsetLabel->text().contains("53"));
     const QSettings firstRun;
     const auto initialPresentation=ImageDisplaySettings::shared();
     check("FIRST_RUN_PROFILE",firstRun.value("tactile/display/arrowGain").toDouble()==25
@@ -312,6 +320,35 @@ int runPortSmokeTests(SensorMainWindow &window,LanguageManager &language,const Q
     if (hostAvailable) {
         const auto index=models->model()->index(models->findData(visibleHostScheme),0);
         check("AVAILABLE_HOST_SCHEME_ENABLED_FOR_TRUSTED_CAMERA",models->model()->flags(index).testFlag(Qt::ItemIsEnabled));
+        const QPoint adjusted(-28, 47);
+        session->setTofProjectionOffset(adjusted);
+        session->reloadDeviceProfiles();
+        check("TOF_ALIGNMENT_SURVIVES_SAME_CAMERA_RELOAD", session->tofProjectionOffset() == adjusted);
+
+        auto second = fixture;
+        second.id = second.serial = QStringLiteral("0000000000000002");
+        second.publicKey.clear();
+        second.serviceInstance = QString(32, 'b');
+        initialDevices.save({fixture, second}, second.id);
+        session->reloadDeviceProfiles();
+        check("NEW_CAMERA_USES_FACTORY_TOF_ALIGNMENT", session->tofProjectionOffset() == factoryOffset);
+        {
+            RvSessionController secondCamera;
+            secondCamera.setTofProjectionOffset(QPoint(-14, 21));
+        }
+        {
+            RvSessionController reopened;
+            check("TOF_ALIGNMENT_RESTORED_AFTER_CLOSE", reopened.tofProjectionOffset() == QPoint(-14, 21));
+            reopened.setTofProjectionOffset({});
+        }
+        {
+            RvSessionController reopened;
+            check("ZERO_TOF_ALIGNMENT_RESTORED_AFTER_CLOSE", reopened.tofProjectionOffset().isNull());
+        }
+        initialDevices.save({fixture}, fixture.id);
+        session->reloadDeviceProfiles();
+        check("RETURNING_CAMERA_RESTORES_ITS_TOF_ALIGNMENT", session->tofProjectionOffset() == adjusted);
+        session->setTofProjectionOffset(factoryOffset);
     }
     {
         QTemporaryDir missingRuntime;
@@ -770,8 +807,14 @@ int runPortSmokeTests(SensorMainWindow &window,LanguageManager &language,const Q
                 check("POINT_CLOUD_RESUME_NATIVE_USES_FRESH_FRAMES", waitingForTof && !pause->isChecked()
                     && view->isVisible() && instances->count() == 6 && cameraDistance() == manualDistance);
                 session->selectImagingScheme(visibleHostScheme, {});
+                auto *zero = window.depth()->findChild<QPushButton *>("tofOffsetReset");
+                if (zero) zero->click(); // The synthetic geometry below uses the unshifted grid.
+                check("FACTORY_TOF_ALIGNMENT_CAN_BE_ZEROED", zero && !zero->isEnabled() && session->tofProjectionOffset().isNull());
                 emit session->tofFrameReady(frame);
                 check("POINT_CLOUD_IGNORES_PREVIOUS_GRID", instances->count() == 0);
+                auto *resolution = dock->findChild<QComboBox *>("rvPointCloudResolution");
+                check("HOST_CLOUD_DEFAULTS_TO_SMOOTH", resolution && resolution->isVisible() && resolution->currentData().toInt() == 4);
+                if (resolution) resolution->setCurrentIndex(1);
 
                 const auto &profile = RvCameraView::outputProfile(visibleHostModel);
                 const int pixels = profile.outputWidth * profile.outputHeight;
@@ -783,7 +826,8 @@ int runPortSmokeTests(SensorMainWindow &window,LanguageManager &language,const Q
                 };
                 const QJsonObject metadata{{"assist_host_model", visibleHostModel}, {"depth_unit", "camera-Z_m_float32"},
                     {"width", 480}, {"height", 640}, {"assist_output_grid", RvCameraView::DepthPro2Grid}, {"depth_stride", profile.outputWidth*4}, {"depth_K", RvCameraView::intrinsics(profile)},
-                    {"rectify_map_sha256", profile.mapSha}, {"assist_output_restored_to_calibrated_grid", true}};
+                    {"rectify_map_sha256", profile.mapSha}, {"assist_output_restored_to_calibrated_grid", true},
+                    {"assist_fusion", QJsonObject{{"fusion_mode", "global_scale"}, {"dtof_corrected", true}}}};
                 const auto count = [&] { return depthInstances->count(); };
                 const auto waitForCount = [&](int expectedCount) {
                     QElapsedTimer timer;
@@ -980,6 +1024,19 @@ int runPortSmokeTests(SensorMainWindow &window,LanguageManager &language,const Q
                 for (int y = 0; y < profile.outputHeight; ++y)
                     for (int x = 0; x < profile.outputWidth; ++x)
                         setDepth(x, y, 1.f);
+                if (resolution) resolution->setCurrentIndex(0);
+                emit session->assistDepthSnapshotReady(depth, metadata, {});
+                check("SMOOTH_CLOUD_RETAINS_FULL_GRID_INTRINSICS", waitForCount(120*160)
+                    && matchesDepth(depthInstances->instancePosition(120*80+60), 240, 320, 1.f)
+                    && matchesDepth(depthInstances->instancePosition(120*160-1), 476, 636, 1.f));
+                displayMode->setCurrentIndex(1);
+                const int smoothTriangles = 2*119*159;
+                check("SMOOTH_MESH_SAMPLES_CORRECTED_DEPTH", waitForTriangles(smoothTriangles) && meshPosition(0).z() == -1000.f);
+                setDepth(2, 2, 0.f);
+                emit session->assistDepthSnapshotReady(depth, metadata, {});
+                check("SMOOTH_MESH_PRESERVES_INTERIOR_HOLE", waitForTriangles(smoothTriangles-2));
+                setDepth(2, 2, 1.f);
+                if (resolution) resolution->setCurrentIndex(1);
                 displayMode->setCurrentIndex(1);
                 emit session->assistDepthSnapshotReady(depth, metadata, {});
                 const qsizetype fullMeshTriangles = 2 * (profile.outputWidth - 1) * (profile.outputHeight - 1);
@@ -1039,6 +1096,52 @@ int runPortSmokeTests(SensorMainWindow &window,LanguageManager &language,const Q
                 displayMode->setCurrentIndex(0);
                 check("MONOCULAR_SWITCH_RESTORES_SAME_CORRECTED_FRAME",monoButton&&!monoButton->isChecked()
                     &&waitForZ(-1000)&&assistCanvas&&assistCanvas->colorAt(0,0)==correctedImage.pixel(0,0));
+
+                auto *right = window.depth()->findChild<QToolButton *>("tofOffsetRight");
+                auto *down = window.depth()->findChild<QToolButton *>("tofOffsetDown");
+                const int savedRotation = window.depth()->displayRotationDegrees();
+                window.depth()->setDisplayRotationDegrees(90);
+                session->setMonocularDisplay(true);
+                if (right) right->click();
+                if (down) down->click();
+                check("TOF_ARROWS_FOLLOW_SCREEN_ROTATION_AND_INVALIDATE_OLD_CLOUD",
+                    right && down && zero && zero->isEnabled() && session->tofProjectionOffset() == QPoint(1,-1)
+                    && !session->monocularDisplay() && count() == 0 && triangleCount() == 0
+                    && window.depth()->snapshot().metresFloat32LE.isEmpty());
+                window.depth()->setDisplayRotationDegrees(savedRotation);
+
+                const bool wasStopped = session->m_userStopped;
+                session->m_userStopped = false; // Simulate the active stream supplying these frames.
+                auto awaiting = pairedMetadata;
+                awaiting[RvAssistFusion::ProjectionOffsetField] = QJsonArray{1, -1};
+                awaiting["assist_fusion"] = QJsonObject{{"fusion_mode", "monocular"}, {"dtof_corrected", false}};
+                emit session->assistDepthSnapshotReady(mono.left(profile.depthBytes()), awaiting, {}, {}, mono);
+                settle(40);
+                check("CORRECTED_CLOUD_WAITS_FOR_TOF_REFERENCE", count() == 0 && triangleCount() == 0
+                    && status && status->text() == pointCloudText("Waiting for ToF-corrected depth..."));
+                session->setMonocularDisplay(true);
+                check("EXPLICIT_MONOCULAR_PREVIEW_STILL_AVAILABLE_WITHOUT_TOF", waitForZ(-500));
+                session->setMonocularDisplay(false);
+                auto supported = awaiting;
+                supported["assist_fusion"] = QJsonObject{{"fusion_mode", "held_scale"}, {"dtof_corrected", false},
+                                                         {"scale_reference_frame_id", 122}, {"scale", 2.0}};
+                emit session->assistDepthSnapshotReady(depth, supported, {}, {}, mono);
+                check("POINT_CLOUD_USES_TOF_SCALED_METRES_FOR_OFFSET", waitForZ(-1000)
+                    && window.depth()->snapshot().metresFloat32LE == depth);
+                displayMode->setCurrentIndex(1);
+                check("POINT_CLOUD_MESH_USES_TOF_SCALED_METRES_FOR_OFFSET", waitForTriangles(fullMeshTriangles)
+                    && meshPosition(0).z() == -1000.f);
+                const QString previousCloudStatus = status ? status->text() : QString();
+                if (zero) zero->click();
+                check("RESET_TOF_OFFSET_KEEPS_COMPLETE_MESH_UNTIL_REPLACEMENT", zero && !zero->isEnabled()
+                    && session->tofProjectionOffset().isNull() && triangleCount() == fullMeshTriangles
+                    && status && status->text() == previousCloudStatus
+                    && window.depth()->snapshot().metresFloat32LE.isEmpty());
+                emit session->assistDepthStreamCleared(QStringLiteral("expired"));
+                check("PENDING_OFFSET_STILL_EXPIRES_WITHOUT_NEW_INPUT", triangleCount() == 0 && count() == 0);
+                session->m_userStopped = wasStopped;
+                displayMode->setCurrentIndex(0);
+                emit session->assistDepthSnapshotReady(depth, pairedMetadata, {}, {}, mono);
 
                 check("NO_RETIRED_SPLIT_CORRECTION_CONTROL", !window.depth()->findChild<QPushButton *>("depthSplitCorrection"));
 

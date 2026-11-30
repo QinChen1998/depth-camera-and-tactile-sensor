@@ -170,19 +170,38 @@ QJsonValue defaultNativeProjection(const RvTofFrame &tof) {
     return QJsonValue(QJsonValue::Undefined);
 }
 
+QPoint boundedProjectionOffset(QPoint offset) {
+    const auto &view = RvCameraView::DepthPro2Portrait;
+    return {std::clamp(offset.x(), 1 - view.outputWidth, view.outputWidth - 1),
+            std::clamp(offset.y(), 1 - view.outputHeight, view.outputHeight - 1)};
+}
+
+NativeProjectionSettings::NativeProjectionSettings(const QJsonObject &metadata)
+    : closeRange(metadata[NativeProjectionField] == QLatin1String(CloseNative48Projection)) {
+    const auto value = metadata.value(ProjectionOffsetField);
+    if (value.isUndefined()) return; // Earlier recordings use the original F6 projection.
+    const auto xy = value.toArray();
+    if (xy.size() == 2) {
+        const auto &view = RvCameraView::DepthPro2Portrait;
+        offset = {xy[0].toInt(view.outputWidth), xy[1].toInt(view.outputHeight)};
+    }
+    valid = xy.size() == 2 && offset == boundedProjectionOffset(offset)
+        && metadata["assist_host_model"] == QLatin1String(RvCameraView::DepthPro2Model);
+}
+
 NativeProjection projectNativePoint(double radius,int id,const Calibration &cal,
-                                    const RvCameraView::Profile &view,const RvTofFrame &tof) {
+                                    const RvCameraView::Profile &view,const NativeProjectionSettings &projection) {
     const auto &q=cal.cameraRays[id];
     const double z=radius*q[2]+cal.translation[2];
     if(z<=0)return {{-1,-1},z};
     QPointF pixel(view.focal*(radius*q[0]+cal.translation[0])/z+view.cx(),
                   view.focal*(radius*q[1]+cal.translation[1])/z+view.cy());
     // The recorded F6 48×32 near-range correction is a lateral residual.
-    if(tof.metadata[NativeProjectionField]==QLatin1String(CloseNative48Projection)&&z>.06&&z<.33){
+    if(projection.closeRange&&z>.06&&z<.33){
         const double weight=std::min({1.,(z-.06)/.04,(.33-z)/.13});
         pixel+=QPointF(.0065,.00725)*(view.focal*weight/z);
     }
-    return {pixel,z};
+    return {pixel + projection.offset,z};
 }
 
 Result monocular(const std::vector<float> &mono,const char *reason,QSize size,bool allowMissing) {
@@ -208,10 +227,11 @@ Result fuseGlobalScale(const std::vector<float> &mono,const RvTofFrame &tof,
     Result result;
     result.globalReasons=result.localReasons=QByteArray(nativeCount,Invalid);
     const auto fail=[&](const char *message) {result.depth.clear();result.error=QString::fromLatin1(message);return result;};
-    const auto projection=tof.metadata.value(NativeProjectionField);
+    const auto revision=tof.metadata.value(NativeProjectionField);
+    const NativeProjectionSettings projection(tof.metadata);
     const auto model=tof.metadata["assist_host_model"].toString();
     const bool allowMissing=RvCameraView::isDepthPro2(model);
-    if(!projection.isUndefined()&&(projection!=defaultNativeProjection(tof)||view.outputSize()!=RvCameraView::outputProfile(model).outputSize()))
+    if(!projection.valid || (!revision.isUndefined()&&(revision!=defaultNativeProjection(tof)||view.outputSize()!=RvCameraView::outputProfile(model).outputSize())))
         return fail("Invalid native ToF projection");
     if(!cal.valid || mono.size()!=width*height || cameraSize!=QSize(width,height) || !tof.isValidForHostFusion() || !nativeGridMatches(tof,cal)
         || tof.metadata["rgb_width"].toInt()!=view.inputWidth
@@ -241,7 +261,7 @@ Result fuseGlobalScale(const std::vector<float> &mono,const RvTofFrame &tof,
         if(!tof.valid(i))continue;
         if(!usableNativeRange(tof,i,radius)){result.globalReasons[i]=result.localReasons[i]=Quality;continue;}
         ++good;
-        const auto point=projectNativePoint(radius,i,cal,view,tof);
+        const auto point=projectNativePoint(radius,i,cal,view,projection);
         const double z=point.cameraZ;
         if(z<=0){result.globalReasons[i]=result.localReasons[i]=Outside;continue;}
         const double u=point.pixel.x(),v=point.pixel.y();
@@ -387,7 +407,8 @@ QJsonObject agreement(const std::vector<float> &mono,const Result &output,
                       const RvTofFrame &tof,const Calibration &cal,const RvCameraView::Profile &view) {
     const int nativeCount=cal.nativeCount();
     const int width=view.outputWidth,height=view.outputHeight,pixels=width*height;
-    if(!output.ok()||output.depth.size()!=pixels*4||mono.size()!=pixels||!cal.valid
+    const NativeProjectionSettings projection(tof.metadata);
+    if(!output.ok()||output.depth.size()!=pixels*4||mono.size()!=pixels||!cal.valid||!projection.valid
        ||!tof.isValidForHostFusion()||!nativeGridMatches(tof,cal))return {};
     std::vector<float> depth(pixels);
     for(int i=0;i<pixels;++i){const quint32 bits=qFromLittleEndian<quint32>(output.depth.constData()+4*i);std::memcpy(&depth[i],&bits,4);}
@@ -409,7 +430,7 @@ QJsonObject agreement(const std::vector<float> &mono,const Result &output,
     std::set<int> used;for(const auto id:output.diagnostics["used_native_indices"].toArray())used.insert(id.toInt(-1));
     for(int i=0;i<nativeCount;++i){
         const double r=tof.rangeUq2(i)*.00025;if(!tof.valid(i)||tof.snr(i)<6||r<MinimumRadialMetres||r>10)continue;
-        const auto point=projectNativePoint(r,i,cal,view,tof);
+        const auto point=projectNativePoint(r,i,cal,view,projection);
         const double z=point.cameraZ;if(z<=0)continue;
         const double u=point.pixel.x(),v=point.pixel.y();
         if(u<3||u>width-4||v<3||v>height-4)continue;
@@ -431,7 +452,7 @@ Result ScaleContinuity::apply(Result result,qint64 nowMs,qint64 epoch,qint64 gen
     if(!std::isfinite(measured)||measured<=0) {
         reset();result.depth.clear();result.error=QStringLiteral("Invalid temporal scale input");return result;
     }
-    if(!initialized) {
+    if(!initialized || (reliable && !hasReference)) {
         logApplied=reliable?std::log(measured):0;
         boundEpoch=epoch;boundGeneration=generation;lastMs=nowMs;initialized=true;
     } else if(reliable) {
@@ -625,6 +646,8 @@ struct SplitCorrection::State {
     ScaleFit observe(const std::vector<float> &mono,const PortraitRgb &rgb,const RvTofFrame &tof,const Calibration &cal,qint64 now){
         if(tof.samples.isEmpty())return {};
         const auto &view=RvCameraView::Portrait;
+        const NativeProjectionSettings projection(tof.metadata);
+        if(!projection.valid)return {};
         std::array<double,48*32> current{};
         std::array<bool,GuardWidth*GuardHeight> covered{};
         std::vector<int> seeds;
@@ -633,7 +656,7 @@ struct SplitCorrection::State {
         for(int id=0;id<cal.nativeCount();++id){
             const double radial=tof.rangeUq2(id)*.00025;
             if(!tof.valid(id)||!usableNativeRange(tof,id,radial))continue;
-            const auto point=projectNativePoint(radial,id,cal,view,tof);
+            const auto point=projectNativePoint(radial,id,cal,view,projection);
             const double x=point.pixel.x(),y=point.pixel.y(),z=point.cameraZ;
             if(z<=0||x<0||y<0||x>PortraitWidth-1||y>PortraitHeight-1)continue;
             current[id]=z;

@@ -16,6 +16,7 @@ enum PointReason : char {NoMeasurement=0, Invalid=1, Quality=2, Outside=3, Bound
 inline constexpr char SupportPolicy[] = "dtof_supported_mesh_v1";
 inline constexpr char FieldOfViewPolicy[] = "dtof_geometric_fov_v1";
 inline constexpr char NativeProjectionField[] = "assist_native_projection";
+inline constexpr char ProjectionOffsetField[] = "assist_tof_projection_offset_px";
 inline constexpr char CloseNative48Projection[] = "f6_close_range_offset_48_v1";
 inline constexpr char SplitCorrectionField[] = "assist_g_split_correction";
 inline constexpr char SplitCorrectionRevision[] = "g_near_and_verified_background_v1";
@@ -50,9 +51,18 @@ const Calibration &calibrationForFov(int fov);
 const Calibration &calibrationForNativeGrid(int fov,int columns,int rows);
 bool loadCalibration(const QByteArray &bytes, Calibration &out, QString &error);
 struct NativeProjection { QPointF pixel; double cameraZ; };
+// Pixel offsets are expressed on the restored 480x640 RGB camera grid.
+inline constexpr QPoint DefaultProjectionOffset{-36, 53};
+QPoint boundedProjectionOffset(QPoint offset);
+struct NativeProjectionSettings {
+    explicit NativeProjectionSettings(const QJsonObject &metadata);
+    QPoint offset;
+    bool closeRange;
+    bool valid = true;
+};
 QJsonValue defaultNativeProjection(const RvTofFrame &tof);
 NativeProjection projectNativePoint(double radius, int nativeId, const Calibration &calibration,
-                                    const RvCameraView::Profile &view, const RvTofFrame &tof);
+                                    const RvCameraView::Profile &view, const NativeProjectionSettings &projection);
 // An explicit RGB-only estimate has no fabricated native measurement identity.
 Result monocular(const std::vector<float> &monocularZ, const char *reason,QSize size={576,324},bool allowMissing=false);
 // H robust scalar fit. Retained consensus is rechecked after outlier rejection.
