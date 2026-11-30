@@ -65,7 +65,7 @@ private:
     QSpinBox *m_jumpLimit, *m_noiseThreshold;
     QDoubleSpinBox *m_gain, *m_arrowWidth, *m_resultantSize;
     QPushButton *m_reverseZ, *m_noise, *m_points, *m_resultant, *m_components, *m_showStatus, *m_hideReadings;
-    QPushButton *m_fullFingerCoverage;
+    QPushButton *m_fullFingerCoverage, *m_modelColorAtRest;
     QSlider *m_opacity;
     QLabel *m_opacityLabel, *m_opacityValue, *m_status;
 

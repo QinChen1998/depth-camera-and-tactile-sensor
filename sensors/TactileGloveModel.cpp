@@ -39,40 +39,38 @@ const std::array<Patch, RegionsPerHand> Patches{{
     {Finger::Little, Segment::Tip,      {79, 203},    {.44f, .90f},   9, 13},
 }};
 
-// Half-grid coordinates give four equally weighted neighbours at a cell centre
-// and two (each repeated twice) at an edge midpoint.
-constexpr std::array<int, 4> neighbours(int row, int col)
-{
-    const int upper = row / 2 * GridSide, lower = (row + 1) / 2 * GridSide;
-    return {upper + col / 2, upper + (col + 1) / 2, lower + col / 2, lower + (col + 1) / 2};
-}
+struct GridSite { int row, column; }; // In half-pitches of the measured grid.
 
-constexpr auto interpolationLayout()
-{
-    std::array<std::array<int, 4>, InterpolatedPoints> layout{};
-    int i = 0;
-    for (int row = 0; row < GridSide - 1; ++row)
-        for (int col = 0; col < GridSide - 1; ++col)
-            layout[i++] = neighbours(2 * row + 1, 2 * col + 1);
-    constexpr int last = 2 * (GridSide - 1);
-    for (const int mid : {1, last - 1}) {
-        layout[i++] = neighbours(0, mid);
-        layout[i++] = neighbours(last, mid);
-        layout[i++] = neighbours(mid, 0);
-        layout[i++] = neighbours(mid, last);
-    }
-    return layout;
-}
-
-constexpr auto Interpolation = interpolationLayout();
+// Preserve P1–P25 and the original longitudinal midpoints I1–I20. Then add
+// the transverse edge midpoints and the centres of the 16 measured cells.
+constexpr auto StandardSites = [] {
+    std::array<GridSite, StandardPointsPerRegion> sites{};
+    int index = 0;
+    for (int colPhase = 0; colPhase < 2; ++colPhase)
+        for (int rowPhase = 0; rowPhase < 2; ++rowPhase)
+            for (int r = rowPhase; r < StandardGridSide; r += 2)
+                for (int c = colPhase; c < StandardGridSide; c += 2)
+                    sites[index++] = {r, c};
+    return sites;
+}();
 
 template<class Read>
 tactile::Force sample(int point, Read read)
 {
+    if (point < 0 || point >= StandardPointsPerRegion) return {};
     if (point < PointsPerRegion) return read(point);
-    tactile::Force sum;
-    for (int index : Interpolation[point - PointsPerRegion]) sum += read(index);
-    return {sum.x * .25, sum.y * .25, sum.z * .25};
+    const auto site = StandardSites[point];
+    const int first = site.row / 2 * GridSide + site.column / 2;
+    const int offset = (site.row % 2) * GridSide + site.column % 2;
+    auto sum = read(first);
+    sum += read(first + offset);
+    const bool cellCenter = offset == GridSide + 1;
+    if (cellCenter) {
+        sum += read(first + 1);
+        sum += read(first + GridSide);
+    }
+    const double weight = cellCenter ? .25 : .5;
+    return {weight * sum.x, weight * sum.y, weight * sum.z};
 }
 
 bool placeRegion(const Model &model, const Patch &patch, Hand hand, Region &region)
@@ -85,17 +83,11 @@ bool placeRegion(const Model &model, const Patch &patch, Hand hand, Region &regi
     const float centerX = mirror * patch.center.x();
     const float centerY = patch.center.y();
     const float radius = .5f * std::hypot(patch.width, patch.length);
-    for (int row = 0; row < GridSide; ++row) {
-        for (int column = 0; column < GridSide; ++column) {
-            const auto p = patch.center + along * (patch.length * (float(row) / (GridSide - 1) - .5f))
-                + across * (patch.width * (float(column) / (GridSide - 1) - .5f));
-            region.points[row * GridSide + column].position = {mirror * p.x(), p.y(), -std::numeric_limits<float>::infinity()};
-        }
-    }
-    for (int i = 0; i < InterpolatedPoints; ++i) {
-        QVector2D xy;
-        for (int index : Interpolation[i]) xy += region.points[index].position.toVector2D();
-        region.points[PointsPerRegion + i].position = QVector3D(xy * .25f, -std::numeric_limits<float>::infinity());
+    for (int i = 0; i < StandardPointsPerRegion; ++i) {
+        const auto site = StandardSites[i];
+        const auto p = patch.center + along * (patch.length * (float(site.row) / (StandardGridSide - 1) - .5f))
+            + across * (patch.width * (float(site.column) / (StandardGridSide - 1) - .5f));
+        region.points[i].position = {mirror * p.x(), p.y(), -std::numeric_limits<float>::infinity()};
     }
 
     for (qsizetype i = 0; i < model.indices.size(); i += 3) {
@@ -121,9 +113,19 @@ bool placeRegion(const Model &model, const Patch &patch, Hand hand, Region &regi
             point.normal = (area > 0 ? normal : -normal).normalized();
         }
     }
-    return std::all_of(region.points.begin(), region.points.end(), [](const SensorPoint &point) {
-        return std::isfinite(point.position.z());
-    });
+    if (std::any_of(region.points.begin(), region.points.end(), [](const SensorPoint &p) {
+            return !std::isfinite(p.position.z());
+        })) return false;
+
+    // The intersection of the row's vertical plane and the local surface points toward the fingertip.
+    // Increasing columns on the left hand run in the mirrored direction.
+    const QVector3D acrossRows(along.y(), -mirror * along.x(), 0);
+    for (int i = 0; i < PointsPerRegion; ++i) {
+        const auto &normal = region.points[i].normal;
+        const auto y = QVector3D::crossProduct(normal, acrossRows).normalized();
+        region.tangents[i] = {mirror * QVector3D::crossProduct(y, normal), y};
+    }
+    return true;
 }
 
 // Use the proximal and tip array centres to label the full thickness of each
@@ -146,7 +148,10 @@ void labelFingers(Model &model, Hand hand, const QVector3D &center)
         digits[f].axis = (digits[f].tip - digits[f].root).normalized();
         model.fingerBounds[f] = {{inf, inf, inf}, {-inf, -inf, -inf}};
     }
-    const auto classify = [&](QVector3D p) -> FingerVertex {
+    const auto classify = [&](QVector3D p, const QVector3D &normal) -> FingerVertex {
+        // At the web two opposing side walls can be closer to the other digit's
+        // centreline. Probe just inside the wall to keep its heat and focus on its own finger.
+        p -= normal * (2.f * std::max(0.f, 1.f - 2.f * std::abs(normal.z())));
         auto xy = (p + center).toVector2D();
         if (hand == Hand::Left) xy.setX(-xy.x());
         float closest = inf;
@@ -174,12 +179,13 @@ void labelFingers(Model &model, Hand hand, const QVector3D &center)
         return {quint8(fingerId(hand, Finger(finger))), quint8(qRound(255 * t * t * (3 - 2 * t)))};
     };
     model.vertexFingers.reserve(model.vertices.size());
-    for (const auto &vertex : model.vertices) model.vertexFingers.append(classify(vertex));
+    for (qsizetype i = 0; i < model.vertices.size(); ++i)
+        model.vertexFingers.append(classify(model.vertices[i], model.normals[i]));
     model.faceFingers.reserve(model.indices.size() / 3);
     for (qsizetype i = 0; i < model.indices.size(); i += 3) {
         const auto &a = model.vertices[model.indices[i]], &b = model.vertices[model.indices[i + 1]],
                    &c = model.vertices[model.indices[i + 2]];
-        const auto id = classify((a + b + c) / 3.f).id;
+        const auto id = classify((a + b + c) / 3.f, QVector3D::normal(b - a, c - a)).id;
         model.faceFingers.append(id);
         if (!id) continue;
         const int finger = (id - 1) % FingersPerHand;
@@ -215,8 +221,6 @@ Model load(Hand hand)
     for (auto &region : model.regions)
         for (auto &point : region.points) point.position -= center;
     for (auto &vertex : model.vertices) vertex -= center;
-    labelFingers(model, hand, center);
-
     auto &normals = model.normals;
     normals.resize(model.vertices.size());
     for (qsizetype i = 0; i < model.indices.size(); i += 3) {
@@ -235,6 +239,7 @@ Model load(Hand hand)
         const float visibility = ambient.isEmpty() ? 1.f : ambient[i] / 255.f;
         model.shades.append(shade * visibility);
     }
+    labelFingers(model, hand, center);
     model.valid = true;
     return model;
 }
@@ -280,7 +285,7 @@ ArrayReadings simulateArray(Preset preset, Hand hand, const Region &region, doub
         const double ripple = std::sin(phase * 1.9 + point * .44 + finger * .6);
         result[point] = {std::round(side * (load * (.36 * slide + .095 * column) + 16 * ripple)),
                          std::round(load * (.33 * sweep - .085 * row) + 13 * ripple),
-                         std::round(load + 17 + 16 * ripple)};
+                         std::round(load + SimulatedNormalBias + SimulatedNormalRipple * ripple)};
     }
     return result;
 }
@@ -355,6 +360,18 @@ tactile::Force displayForce(const tactile::Force &raw, const tactile::Force &bas
 tactile::Force samplePoint(const ArrayReadings &values, int point)
 {
     return sample(point, [&](int i) { return values[i]; });
+}
+
+tactile::Force surfaceResultant(const Region &region, const ArrayReadings &values)
+{
+    QVector3D shear;
+    double normal = 0;
+    for (int i = 0; i < PointsPerRegion; ++i) {
+        shear += region.tangents[i].vector(values[i]);
+        normal += values[i].z;
+    }
+    const auto &center = region.tangents[PointsPerRegion / 2];
+    return {QVector3D::dotProduct(shear, center.x), QVector3D::dotProduct(shear, center.y), normal};
 }
 
 tactile::Force displayPointForce(const ArrayReadings &raw, const ArrayReadings &baseline, int point, double noiseThreshold)

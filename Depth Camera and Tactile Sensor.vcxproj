@@ -200,6 +200,7 @@
   <ItemGroup Condition="'$(DctsEdition)' == 'Normal'">
     <ClCompile Include="sensors\TactileGloveCanvas.cpp"/>
     <ClCompile Include="sensors\TactileGloveCoverage.cpp"/>
+    <ClCompile Include="sensors\TactileGloveHeatmap.cpp"/>
     <ClCompile Include="sensors\TactileGloveModel.cpp"/>
     <ClCompile Include="sensors\TactileGloveWidget.cpp"/>
     <ClInclude Include="sensors\TactileGloveModel.h"/>

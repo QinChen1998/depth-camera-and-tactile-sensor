@@ -3902,6 +3902,9 @@ SSH 指纹：%2
     <message><source>Display mode</source><translation>显示模式</translation></message>
     <message><source>XYZ axes</source><translation>XYZ 三轴</translation></message>
     <message><source>Dot matrix</source><translation>点阵</translation></message>
+    <message><source>Normal and shear forces</source><translation>法向力与切向力</translation></message>
+    <message><source>Normal force heatmap and shear</source><translation>法向力热图与切向力</translation></message>
+    <message><source>Use model color at zero pressure</source><translation>零受力显示模型原色</translation></message>
     <message><source>Reverse Z arrow direction</source><translation>翻转 Z 轴箭头方向</translation></message>
     <message><source>Display jump limit</source><translation>显示突变阈值</translation></message>
     <message><source>counts/frame</source><translation>counts/帧</translation></message>
@@ -3914,7 +3917,8 @@ SSH 指纹：%2
     <message><source>Resultant arrow size gain</source><translation>合力箭头大小倍率</translation></message>
     <message><source>Display method</source><translation>显示方式</translation></message>
     <message><source>25 points per array</source><translation>每阵列 25 点</translation></message>
-    <message><source>49 points per array</source><translation>每阵列 49 点</translation></message>
+    <message><source>Standard interpolation</source><translation>标准插值</translation></message>
+    <message><source>Dense interpolation</source><translation>稠密插值</translation></message>
     <message><source>Full finger coverage</source><translation>整指覆盖</translation></message>
     <message><source>Model visibility</source><translation>模型可见度</translation></message>
     <message><source>Resultant</source><translation>合力箭头</translation></message>

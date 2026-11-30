@@ -14,6 +14,7 @@
 #include <QSignalBlocker>
 #include <QSlider>
 #include <QSpinBox>
+#include <QStandardItemModel>
 #include <QSplitter>
 #include <QTableWidget>
 #include <algorithm>
@@ -220,7 +221,7 @@ TactileGloveWidget::TactileGloveWidget(QWidget *parent) : QWidget(parent), m_fra
     connect(&m_frameTimer, &QTimer::timeout, this, &TactileGloveWidget::refreshFrame);
 
     const auto settingsChanged = [this] { applySettings(); saveSettings(); };
-    for (auto *button : {m_noise, m_reverseZ, m_points, m_resultant, m_components, m_hideReadings, m_fullFingerCoverage})
+    for (auto *button : {m_noise, m_reverseZ, m_points, m_resultant, m_components, m_hideReadings, m_fullFingerCoverage, m_modelColorAtRest})
         connect(button, &QPushButton::toggled, this, settingsChanged);
     for (auto *spin : {m_gain, m_arrowWidth, m_resultantSize})
         connect(spin, &QDoubleSpinBox::valueChanged, this, settingsChanged);
@@ -267,6 +268,9 @@ QWidget *TactileGloveWidget::createDisplayPanel()
     m_mode->setObjectName("gloveDisplayMode");
     m_mode->addItem(QString(), QStringLiteral("xyz"));
     m_mode->addItem(QString(), QStringLiteral("dots"));
+    m_mode->addItem(QString(), QStringLiteral("normalShear"));
+    m_mode->addItem(QString(), QStringLiteral("normalHeatmapShear"));
+    m_modelColorAtRest = displaySwitch("gloveModelColorAtRest", true);
     m_reverseZ = displaySwitch("gloveReverseZArrows");
     m_jumpLimit = new TactileSettingsSpin<QSpinBox>;
     m_jumpLimit->setObjectName("gloveJumpThreshold");
@@ -285,8 +289,11 @@ QWidget *TactileGloveWidget::createDisplayPanel()
     m_density = new TactileSettingsCombo;
     m_density->setObjectName("gloveDensity");
     m_density->addItem(QString(), PointsPerRegion);
-    m_density->addItem(QString(), DensePointsPerRegion);
-    for (QWidget *field : QList<QWidget *>{m_preset, m_mode, m_reverseZ, m_jumpLimit, m_noise, m_noiseThreshold,
+    m_density->addItem(QString(), StandardPointsPerRegion);
+    m_density->addItem(QString());
+    auto *densityItems = qobject_cast<QStandardItemModel *>(m_density->model());
+    densityItems->item(2)->setFlags(Qt::NoItemFlags);
+    for (QWidget *field : QList<QWidget *>{m_preset, m_mode, m_modelColorAtRest, m_reverseZ, m_jumpLimit, m_noise, m_noiseThreshold,
                                           m_gain, m_arrowWidth, m_resultantSize, m_density}) {
         layout->addWidget(tactileSettingRow(field, qobject_cast<QAbstractSpinBox *>(field) != nullptr));
     }
@@ -481,9 +488,10 @@ void TactileGloveWidget::updatePanelLayout()
 void TactileGloveWidget::applySettings()
 {
     TactileGloveCanvas::Options options;
-    options.interpolated = m_density->currentData().toInt() == DensePointsPerRegion;
+    options.interpolated = m_density->currentData().toInt() == StandardPointsPerRegion;
     options.fullFingerCoverage = m_fullFingerCoverage->isChecked();
-    options.dotMatrix = m_mode->currentData() == QStringLiteral("dots");
+    options.modelColorAtRest = m_modelColorAtRest->isChecked();
+    options.mode = DisplayMode(m_mode->currentIndex());
     options.reverseZ = m_reverseZ->isChecked();
     options.pointArrows = m_points->isChecked();
     options.componentArrows = m_components->isChecked();
@@ -493,9 +501,13 @@ void TactileGloveWidget::applySettings()
     options.arrowWidth = m_arrowWidth->value();
     options.resultantSize = m_resultantSize->value();
     m_canvas->setOptions(options);
+    m_scale->setLowPressureStops(m_canvas->heatmapScaleStops());
+    m_modelColorAtRest->parentWidget()->setVisible(options.mode == DisplayMode::NormalHeatmapShear);
     updatePointRows();
-    for (QWidget *arrowSetting : QList<QWidget *>{m_arrowWidth, m_resultantSize, m_points, m_resultant, m_components})
-        arrowSetting->setEnabled(!options.dotMatrix);
+    m_arrowWidth->setEnabled(options.mode != DisplayMode::DotMatrix);
+    m_resultantSize->setEnabled(options.mode != DisplayMode::DotMatrix);
+    for (auto *toggle : {m_points, m_resultant, m_components}) toggle->setEnabled(options.mode == DisplayMode::Xyz);
+    m_reverseZ->setEnabled(!showsShear(options.mode));
     m_opacityValue->setText(QString::number(m_opacity->value()) + '%');
     m_noiseThreshold->setEnabled(m_noise->isChecked());
     m_status->setVisible(m_showStatus->isChecked());
@@ -508,7 +520,7 @@ void TactileGloveWidget::restoreSettings()
 {
     QSettings settings;
     settings.beginGroup("tactileGlove/display");
-    for (auto *button : {m_noise, m_reverseZ, m_points, m_resultant, m_components, m_hideReadings, m_fullFingerCoverage})
+    for (auto *button : {m_noise, m_reverseZ, m_points, m_resultant, m_components, m_hideReadings, m_fullFingerCoverage, m_modelColorAtRest})
         button->setChecked(settings.value(button->objectName(), button->isChecked()).toBool());
     for (auto *spin : {m_jumpLimit, m_noiseThreshold})
         spin->setValue(settings.value(spin->objectName(), spin->value()).toInt());
@@ -516,14 +528,16 @@ void TactileGloveWidget::restoreSettings()
         spin->setValue(settings.value(spin->objectName(), spin->value()).toDouble());
     m_opacity->setValue(settings.value(m_opacity->objectName(), m_opacity->value()).toInt());
     m_mode->setCurrentIndex(qMax(0, m_mode->findData(settings.value("mode", m_mode->currentData()))));
-    m_density->setCurrentIndex(qMax(0, m_density->findData(settings.value("pointsPerArray", PointsPerRegion).toInt())));
+    const int savedPoints = settings.value("pointsPerArray", PointsPerRegion).toInt();
+    // Both earlier standard layouts saved their point counts as the preference.
+    m_density->setCurrentIndex(savedPoints == 45 || savedPoints == 49 || savedPoints == StandardPointsPerRegion ? 1 : 0);
 }
 
 void TactileGloveWidget::saveSettings() const
 {
     QSettings settings;
     settings.beginGroup("tactileGlove/display");
-    for (auto *button : {m_noise, m_reverseZ, m_points, m_resultant, m_components, m_hideReadings, m_fullFingerCoverage})
+    for (auto *button : {m_noise, m_reverseZ, m_points, m_resultant, m_components, m_hideReadings, m_fullFingerCoverage, m_modelColorAtRest})
         settings.setValue(button->objectName(), button->isChecked());
     for (auto *spin : {m_jumpLimit, m_noiseThreshold})
         settings.setValue(spin->objectName(), spin->value());
@@ -570,6 +584,13 @@ tactile::Force TactileGloveWidget::plotForce(const Readings &readings, int point
     const auto &raw = readings[m_selectedArray];
     const auto &baseline = m_simulation.baseline()[m_selectedArray];
     if (point >= 0) return displayPointForce(raw, baseline, point, noise);
+    if (showsShear(m_canvas->options().mode)) {
+        ArrayReadings values;
+        std::transform(raw.begin(), raw.end(), baseline.begin(), values.begin(),
+                       [noise](const auto &value, const auto &zero) { return displayForce(value, zero, noise); });
+        const auto &region = model(Hand(m_selectedArray / RegionsPerHand)).regions[m_selectedArray % RegionsPerHand];
+        return surfaceResultant(region, values);
+    }
     tactile::Force sum;
     for (int i = 0; i < PointsPerRegion; ++i) sum += displayForce(raw[i], baseline[i], noise);
     return sum;
@@ -646,6 +667,9 @@ void TactileGloveWidget::retranslate()
     for (int i = 0; i < hands.size(); ++i) m_handButtons->button(i)->setText(hands[i]);
     updateHandButtons();
     translateTactileDisplayMode(m_mode);
+    m_mode->setItemText(int(DisplayMode::NormalShear), tr("Normal and shear forces"));
+    m_mode->setItemText(int(DisplayMode::NormalHeatmapShear), tr("Normal force heatmap and shear"));
+    tactileSettingCaption(m_modelColorAtRest, tr("Use model color at zero pressure"));
     tactileSettingCaption(m_reverseZ, tr("Reverse Z arrow direction"));
     tactileSettingCaption(m_jumpLimit, tr("Display jump limit"), tr("counts/frame"));
     tactileSettingCaption(m_noise, tr("Suppress small readings"));
@@ -653,7 +677,8 @@ void TactileGloveWidget::retranslate()
     translateTactileGains(m_gain, m_arrowWidth, m_resultantSize);
     tactileSettingCaption(m_density, tr("Display method"));
     m_density->setItemText(0, tr("25 points per array"));
-    m_density->setItemText(1, tr("49 points per array"));
+    m_density->setItemText(1, tr("Standard interpolation"));
+    m_density->setItemText(2, tr("Dense interpolation"));
     tactileSettingCaption(m_fullFingerCoverage, tr("Full finger coverage"));
     m_opacityLabel->setText(tr("Model visibility"));
     m_opacity->setAccessibleName(m_opacityLabel->text());

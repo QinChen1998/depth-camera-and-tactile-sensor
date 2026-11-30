@@ -236,6 +236,11 @@ class TactileForceScale final : public QWidget {
 public:
     explicit TactileForceScale(QWidget *parent = nullptr) : QWidget(parent) { setFixedHeight(32); }
     void setCaption(const QString &caption) { m_caption = caption; update(); }
+    void setLowPressureStops(const QGradientStops &stops) {
+        if (m_lowPressureStops == stops) return;
+        m_lowPressureStops = stops;
+        update();
+    }
 
 protected:
     void paintEvent(QPaintEvent *) override {
@@ -246,8 +251,10 @@ protected:
         constexpr auto maximum = tactileGlyphs::PressureColorMaximum;
         for (int i = 0; i <= 10; ++i) {
             const double fraction = i / 10.;
+            if (!m_lowPressureStops.isEmpty() && fraction <= m_lowPressureStops.back().first) continue;
             gradient.setColorAt(fraction, tactileGlyphs::forceColor(fraction * maximum));
         }
+        for (const auto &stop : m_lowPressureStops) gradient.setColorAt(stop.first, stop.second);
         painter.fillRect(bar, gradient);
         painter.setPen(palette().color(QPalette::Text));
         painter.drawText(labels, Qt::AlignLeft, QStringLiteral("0"));
@@ -257,6 +264,7 @@ protected:
 
 private:
     QString m_caption;
+    QGradientStops m_lowPressureStops;
 };
 
 class TactileFoldButton final : public QToolButton {

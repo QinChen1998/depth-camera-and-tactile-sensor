@@ -2,6 +2,7 @@
 
 #include "TactileGloveModel.h"
 
+#include <QGradient>
 #include <QImage>
 #include <QVariantAnimation>
 #include <QWidget>
@@ -12,7 +13,9 @@ class TactileGloveCanvas final : public QWidget {
     Q_OBJECT
 public:
     struct Options {
-        bool dotMatrix = false, reverseZ = false, interpolated = false, fullFingerCoverage = false;
+        tactileGlove::DisplayMode mode = tactileGlove::DisplayMode::Xyz;
+        bool reverseZ = false, interpolated = false, fullFingerCoverage = false;
+        bool modelColorAtRest = true;
         bool pointArrows = false, componentArrows = true, resultantArrows = true;
         double opacity = .45, gain = 1, arrowWidth = 1, resultantSize = 1;
     };
@@ -26,6 +29,7 @@ public:
     void frontView();
     double cameraDistance() const { return m_camera.distance; }
     const Options &options() const { return m_options; }
+    QGradientStops heatmapScaleStops() const;
 
 signals:
     void pointSelected(int array, int point);
@@ -40,6 +44,7 @@ protected:
     void wheelEvent(QWheelEvent *) override;
 
 private:
+    static QRgb housingColor(double shade) { return qRgb(qRound(176 * shade), qRound(193 * shade), qRound(212 * shade)); }
     struct Camera {
         QVector3D target;
         double distance = 500, pitch = -9, yaw = 0;
@@ -48,7 +53,11 @@ private:
         QImage image;
         QVector<float> inverseDepth;
         QVector<quint8> owners;
-        void prepare(QSize size, double ratio);
+        struct HeatPixel { tactileGlove::PressureSample sample; int offset; quint8 shade; };
+        QImage heatImage;
+        QVector<quint8> palmarShade;
+        std::array<QVector<HeatPixel>, 2> heatPixels;
+        void prepare(QSize size, double ratio, bool heatmap);
     };
     struct Hit { QVector3D screen; double radius; int array, point; };
     bool includes(tactileGlove::Hand hand) const;
@@ -64,6 +73,8 @@ private:
     void invalidateView();
     void ensureHousing();
     void rasterize(const tactileGlove::Model &glove, const QVector<QVector3D> &screen);
+    void mapPressureSurface(HousingLayer &layer, const TactileProjection &projection, bool focusedLayer);
+    void drawPressureSurface(QPainter &painter, HousingLayer &layer);
     void drawForces(QPainter &painter, const TactileProjection &projection, bool focusedLayer,
                     std::optional<tactile::Force> &inspected);
     const Hit *pointAt(const QPointF &position, double tolerance) const;
