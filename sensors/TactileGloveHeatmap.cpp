@@ -66,7 +66,8 @@ void TactileGloveCanvas::mapPressureSurface(HousingLayer &layer, const TactilePr
     // Once the shade is cached per site, reuse this byte buffer for the inner edge distance.
     auto *distance = layer.palmarShade.data();
     const float feather = float(4 * ratio); // Four logical pixels, also at a foreshortened silhouette.
-    const int interior = std::min(255, int(std::ceil(3 * feather + 1.5f)));
+    const float rim = float(3 * ratio); // Leave the outermost logical pixel clear at a grazing edge.
+    const int interior = std::min(255, int(std::ceil(3 * feather + rim)));
     const auto *depth = layer.inverseDepth.constData();
     const auto *foreground = m_focusId && !focusedLayer ? m_digit.owners.constData() : nullptr;
     // Unproject the foremost housing surface, so color follows the curved mesh even at grazing angles.
@@ -110,7 +111,7 @@ void TactileGloveCanvas::mapPressureSurface(HousingLayer &layer, const TactilePr
         for (const auto &site : sites) relax(site.offset, 1);
         for (auto it = sites.rbegin(); it != sites.rend(); ++it) {
             relax(it->offset, -1);
-            const float t = std::clamp((distance[it->offset] - 1.5f) / (3 * feather), 0.f, 1.f);
+            const float t = std::clamp((distance[it->offset] - rim) / (3 * feather), 0.f, 1.f);
             it->sample.opacity = quint8(qRound(it->sample.opacity * t * t * (3.f - 2.f * t)));
         }
     }
@@ -127,14 +128,13 @@ void TactileGloveCanvas::drawPressureSurface(QPainter &painter, HousingLayer &la
     for (const auto hand : {tactileGlove::Hand::Left, tactileGlove::Hand::Right}) {
         const auto &sites = layer.heatPixels[int(hand)];
         if (sites.isEmpty()) continue;
-        std::array<float, tactileGlove::RegionsPerHand * tactileGlove::PointsPerRegion> z;
+        tactileGlove::HandNormalReadings z;
         auto out = z.begin();
         for (int region = 0; region < tactileGlove::RegionsPerHand; ++region)
             for (const auto &reading : m_values[tactileGlove::arrayIndex(hand, region)]) *out++ = float(reading.z);
         for (const auto &site : sites) {
             const auto &s = site.sample;
-            const auto &n = s.nodes;
-            const float value = s.value(z[n[0]], z[n[1]], z[n[2]], z[n[3]]);
+            const float value = s.heatValue(z);
             const float pressure = std::isfinite(value) ? std::max(0.f, value) : 0.f;
             int alpha = s.opacity;
             if (m_options.modelColorAtRest && pressure < FullyColoredPressure) {

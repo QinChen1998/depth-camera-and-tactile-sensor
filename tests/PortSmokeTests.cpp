@@ -396,6 +396,7 @@ void checkGloveContactSpread(const std::function<void(const QString &, bool)> &c
 {
     using namespace tactileGlove;
     bool local = true, falloff = true, bounded = true, thumbEdge = true, bridgeMidpoints = true, dotsMatchHeat = true;
+    bool nativeHeat = true, softHeat = true;
     for (const auto hand : {Hand::Left, Hand::Right}) {
         Readings readings{};
         const auto &mesh = model(hand);
@@ -474,6 +475,9 @@ void checkGloveContactSpread(const std::function<void(const QString &, bool)> &c
         for (int region = 0; region < RegionsPerHand; ++region)
             for (int i = 0; i < PointsPerRegion; ++i)
                 readings[arrayIndex(hand, region)][i] = {-2000., 900., 700. + 200. * (i % 5) + 100. * (i / 5)};
+        HandNormalReadings z;
+        for (int i = 0; i < int(z.size()); ++i)
+            z[i] = float(readings[arrayIndex(hand, i / PointsPerRegion)][i % PointsPerRegion].z);
         int compared = 0;
         double maxDifference = 0;
         QVector3D worst;
@@ -483,7 +487,8 @@ void checkGloveContactSpread(const std::function<void(const QString &, bool)> &c
                 PressureSample heat;
                 if (!locatePressureSample(hand, Finger(finger), dot.surface.position, true, heat)) continue;
                 const auto a = dot.sample.force(hand, readings), b = heat.force(hand, readings);
-                const auto error = std::max({std::abs(a.z - b.z), std::abs(a.x - b.x), std::abs(a.y - b.y)});
+                const auto error = std::max({std::abs(a.z - b.z), std::abs(a.x - b.x), std::abs(a.y - b.y),
+                                             double(std::abs(dot.sample.heatValue(z) - heat.heatValue(z)))});
                 if (error > maxDifference) { maxDifference = error; worst = dot.surface.position; worstFinger = finger; }
                 ++compared;
             }
@@ -491,13 +496,39 @@ void checkGloveContactSpread(const std::function<void(const QString &, bool)> &c
         dotsMatchHeat &= compared > 820 && maxDifference < 5;
         out << "Glove virtual dot/heat comparisons " << compared << ", max difference " << maxDifference
             << " counts at finger " << worstFinger << " XYZ " << worst.x() << ", " << worst.y() << ", " << worst.z() << Qt::endl;
+        for (bool whole : {false, true}) {
+            for (int region = 0; region < RegionsPerHand; ++region) {
+                const auto &patch = mesh.regions[region];
+                for (int i = 0; i < PointsPerRegion; ++i) {
+                    PressureSample sample;
+                    nativeHeat &= locatePressureSample(hand, patch.finger, patch.points[i].position, whole, sample)
+                        && std::abs(sample.heatValue(z) - z[region * PointsPerRegion + i]) < .25f;
+                }
+            }
+            // A weak loaded edge previously became transparent within a quarter of a native pitch.
+            HandNormalReadings lightTip{};
+            constexpr int indexTip = 4;
+            std::fill_n(lightTip.begin() + indexTip * PointsPerRegion, PointsPerRegion, 188.f);
+            const auto &p = mesh.regions[indexTip].points;
+            const auto heatAt = [&](float pitches) {
+                PressureSample sample;
+                const auto position = p[22].position + pitches * (p[22].position - p[17].position);
+                return locatePressureSample(hand, Finger::Index, position, whole, sample) ? sample.heatValue(lightTip) : 0.f;
+            };
+            const float edge = heatAt(0), shoulder = heatAt(.25f), tail = heatAt(1), end = heatAt(2);
+            softHeat &= std::abs(edge - 188.f) < .1f && shoulder > .75f * edge && shoulder < edge
+                && tail > SimulatedNormalBias + SimulatedNormalRipple && tail < shoulder
+                && end > 0 && end < SimulatedNormalBias + SimulatedNormalRipple && heatAt(3.1f) == 0;
+        }
     }
     check("GLOVE_ONLY_LOCAL_MEASURED_EDGE_TAXELS_FEED_VIRTUAL_COVERAGE", local);
     check("GLOVE_STRONGER_CONTACT_EXTENDS_FARTHER_AND_WEAK_CONTACT_REACHES_ZERO", falloff);
     check("GLOVE_WEAK_SIDE_BOUNDS_SPREAD_FROM_A_STRONG_OPPOSING_EDGE", bounded);
     check("GLOVE_THUMB_VIRTUAL_MIDPOINTS_STAY_BELOW_THE_WEAKER_MEASURED_EDGE_TAXEL", thumbEdge);
     check("GLOVE_NEW_HALF_COLUMNS_IN_GAPS_STAY_BELOW_THE_ADJOINING_SOURCE", bridgeMidpoints);
-    check("GLOVE_VIRTUAL_DOTS_AND_CONTINUOUS_HEAT_SAMPLE_THE_SAME_CONTACT", dotsMatchHeat);
+    check("GLOVE_VIRTUAL_DOTS_AND_HEATMAP_SHARE_MEASUREMENT_COORDINATES", dotsMatchHeat);
+    check("GLOVE_HEATMAP_REPRODUCES_EACH_NATIVE_FZ_IN_BOTH_COVERAGE_MODES", nativeHeat);
+    check("GLOVE_LIGHT_EDGE_HEAT_EXTENDS_AND_FADES_IN_BOTH_COVERAGE_MODES", softHeat);
 }
 
 bool captureGlovePads(const QString &path)
@@ -1015,6 +1046,8 @@ void checkGlovePressureSurface(const std::function<void(const QString &, bool)> 
           nearPressure(colorAt(patches, left), 300) && nearPressure(colorAt(patches, right), 2100)
           && !nearPressure(colorAt(dots, left), 300) && !nearPressure(colorAt(patches, gap), 1200));
     options.fullFingerCoverage = true;
+    readings[arrayIndex(Hand::Right, 3)] = {};
+    view.setReadings(readings, {}, 0);
     const auto whole = render(DisplayMode::NormalHeatmapShear);
     options.interpolated = true;
     const auto nearEdge = .8f * index.points[22].position + .2f * next.points[2].position;
@@ -1041,12 +1074,12 @@ void checkGlovePressureSurface(const std::function<void(const QString &, bool)> 
           channelChange(weak) > 0 && channelChange(weak) < channelChange(stronger) && channelChange(moved) == 0
           && nearPressure(colorAt(moved, next.points[12].position), 700));
 
-    // Across a single patch boundary the native pressure is uniform. Changes in
-    // the loaded/rest contrast therefore measure visible opacity, independently of the palette and housing.
+    // Follow a light patch from the middle array into the unpressed proximal gap.
     options.fullFingerCoverage = false;
     view.setReadings({}, {}, 0);
     const auto quietPatch = render(DisplayMode::NormalHeatmapShear);
-    for (auto &array : readings) array.fill({0, 0, 2000});
+    readings = {};
+    readings[arrayIndex(Hand::Right, 3)].fill({0, 0, 188});
     view.setReadings(readings, {}, 0);
     const auto loadedPatch = view.grab().toImage();
     const auto contrast = [&](float rows) {
@@ -1056,13 +1089,13 @@ void checkGlovePressureSurface(const std::function<void(const QString &, bool)> 
     };
     const int core = contrast(1.8f);
     QSet<int> intermediate;
-    for (int i = 1; i < 30; ++i) {
-        const int alphaSignal = contrast(i / 24.f);
+    for (int i = 1; i < 72; ++i) {
+        const int alphaSignal = contrast(-i / 24.f);
         if (alphaSignal > 4 && alphaSignal < .95 * core) intermediate.insert(alphaSignal);
     }
-    check("GLOVE_HEAT_RIM_FADES_TO_HOUSING_AND_PRESERVES_SOLID_CONTACT_COLOR",
-          contrast(-.7f) == 0 && core > 100 && intermediate.size() >= 3
-          && nearPressure(colorAt(loadedPatch, next.points[12].position), 2000));
+    check("GLOVE_HEAT_RIM_FADES_OUTSIDE_THE_MEASURED_PATCH",
+          core > 30 && std::abs(contrast(0) - core) < 20 && contrast(-.5f) > contrast(-1.f)
+          && contrast(-.5f) > 0 && contrast(-3.f) == 0 && intermediate.size() >= 3);
     options.fullFingerCoverage = true;
     for (auto &array : readings) array.fill({0, 520, 1100});
     view.setReadings(readings, {}, 0);

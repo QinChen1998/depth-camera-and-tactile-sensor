@@ -67,6 +67,7 @@ constexpr int arrayIndex(Hand hand, int region) { return static_cast<int>(hand) 
 constexpr int fingerId(Hand hand, Finger finger) { return 1 + int(hand) * FingersPerHand + int(finger); }
 using ArrayReadings = std::array<tactile::Force, PointsPerRegion>;
 using Readings = std::array<ArrayReadings, ArrayCount>;
+using HandNormalReadings = std::array<float, RegionsPerHand * PointsPerRegion>;
 
 // Native taxel indices within one hand. Outside a measured patch the two pairs
 // lie on its nearest edge and the opposing edge of the gap, in that order.
@@ -75,7 +76,9 @@ struct PressureSample {
     float across, between, distanceLoss;
     float edgeMidpointWeight = 0;
     quint8 opacity = 255;
+    float heatNearWeight = 0, heatFarWeight = 0;
     float value(float a, float b, float c, float d) const;
+    float heatValue(const HandNormalReadings &z) const;
     tactile::Force force(Hand hand, const Readings &readings) const;
 };
 bool locatePressureSample(Hand hand, Finger finger, const QVector3D &surface, bool fullCoverage, PressureSample &sample);
