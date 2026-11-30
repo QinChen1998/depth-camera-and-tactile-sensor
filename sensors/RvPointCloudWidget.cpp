@@ -1,4 +1,5 @@
 #include "RvPointCloudWidget.h"
+#include "../AppEdition.h"
 #include "RvAssistFusion.h"
 #include "RvCalibration.h"
 #include "RvCameraView.h"
@@ -46,11 +47,32 @@ constexpr auto DiameterKey = "pointCloud/assistedPointDiameterPx";
 constexpr auto ColorMinimumKey = "pointCloud/assistedColorMinimumM";
 constexpr auto ColorMaximumKey = "pointCloud/assistedColorMaximumM";
 constexpr auto ColorModeKey = "pointCloud/colorMode";
+constexpr auto SampleStepKey = "pointCloud/assistedSampleStep";
+constexpr int SmoothStep = 4;
 using Instance = SceneInstanceBuffer::InstanceTableEntry;
 enum DisplayMode { Points, Mesh };
 enum ColorMode { FixedColor, DynamicColor };
 
 constexpr quint32 MissingVertex = std::numeric_limits<quint32>::max();
+
+QSize sampledSize(QSize source, int step)
+{
+    return {(source.width() + step - 1) / step, (source.height() + step - 1) / step};
+}
+
+// A coarse mesh cell must not bridge a missing depth or a foreground edge between sampled vertices.
+bool coherentCell(const float *topLeft, int stride, int step)
+{
+    float near = *topLeft, far = near;
+    for (int y = 0; y <= step; ++y) {
+        for (int x = 0; x <= step; ++x) {
+            const float z = topLeft[y * stride + x];
+            near = std::min(near, z);
+            far = std::max(far, z);
+        }
+    }
+    return near > 0 && far - near <= std::max(MinimumMeshDepthJumpMm / 1000.f, near * RelativeMeshDepthJump);
+}
 
 bool isDepthTransition(const float *depth, int stride, int before, int after)
 {
@@ -96,7 +118,8 @@ bool isDepthTransition(const float *depth, int stride, int before, int after)
 }
 
 template <typename DepthAt, typename IsCanceled>
-QVector<quint32> meshIndices(const quint32 *grid, int columns, int rows, DepthAt depthAt, IsCanceled isCanceled)
+QVector<quint32> meshIndices(const quint32 *grid, int columns, int rows, DepthAt depthAt, IsCanceled isCanceled,
+                             const QByteArray &validCells = {})
 {
     QVector<quint32> indices;
     indices.reserve(6 * (columns - 1) * (rows - 1));
@@ -116,6 +139,8 @@ QVector<quint32> meshIndices(const quint32 *grid, int columns, int rows, DepthAt
             return {};
         for (int column = 0; column < columns - 1; ++column) {
             const int i = row * columns + column;
+            if (!validCells.isEmpty() && !validCells[i])
+                continue;
             triangle(grid[i], grid[i + columns], grid[i + 1]);
             triangle(grid[i + 1], grid[i + columns], grid[i + columns + 1]);
         }
@@ -162,7 +187,7 @@ RvPointCloudWidget::RvPointCloudWidget(RvSessionController *session, QWidget *pa
       m_instances(new SceneInstanceBuffer(this)),
       m_depthInstances(new SceneInstanceBuffer(this)),
       m_view(new RvPointCloudCanvas(m_instances, m_depthInstances, this)),
-      m_status(new QLabel(this)), m_displayMode(new QComboBox(this)),
+      m_status(new QLabel(this)), m_displayMode(new QComboBox(this)), m_resolution(AppEdition::Customer ? nullptr : new QComboBox(this)),
       m_colorMode(new QComboBox(this)), m_pause(new QPushButton(this)),
       m_reset(new QPushButton(this)),
       m_diameterControls(new QWidget(this)), m_rangeControls(new QWidget(this)), m_colorLegend(new QLabel(this)),
@@ -217,6 +242,10 @@ RvPointCloudWidget::RvPointCloudWidget(RvSessionController *session, QWidget *pa
     connect(m_session, &RvSessionController::tofFrameReady, this, &RvPointCloudWidget::acceptTofFrame);
     connect(m_session, &RvSessionController::assistDepthSnapshotReady, this, &RvPointCloudWidget::acceptAssistedDepth);
     connect(m_session, &RvSessionController::assistDepthStreamCleared, this, &RvPointCloudWidget::clearAssistedDepth);
+    connect(m_session, &RvSessionController::tofProjectionOffsetChanged, this, [this] {
+        if (m_session->monocularDisplay() || m_session->userStopped())
+            clearAssistedDepth();
+    });
     connect(m_session, &RvSessionController::monocularDisplayChanged, this, [this] {
         if (m_pause->isChecked())
             return;
@@ -279,6 +308,17 @@ void RvPointCloudWidget::setupDisplayControls(QVBoxLayout &layout)
     diameterRow->addWidget(m_diameter);
     auto *colorRow = new QHBoxLayout;
     colorRow->addWidget(m_colorMode);
+    if (m_resolution) {
+        m_resolution->setObjectName("rvPointCloudResolution");
+        m_resolution->addItem(QString(), SmoothStep);
+        m_resolution->addItem(QString(), 1);
+        m_resolution->setCurrentIndex(settings.value(SampleStepKey, SmoothStep).toInt() == 1 ? 1 : 0);
+        colorRow->addWidget(m_resolution);
+        connect(m_resolution, &QComboBox::currentIndexChanged, this, [this] {
+            QSettings().setValue(SampleStepKey, m_resolution->currentData());
+            changeDisplayMode();
+        });
+    }
     colorRow->addWidget(m_diameterControls);
     colorRow->addStretch();
     auto *rangeRow = new QHBoxLayout(m_rangeControls);
@@ -367,8 +407,6 @@ void RvPointCloudWidget::setRenderingActive(bool active)
 
 void RvPointCloudWidget::setPaused(bool paused)
 {
-    if (paused && m_depthConverting)
-        m_depthConversion.cancel();
     m_view->setVisible(!paused);
     if (paused) {
         clearFrames();
@@ -413,10 +451,16 @@ void RvPointCloudWidget::acceptAssistedDepth(const QByteArray &depth, const QJso
         || depth.size() != camera.depthBytes())
         return;
 
-    m_latestDepth = depth;
+    const auto fit = metadata["assist_fusion"].toObject();
+    const RvAssistFusion::NativeProjectionSettings projection(metadata);
+    if (!projection.valid || projection.offset != m_session->tofProjectionOffset())
+        return;
+    const bool current = fit["dtof_corrected"] == true;
+    const bool held = fit["fusion_mode"] == "held_scale" && fit["scale_reference_frame_id"].toInteger() > 0;
+    m_latestDepth = current || held ? depth : QByteArray{};
     m_latestMonocularDepth = RvDepthDiagnostic::monocularDepth(diagnostic, metadata);
-    if (m_session->monocularDisplay() && m_latestMonocularDepth.isEmpty()) {
-        // A missing predictor in this frame must never leave the old cloud visible.
+    if (displayedDepth().isEmpty()) {
+        // Invalidate any conversion still running for the previous frame.
         ++m_depthEpoch;
         m_depthDirty = false;
         m_hasDepthFrame = false;
@@ -441,6 +485,8 @@ void RvPointCloudWidget::clearFrames()
 void RvPointCloudWidget::clearAssistedDepth()
 {
     ++m_depthEpoch;
+    if (m_depthConverting)
+        m_depthConversion.cancel();
     m_latestDepth.clear();
     m_latestMonocularDepth.clear();
     m_depthDirty = false;
@@ -475,7 +521,7 @@ void RvPointCloudWidget::changeDisplayMode()
 {
     if (capturesAssistedDepth(*m_session)) {
         ++m_depthEpoch;
-        m_depthDirty = !m_latestDepth.isEmpty();
+        m_depthDirty = !displayedDepth().isEmpty();
     }
     presentLatest();
 }
@@ -561,25 +607,31 @@ void RvPointCloudWidget::publishMesh(const MeshData &mesh)
     m_view->setMesh(mesh.vertices, mesh.indices);
 }
 
+const QByteArray &RvPointCloudWidget::displayedDepth() const
+{
+    return m_session->monocularDisplay() ? m_latestMonocularDepth : m_latestDepth;
+}
+
 void RvPointCloudWidget::startDepthConversion()
 {
     if (!m_depthDirty || m_depthConverting || m_pause->isChecked() || !m_renderingActive)
         return;
 
-    const auto &depth = m_session->monocularDisplay() ? m_latestMonocularDepth : m_latestDepth;
+    const auto &depth = displayedDepth();
     if (depth.isEmpty())
         return;
     // Keep one conversion in flight. New frames replace the pending snapshot.
     m_depthDirty = false;
     m_depthConverting = true;
     m_conversionEpoch = m_depthEpoch;
+    m_conversionStep = m_resolution ? m_resolution->currentData().toInt() : 1;
     const auto camera = RvCameraView::outputProfile(m_session->assistHostModel());
     const double minimum = m_depthColorMinimum;
     const double maximum = m_depthColorMaximum;
     const bool dynamic = m_colorMode->currentIndex() == DynamicColor;
     const bool mesh = m_displayMode->currentIndex() == Mesh;
     m_depthConversion.setFuture(QtConcurrent::run(&RvPointCloudWidget::projectDepth, depth, camera,
-                                                  minimum, maximum, dynamic, mesh));
+                                                  minimum, maximum, dynamic, mesh, m_conversionStep));
 }
 
 void RvPointCloudWidget::finishDepthConversion()
@@ -591,6 +643,7 @@ void RvPointCloudWidget::finishDepthConversion()
         if (m_conversionEpoch == m_depthEpoch && !m_pause->isChecked()) {
             m_depthInstances->setTable(std::move(projected.points));
             publishMesh(projected.mesh);
+            m_displayedStep = m_conversionStep;
             m_hasDepthFrame = true;
             updateStatus();
         }
@@ -599,7 +652,7 @@ void RvPointCloudWidget::finishDepthConversion()
 }
 
 void RvPointCloudWidget::projectDepth(QPromise<DepthProjection> &work, const QByteArray &depth,
-    const RvCameraView::Profile &camera, double colorMinimum, double colorMaximum, bool dynamic, bool mesh)
+    const RvCameraView::Profile &camera, double colorMinimum, double colorMaximum, bool dynamic, bool mesh, int step)
 {
     if (work.isCanceled())
         return;
@@ -607,6 +660,8 @@ void RvPointCloudWidget::projectDepth(QPromise<DepthProjection> &work, const QBy
     const int columns = camera.outputWidth;
     const int rows = camera.outputHeight;
     const int pixels = columns * rows;
+    const QSize sampled = sampledSize(camera.outputSize(), step);
+    const int samples = sampled.width() * sampled.height();
     QVector<float> cameraZ;
     cameraZ.resizeForOverwrite(pixels);
     qFromLittleEndian<quint32>(depth.constData(), pixels, cameraZ.data());
@@ -621,25 +676,30 @@ void RvPointCloudWidget::projectDepth(QPromise<DepthProjection> &work, const QBy
         return;
     QVector<MeshVertex> vertices;
     QVector<quint32> grid;
+    QByteArray validCells;
     char *output = nullptr;
     if (mesh) {
-        vertices.reserve(pixels);
-        grid.fill(MissingVertex, pixels);
+        vertices.reserve(samples);
+        grid.fill(MissingVertex, samples);
+        if (step > 1) validCells.resize(samples);
     } else {
-        projected.points.resizeForOverwrite(pixels * sizeof(Instance));
+        projected.points.resizeForOverwrite(samples * sizeof(Instance));
         output = projected.points.data();
     }
     const double scale = MillimetresPerMetre / camera.focal;
     Instance point{};
-    for (int row = 0; row < rows; ++row) {
+    for (int row = 0; row < rows; row += step) {
         if (work.isCanceled())
             return;
         const double yScale = (camera.cy() - row) * scale;
         const int bottom = rows - 1 - row;
-        for (int column = 0; column < columns; ++column) {
+        int sampledIndex = (row / step) * sampled.width();
+        for (int column = 0; column < columns; column += step, ++sampledIndex) {
             const int i = row * columns + column;
             const int right = columns - 1 - column;
             const float *sample = cameraZ.constData() + i;
+            if (!validCells.isEmpty() && row + step < rows && column + step < columns)
+                validCells[sampledIndex] = coherentCell(sample, columns, step);
             const float metres = *sample;
             if (metres <= 0 || isDepthTransition(sample, 1, column, right)
                 || isDepthTransition(sample, columns, row, bottom)
@@ -657,7 +717,7 @@ void RvPointCloudWidget::projectDepth(QPromise<DepthProjection> &work, const QBy
                                        : PointCloudColorScale::color(metres, colorMinimum, colorMaximum);
             const auto color = displayColor(rgb);
             if (mesh) {
-                grid[i] = quint32(vertices.size());
+                grid[sampledIndex] = quint32(vertices.size());
                 vertices.append({{x, y, z}, color});
                 continue;
             }
@@ -670,9 +730,9 @@ void RvPointCloudWidget::projectDepth(QPromise<DepthProjection> &work, const QBy
     }
     if (mesh) {
         const auto &positions = std::as_const(vertices);
-        const auto indices = meshIndices(grid.constData(), columns, rows,
+        const auto indices = meshIndices(grid.constData(), sampled.width(), sampled.height(),
                                          [&](quint32 index) { return -positions[index].position.z(); },
-                                         [&work] { return work.isCanceled(); });
+                                         [&work] { return work.isCanceled(); }, validCells);
         if (work.isCanceled())
             return;
         projected.mesh = makeMeshData(vertices, indices);
@@ -688,6 +748,11 @@ void RvPointCloudWidget::updateStatus()
     const bool ready = !paused && m_renderingActive;
     const bool tofAvailable = m_expiry.remainingTime() > 0;
     const bool assisted = capturesAssistedDepth(*m_session);
+    if (m_resolution) {
+        if (m_resolution->isHidden() == assisted)
+            m_resolution->setVisible(assisted);
+        m_resolution->setEnabled(!paused);
+    }
     m_view->setAssisted(assisted);
     if (m_diameterControls->isHidden() == assisted)
         m_diameterControls->setVisible(assisted);
@@ -704,7 +769,7 @@ void RvPointCloudWidget::updateStatus()
     if (paused) {
         text = tr("Point cloud stopped");
     } else if (ready && assisted && m_hasDepthFrame) {
-        const auto size = RvCameraView::outputProfile(m_session->assistHostModel()).outputSize();
+        const auto size = sampledSize(RvCameraView::outputProfile(m_session->assistHostModel()).outputSize(), m_displayedStep);
         const auto label = m_session->monocularDisplay() ? tr("monocular depth") : tr("assisted depth");
         text = showingMesh ? tr("%1×%2 %3 · %4 triangles").arg(size.width()).arg(size.height()).arg(label).arg(triangleCount)
             : tr("%1×%2 %3 · %4 / %5 points").arg(size.width()).arg(size.height()).arg(label)
@@ -720,6 +785,8 @@ void RvPointCloudWidget::updateStatus()
         text = tr("Select an imaging scheme in Depth Map.");
     } else if (m_session->userStopped()) {
         text = tr("Start capture in Depth Map or Camera raw video.");
+    } else if (assisted && !m_latestMonocularDepth.isEmpty() && m_latestDepth.isEmpty() && !m_session->monocularDisplay()) {
+        text = tr("Waiting for ToF-corrected depth...");
     } else if (assisted) {
         text = tr("Waiting for a fresh assisted depth frame...");
     } else {
@@ -741,6 +808,12 @@ void RvPointCloudWidget::retranslate()
     m_displayMode->setItemText(Points, tr("Points"));
     m_displayMode->setItemText(Mesh, tr("Mesh"));
     m_displayMode->setAccessibleName(tr("Point cloud display mode"));
+    if (m_resolution) {
+        m_resolution->setItemText(0, tr("Smooth (120×160)"));
+        m_resolution->setItemText(1, tr("Full (480×640)"));
+        m_resolution->setAccessibleName(tr("Point cloud resolution"));
+        m_resolution->setToolTip(tr("Point cloud sampling resolution. Depth fusion and saving use 480×640."));
+    }
     m_colorMode->setItemText(FixedColor, tr("Fixed Z color range"));
     m_colorMode->setItemText(DynamicColor, tr("Dynamic + histogram equalization"));
     m_colorMode->setAccessibleName(tr("Point cloud color mode"));

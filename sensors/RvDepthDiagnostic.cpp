@@ -28,13 +28,13 @@ bool archivedG(const QJsonObject &metadata)
 
 bool matchingNativeIdentity(const QJsonObject &metadata,const RvTofFrame &native)
 {
-    if (metadata["dtof_present"] != true)
+    if (metadata["dtof_present"] != true || !RvAssistFusion::NativeProjectionSettings(metadata).valid)
         return false;
     for (const auto *key : {"frame_id", "generation", "source_generation", "boot_id", "tof_sequence",
                            "tof_timestamp_ns", "tof_reused", "pairing_policy", "rectify_map_sha256",
                            "dtof_fov_correction", "tof_fov_correction", "pair_delta_ms", "tof_warning_flags",
                            "pair_clock_uncertainty_ms", "rgb_timestamp_ns", "source_protocol",
-                           RvAssistFusion::NativeProjectionField}) {
+                           RvAssistFusion::NativeProjectionField, RvAssistFusion::ProjectionOffsetField}) {
         if (metadata.value(key) != native.metadata.value(key))
             return false;
     }
@@ -132,7 +132,8 @@ bool Snapshot::valid()const{
     if(legacy){
         for(int i=256;i<ReasonBytes;++i)if(payload[DepthBytes+i]!=0||payload[DepthBytes+ReasonBytes+i]!=0)return false;
     }
-    if(native.samples.isEmpty())return m["dtof_present"]==false&&!m.contains(RvAssistFusion::NativeProjectionField);
+    if(native.samples.isEmpty())return m["dtof_present"]==false&&!m.contains(RvAssistFusion::NativeProjectionField)
+        &&RvAssistFusion::NativeProjectionSettings(m).valid;
     if(native.columns()!=(legacy?16:48)||native.rows()!=(legacy?16:32))return false;
     if(matchesPairedNative(m,native))return true;
     // The retired G revision accepted these informational flags. Only a saved
@@ -158,10 +159,11 @@ bool Snapshot::save(const QString &parent,QString *result)const{
     const double lo=m["display_minimum_m"].toDouble(0),hi=m["display_maximum_m"].toDouble(3);const bool black=m["display_out_of_range_black"].toBool();
     auto rgb=output.cameraImage.convertToFormat(QImage::Format_RGB32);QPainter painter(&rgb);painter.setRenderHint(QPainter::Antialiasing);
     QByteArray csv="native_id,row,column,valid,snr,radial_m,u,v,tof_camera_z_m,mono_z_m,global_z_m,final_z_m,final_minus_tof_m,global_reason,local_reason\n";
+    const RvAssistFusion::NativeProjectionSettings projection(native.metadata);
     for(int n=0;n<native.sampleCount();++n){
         const char g=payload[DepthBytes+n],l=payload[DepthBytes+ReasonBytes+n];
         const double radius=native.distanceMm(n)/1000.;
-        const auto point=RvAssistFusion::projectNativePoint(radius,n,cal,view,native);
+        const auto point=RvAssistFusion::projectNativePoint(radius,n,cal,view,projection);
         const double u=point.pixel.x(),v=point.pixel.y(),z=point.cameraZ;
         const double f=sample(final,u,v,size);
         QStringList row{QString::number(n),QString::number(n/native.columns()),QString::number(n%native.columns()),QString::number(native.valid(n)),QString::number(native.snr(n)),
@@ -348,7 +350,7 @@ void SequenceRecorder::append(const QByteArray &depth,const QJsonObject &metadat
         : depthPro2 ? RvAssistFusion::vgaRevision(mode) : RvAssistFusion::portraitRevision(mode,split);
     // Let the recorder absorb short disk stalls without blocking inference.
     const auto queueLimit = depthPro2 ? 32u : 8u;
-    const bool pairValid = native.samples.isEmpty() ? metadata["dtof_present"] == false
+    const bool pairValid = native.samples.isEmpty() ? metadata["dtof_present"] == false && RvAssistFusion::NativeProjectionSettings(metadata).valid
                                                      : matchesPairedNative(metadata,native);
     if (frame <= state->lastFrame || state->queue.size() >= queueLimit || !pairValid
         || !RvTofFrame::isHostFusionExperiment(mode) || !RvCameraView::validOutputGrid(metadata)

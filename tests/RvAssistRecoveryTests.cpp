@@ -150,9 +150,9 @@ int runRvAssistRecoveryTests(const QString &path){
         tof.metadata["tof_reused"]=true;
         check("PORTRAIT_G_REJECTS_REUSED_MEASUREMENT",!tof.isValidForHostFusion());
         tof.metadata["tof_reused"]=false;
-        const auto base=projectNativePoint((.10-cal.translation[2])/cal.cameraRays[800][2],800,cal,view,tof);
+        const auto base=projectNativePoint((.10-cal.translation[2])/cal.cameraRays[800][2],800,cal,view,NativeProjectionSettings(tof.metadata));
         tof.metadata[NativeProjectionField]=defaultNativeProjection(tof);
-        const auto shifted=projectNativePoint((.10-cal.translation[2])/cal.cameraRays[800][2],800,cal,view,tof);
+        const auto shifted=projectNativePoint((.10-cal.translation[2])/cal.cameraRays[800][2],800,cal,view,NativeProjectionSettings(tof.metadata));
         check("PORTRAIT_INHERITS_F6_CLOSE_PROJECTION",tof.metadata[NativeProjectionField]==QLatin1String(CloseNative48Projection)
             &&std::abs((shifted.pixel.x()-base.pixel.x())-view.focal*.0065/.10)<1e-8
             &&std::abs((shifted.pixel.y()-base.pixel.y())-view.focal*.00725/.10)<1e-8
@@ -269,6 +269,38 @@ int runRvAssistRecoveryTests(const QString &path){
                 paired.metadata["assist_experiment"]=mode;
                 paired.metadata["tof_reused"]=mode=="B";
                 paired.metadata[NativeProjectionField]=defaultNativeProjection(paired);
+                auto aligned = paired;
+                aligned.metadata[ProjectionOffsetField] = QJsonArray{-36, 53};
+                const NativeProjectionSettings originalProjection(paired.metadata), adjustedProjection(aligned.metadata);
+                const auto point = [&](const NativeProjectionSettings &settings) {
+                    return projectNativePoint(.18, 800, cal, portrait, settings);
+                };
+                check("MANUAL_TOF_SHIFT_APPLIES_AFTER_NEAR_CORRECTION",
+                    adjustedProjection.valid && point(adjustedProjection).pixel - point(originalProjection).pixel == QPointF(-36, 53)
+                    && point(adjustedProjection).cameraZ == point(originalProjection).cameraZ);
+                check("MANUAL_TOF_OFFSET_IS_PART_OF_PAIRED_IDENTITY",
+                    RvDepthDiagnostic::matchesPairedNative(aligned.metadata, aligned)
+                    && !RvDepthDiagnostic::matchesPairedNative(paired.metadata, aligned));
+
+                // Keep the same anchors in view. A 53-pixel shift down this
+                // exponential ramp gives a known multiplicative change in Z.
+                auto central = paired;
+                for (int i = 0; i < cal.nativeCount(); ++i) {
+                    const auto p = projectNativePoint(central.distanceMm(i) / 1000., i, cal, portrait, originalProjection);
+                    if (!QRectF(90, 100, 300, 400).contains(p.pixel)) central.samples[4*i+3] = 0;
+                }
+                auto ramp = prediction;
+                for (int y = 0; y < portrait.outputHeight; ++y)
+                    std::fill_n(ramp.begin() + y * portrait.outputWidth, portrait.outputWidth, float(std::exp(.002 * y)));
+                const auto baseline = fuseGlobalScale(ramp, central, cal, portrait);
+                central.metadata[ProjectionOffsetField] = aligned.metadata[ProjectionOffsetField];
+                const auto refitted = fuseGlobalScale(ramp, central, cal, portrait);
+                const double expectedRatio = std::exp(-.002 * 53);
+                check("MANUAL_TOF_OFFSET_REFITS_METRIC_DEPTH", baseline.ok() && refitted.ok()
+                    && baseline.diagnostics["dtof_corrected"] == true && refitted.diagnostics["dtof_corrected"] == true
+                    && std::abs(decode(refitted.depth).front() / decode(baseline.depth).front() - expectedRatio) < 1e-5);
+                central.metadata[ProjectionOffsetField] = QJsonArray{0, .5};
+                check("MANUAL_TOF_OFFSET_REJECTS_MALFORMED_RECORDING", !fuseGlobalScale(ramp, central, cal, portrait).ok());
                 ScaleContinuity continuity;
                 const auto fitted=continuity.apply(fuseGlobalScale(prediction,paired,cal,portrait),1000,1,3,1,true);
                 const auto z=decode(fitted.depth);
@@ -315,12 +347,20 @@ int runRvAssistRecoveryTests(const QString &path){
                     snapshot.save(diagnostics.path(),&folder)
                     &&RvDepthDiagnostic::replay(folder,diagnostics.filePath(name+"-paired.json"))==0);
 
+                aligned.metadata["frame_id"] = 2;
+                auto alignedMeta = metadata;
+                alignedMeta["frame_id"] = 2;
+                alignedMeta[ProjectionOffsetField] = aligned.metadata[ProjectionOffsetField];
+                const auto alignedFit = fuseGlobalScale(prediction, aligned, cal, portrait);
+                alignedMeta["assist_fusion"] = alignedFit.diagnostics;
+                const auto alignedPayload = RvDepthDiagnostic::encode(prediction, alignedFit);
                 QString sequence;
                 {
                     RvDepthDiagnostic::SequenceRecorder recorder;
                     if (recorder.start(diagnostics.path(), nullptr)) {
                         sequence=recorder.status()["folder"].toString();
                         recorder.append(fitted.depth,metadata,rgb,paired,payload);
+                        recorder.append(alignedFit.depth, alignedMeta, rgb, aligned, alignedPayload);
                     }
                 }
                 QFile receipt(QDir(sequence).filePath("recording.json"));
@@ -329,10 +369,18 @@ int runRvAssistRecoveryTests(const QString &path){
                 const auto bytes=stream.open(QIODevice::ReadOnly)?stream.readAll():QByteArray{};
                 const int headerSize=bytes.size()>=4?int(qFromLittleEndian<quint32>(bytes.constData())):0;
                 const auto header=QJsonDocument::fromJson(bytes.mid(4,headerSize)).object();
+                const auto firstBody = payload + paired.samples + fitted.depth;
+                const auto bodyStart = 4 + headerSize + 480 * 640 * 3;
                 check("DEPTHPRO2_RECORDS_SAME_PORTRAIT_RGB_AND_DEPTH",
-                    recording["complete"]==true&&recording["frames"]==1&&recording["dropped_frames"]==0
+                    recording["complete"]==true&&recording["frames"]==2&&recording["dropped_frames"]==0
                     &&header["rgb_bytes"]==480*640*3&&header["metadata"].toObject()==metadata
-                    &&bytes.mid(4+headerSize+480*640*3)==payload+paired.samples+fitted.depth);
+                    &&bytes.mid(bodyStart, firstBody.size()) == firstBody);
+                const auto secondPacket = bytes.mid(bodyStart + firstBody.size());
+                const int secondSize = secondPacket.size() < 4 ? 0 : qFromLittleEndian<quint32>(secondPacket.constData());
+                const auto secondHeader = QJsonDocument::fromJson(secondPacket.mid(4, secondSize)).object();
+                check("DIAGNOSTIC_RECORDING_PRESERVES_PER_FRAME_TOF_OFFSET",
+                    secondHeader["metadata"].toObject() == alignedMeta && secondHeader["native_metadata"].toObject() == aligned.metadata
+                    && secondPacket.mid(4 + secondSize + 480 * 640 * 3) == alignedPayload + aligned.samples + alignedFit.depth);
 
                 snapshot.output.metresFloat32LE=held.depth;
                 snapshot.output.metadata["assist_fusion"]=held.diagnostics;
@@ -347,8 +395,9 @@ int runRvAssistRecoveryTests(const QString &path){
         }
 
         // A far wall on the left and a coherently measured close surface on the right.
+        const NativeProjectionSettings projection(tof.metadata);
         for(int i=0;i<cal.nativeCount();++i){
-            const double z=projectNativePoint((1.-cal.translation[2])/cal.cameraRays[i][2],i,cal,view,tof).pixel.x()<270?1.:.25;
+            const double z=projectNativePoint((1.-cal.translation[2])/cal.cameraRays[i][2],i,cal,view,projection).pixel.x()<270?1.:.25;
             const double radial=(z-cal.translation[2])/cal.cameraRays[i][2];
             qToLittleEndian<quint16>(quint16(std::lround(radial/.00025)),tof.samples.data()+4*i);
         }

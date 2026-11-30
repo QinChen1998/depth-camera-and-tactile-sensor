@@ -1,4 +1,5 @@
 #include "MeasurementCaptureDialog.h"
+#include "RvAssistFusion.h"
 #include "RvCameraView.h"
 #include "RvCalibration.h"
 #include "RvSessionController.h"
@@ -250,7 +251,7 @@ void MeasurementCaptureDialog::acceptAssist(const QByteArray &depth, const QJson
         {"source_clock", "host_rgb_decode_monotonic"}};
     submitRv({depth, format, fields(meta, {"source_generation", "video_pts_us", "rgb_timestamp_ns",
                                          "tof_sequence", "tof_timestamp_ns", "tof_reused", "pair_delta_ms", "pair_clock_source",
-                                         "depth_source", "assist_fusion"}),
+                                         "depth_source", "assist_fusion", RvAssistFusion::ProjectionOffsetField}),
               meta["frame_id"].toInteger(), meta["host_decoded_monotonic_ns"].toInteger(), DepthMeasurement::nowNs()});
 }
 

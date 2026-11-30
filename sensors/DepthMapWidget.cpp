@@ -29,7 +29,9 @@
 #include <QtCore/QTimer>
 #include <QtCore/QUrl>
 #include <QtGui/QDesktopServices>
+#include <QtGui/QGuiApplication>
 #include <QtGui/QStandardItemModel>
+#include <QtGui/QTransform>
 #include <QtWidgets/QCheckBox>
 #include <QtWidgets/QTabWidget>
 #include <QtWidgets/QTabBar>
@@ -37,6 +39,7 @@
 #include <QtWidgets/QHBoxLayout>
 #include <QtWidgets/QLabel>
 #include <QtWidgets/QLineEdit>
+#include <QtWidgets/QToolButton>
 #include <QtWidgets/QVBoxLayout>
 
 #include <cmath>
@@ -46,6 +49,18 @@ namespace
 {
 constexpr auto ColorModeKey = "depth/colorMode";
 enum ColorMode { FixedColor, DynamicColor };
+
+constexpr struct {
+    const char *name;
+    Qt::ArrowType arrow;
+    QPoint step;
+    const char *description;
+} ProjectionDirections[] = {
+    {"tofOffsetLeft", Qt::LeftArrow, {-1, 0}, QT_TRANSLATE_NOOP("DepthMapWidget", "Move ToF points left")},
+    {"tofOffsetRight", Qt::RightArrow, {1, 0}, QT_TRANSLATE_NOOP("DepthMapWidget", "Move ToF points right")},
+    {"tofOffsetUp", Qt::UpArrow, {0, -1}, QT_TRANSLATE_NOOP("DepthMapWidget", "Move ToF points up")},
+    {"tofOffsetDown", Qt::DownArrow, {0, 1}, QT_TRANSLATE_NOOP("DepthMapWidget", "Move ToF points down")}
+};
 
 class ColorRangeInput final : public QDoubleSpinBox {
 public:
@@ -292,6 +307,8 @@ DepthMapWidget::DepthMapWidget(QWidget *parent)
             m_pairedRgbButton->setText(visible?tr("Return to depth"):tr("ToF / RGB alignment"));
             updateRvPresentation();
         });
+        m_projectionControls = createProjectionControls();
+        diagnostics->addWidget(m_projectionControls);
         m_recordButton = new QPushButton(m_diagnosticsRow);
         m_recordButton->setObjectName("depthDiagnosticRecord");
         diagnostics->addWidget(m_recordButton);
@@ -319,6 +336,46 @@ DepthMapWidget::DepthMapWidget(QWidget *parent)
     syncDisplayColors();
     retranslateUi();
     syncSessionControls();
+}
+
+QWidget *DepthMapWidget::createProjectionControls()
+{
+    auto *group = new QWidget(m_diagnosticsRow);
+    group->setObjectName("tofProjectionControls");
+    auto *row = new QHBoxLayout(group);
+    row->setContentsMargins(0, 0, 0, 0);
+    row->setSpacing(ImagePresentation::Spacing);
+    m_projectionOffsetLabel = new QLabel(group);
+    m_projectionOffsetLabel->setObjectName("tofProjectionOffset");
+    row->addWidget(m_projectionOffsetLabel);
+    for (const auto &direction : ProjectionDirections) {
+        auto *button = new QToolButton(group);
+        button->setObjectName(QLatin1String(direction.name));
+        button->setArrowType(direction.arrow);
+        button->setAutoRepeat(true);
+        row->addWidget(button);
+        connect(button, &QToolButton::clicked, this, [this, step = direction.step] {
+            if (!m_session) return;
+            const int pixels = QGuiApplication::keyboardModifiers().testFlag(Qt::ShiftModifier) ? 5 : 1;
+            const QPoint delta = QTransform().rotate(-displayRotationDegrees()).map(step * pixels);
+            m_session->setTofProjectionOffset(m_session->tofProjectionOffset() + delta);
+        });
+    }
+    m_resetProjectionOffset = new QPushButton(group);
+    m_resetProjectionOffset->setObjectName("tofOffsetReset");
+    row->addWidget(m_resetProjectionOffset);
+    connect(m_resetProjectionOffset, &QPushButton::clicked, this, [this] {
+        if (m_session) m_session->setTofProjectionOffset({});
+    });
+    return group;
+}
+
+void DepthMapWidget::syncProjectionOffset()
+{
+    if (!m_projectionControls) return;
+    const auto offset = m_session ? m_session->tofProjectionOffset() : QPoint{};
+    m_projectionOffsetLabel->setText(tr("ToF Δx %1, Δy %2 px").arg(offset.x()).arg(offset.y()));
+    m_resetProjectionOffset->setEnabled(!offset.isNull());
 }
 
 int DepthMapWidget::selectedWidth() const
@@ -392,6 +449,11 @@ void DepthMapWidget::retranslateUi()
     m_applyColorRange->setText(tr("Apply"));
     m_saveButton->setText(tr("Save depth map"));
     if (m_recordButton) {
+        m_projectionControls->setToolTip(tr("Move by one grid pixel, or five with Shift. Δx and Δy use the unrotated 480×640 grid. The depth map and point cloud use this alignment."));
+        for (const auto &direction : ProjectionDirections)
+            m_projectionControls->findChild<QToolButton *>(QLatin1String(direction.name))->setAccessibleName(tr(direction.description));
+        m_resetProjectionOffset->setText(tr("Reset offset"));
+        syncProjectionOffset();
         m_monocularButton->setToolTip(tr("Show the same frame before ToF correction in the depth map and point cloud."));
         m_monocularButton->setText(m_monocularButton->isChecked()?tr("Restore corrected depth"):tr("Show monocular depth only"));
         m_tofPointsButton->setText(m_tofPointsButton->isChecked()?tr("Hide ToF points"):tr("Show ToF points"));
@@ -551,6 +613,7 @@ void DepthMapWidget::setSessionController(RvSessionController *controller)
     m_session = controller;
     clearRvDepth(tr("RV session changed"));
     clearAssistDepth(tr("RV session changed"));
+    syncProjectionOffset();
     if (m_session) {
         connect(m_session, &RvSessionController::configurationChanged,
                 this, [this] { m_sessionControlsKey.clear(); syncSessionControls(); });
@@ -562,6 +625,13 @@ void DepthMapWidget::setSessionController(RvSessionController *controller)
                 this, &DepthMapWidget::clearRvDepth);
         connect(m_session,&RvSessionController::dtofCandidateSelectionChanged,this,&DepthMapWidget::syncSessionControls);
         connect(m_session,&RvSessionController::assistStateChanged,this,&DepthMapWidget::syncSessionControls);
+        connect(m_session, &RvSessionController::tofProjectionOffsetChanged, this, [this] {
+            m_assistSnapshot = {};
+            if (m_session->monocularDisplay() || m_session->userStopped())
+                m_assistCanvas->clear(tr("Waiting for the next aligned frame..."));
+            syncProjectionOffset();
+            updateRvPresentation();
+        });
         if (m_monocularButton) connect(m_session,&RvSessionController::monocularDisplayChanged,this,[this](bool enabled){
             const QSignalBlocker block(m_monocularButton);
             m_monocularButton->setChecked(enabled);
@@ -719,9 +789,10 @@ void DepthMapWidget::updateRvPresentation()
     if (m_recordButton) {
         const bool assisting=m_session&&m_session->hostHdAssist()&&m_session->assistDepthEnabled();
         const bool diagnosticsReady=assisting&&m_depthTabs->currentIndex()==1&&!m_switchUiActive;
-        const bool hasFreshRgb=diagnosticsReady&&m_assistCanvas->hasPairedRgb();
+        const bool hasFreshRgb=diagnosticsReady&&!m_assistSnapshot.metresFloat32LE.isEmpty()&&m_assistCanvas->hasPairedRgb();
         const bool viewingRgb=m_pairedRgbButton->isChecked();
         m_diagnosticsRow->setVisible(assisting);
+        m_projectionControls->setEnabled(diagnosticsReady && !m_session->retainingRecoveryDisplay());
         m_recordStatus->setVisible(assisting&&!m_recordStatus->text().isEmpty());
         m_pairedRgbButton->setEnabled(hasFreshRgb||(assisting&&viewingRgb));
         m_tofPointsButton->setEnabled(hasFreshRgb&&!viewingRgb);

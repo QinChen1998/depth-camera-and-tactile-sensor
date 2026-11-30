@@ -60,12 +60,17 @@ private:
     void updateDiagnosticRecording();
     void editNativeTofRotation();
     void syncNativeTofRotation();
+    QWidget *createProjectionControls();
+    void syncProjectionOffset();
     QPushButton *m_nativeTofAngle = nullptr;
     int m_nativeTofRotation = 90;
     QPushButton *m_saveButton = nullptr;
     QPushButton *m_monocularButton = nullptr;
     QWidget *m_diagnosticsRow = nullptr;
     QPushButton *m_tofPointsButton = nullptr, *m_pairedRgbButton = nullptr;
+    QWidget *m_projectionControls = nullptr;
+    QLabel *m_projectionOffsetLabel = nullptr;
+    QPushButton *m_resetProjectionOffset = nullptr;
     QPushButton *m_recordButton = nullptr, *m_openRecording = nullptr;
     QLabel *m_recordStatus = nullptr;
     QTimer *m_recordTimer = nullptr;
