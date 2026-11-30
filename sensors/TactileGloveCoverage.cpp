@@ -11,13 +11,27 @@ namespace {
 
 constexpr int HalfGrid = GridSide / 2;
 constexpr int TipCapRows = 2;
+constexpr int HeatReach = 3; // Native pitches beyond the measured perimeter.
 constexpr float EdgeMargin = .40f; // Margin for the rounded dot lattice, in native column pitches.
 constexpr float RadiansPerDegree = .01745329252f;
 constexpr float HeatHalfAngle = 87.f * RadiansPerDegree;
 constexpr float HeatRim = 12.f * RadiansPerDegree;
 constexpr float HeatEndFade = .65f; // Original row pitches.
-// A full-scale edge reading can extend four original grid pitches. Fractional loads stop proportionally sooner.
+// Virtual measurement dots retain their count-based attenuation.
 constexpr float LossPerPitch = float(tactileGlyphs::PressureColorMaximum) / 4.f;
+
+float smoothStep(float t)
+{
+    t = std::clamp(t, 0.f, 1.f);
+    return t * t * (3.f - 2.f * t);
+}
+
+float heatFalloff(float distance)
+{
+    const float t = std::min(distance / HeatReach, 1.f);
+    // Scale each edge's own pressure. The tail reaches zero with zero slope.
+    return (1.f - t) * (1.f - t) * (1.f + .5f * t);
+}
 
 // In the common array frame the thumb's sixth column is on the positive side, mirrored with the hand.
 int lastBodyColumn(Finger finger) { return HalfGrid + (finger == Finger::Thumb ? 1 : 0); }
@@ -55,7 +69,7 @@ struct ArrayGrid {
 QVector<GridRow> nativeRows(const QVector<ArrayGrid> &patches)
 {
     QVector<GridRow> rows;
-    // The palm-facing edge of the proximal array is the last row at the finger root.
+    for (int i = HeatReach; i > 0; --i) rows.append(patches.front().row(-HalfGrid - i));
     for (qsizetype i = 0; i < patches.size(); ++i) {
         const auto &grid = patches[i];
         if (i > 0) {
@@ -74,7 +88,7 @@ QVector<GridRow> nativeRows(const QVector<ArrayGrid> &patches)
         }
         for (int r = -HalfGrid; r <= HalfGrid; ++r) rows.append(grid.row(r));
     }
-    for (int i = 1; i <= TipCapRows; ++i) rows.append(patches.back().row(HalfGrid + i));
+    for (int i = 1; i <= HeatReach; ++i) rows.append(patches.back().row(HalfGrid + i));
     return rows;
 }
 
@@ -193,44 +207,64 @@ struct ArrayBand {
 
 // Work in the same longitudinal rows and transverse columns as the dot layout.
 // Cache only measured addresses and geometric weights, so each frame uses current, tared readings.
-PressureSample pressureSample(const QVector<ArrayBand> &bands, float row, float column)
+PressureSample pressureSample(const QVector<ArrayBand> &bands, float row, float column, bool fullHeatCoverage)
 {
     const auto upper = std::lower_bound(bands.cbegin(), bands.cend(), row,
         [](const ArrayBand &band, float r) { return band.lastRow() < r; });
     const ArrayBand *nearest = upper == bands.cend() ? &bands.back() : &*upper;
     const ArrayBand *opposite = nearest;
-    float blend = 0;
+    float blend = 0, farFraction = 0, gapMidpointMargin = float(HeatReach);
     if (upper != bands.cbegin() && upper != bands.cend() && row < upper->firstRow) {
         const auto &lower = *(upper - 1);
         const float fromLower = row - lower.lastRow(), fromUpper = upper->firstRow - row;
         nearest = fromLower <= fromUpper ? &lower : &*upper;
         opposite = fromLower <= fromUpper ? &*upper : &lower;
         // At the middle both sides meet at the weaker edge value, then distance attenuates it.
-        const float t = 2.f * std::min(fromLower, fromUpper) / (fromLower + fromUpper);
-        blend = t * t * (3.f - 2.f * t);
+        farFraction = std::min(fromLower, fromUpper) / (fromLower + fromUpper);
+        blend = smoothStep(2.f * farFraction);
+        gapMidpointMargin = .5f * std::abs(fromLower - fromUpper);
     }
     const float localRow = row - nearest->firstRow, localColumn = column + HalfGrid;
     const float r = std::clamp(localRow, 0.f, float(GridSide - 1));
     const float c = std::clamp(localColumn, 0.f, float(GridSide - 1));
     const int r0 = std::min(int(r), GridSide - 2), c0 = std::min(int(c), GridSide - 2);
     const float dr = localRow - r, dc = localColumn - c;
+    PressureSample sample;
     if (dr == 0 && dc == 0) {
-        return {{nearest->node(r0, c0), nearest->node(r0, c0 + 1),
-                 nearest->node(r0 + 1, c0), nearest->node(r0 + 1, c0 + 1)}, c - c0, r - r0, 0};
+        sample = {{nearest->node(r0, c0), nearest->node(r0, c0 + 1),
+                   nearest->node(r0 + 1, c0), nearest->node(r0 + 1, c0 + 1)}, c - c0, r - r0, 0};
+        sample.heatNearWeight = 1.f - sample.between;
+        sample.heatFarWeight = sample.between;
+        return sample;
     }
-    const float loss = LossPerPitch * std::hypot(dr, dc);
+    const float distance = std::hypot(dr, dc);
+    const float loss = LossPerPitch * distance;
     if (dr == 0) {
         // The thumb's outer lane and the side margin sample the adjacent physical column.
         const auto a = nearest->node(r0, int(c)), b = nearest->node(r0 + 1, int(c));
         const float t = r - r0;
-        return {{a, b, a, b}, t, 0, loss, std::min(t, 1.f - t) * std::min(2.f * std::abs(dc), 1.f)};
+        sample = {{a, b, a, b}, t, 0, loss, std::min(t, 1.f - t) * std::min(2.f * std::abs(dc), 1.f)};
+    } else {
+        const int nearRow = int(r);
+        const int farRow = nearest == opposite ? nearRow : GridSide - 1 - nearRow;
+        const float t = c - c0;
+        sample = {{nearest->node(nearRow, c0), nearest->node(nearRow, c0 + 1),
+                   opposite->node(farRow, c0), opposite->node(farRow, c0 + 1)}, t, blend, loss,
+                  std::min(t, 1.f - t) * std::min(2.f * std::abs(dr), 1.f)};
     }
-    const int nearRow = int(r);
-    const int farRow = nearest == opposite ? nearRow : GridSide - 1 - nearRow;
-    const float t = c - c0;
-    return {{nearest->node(nearRow, c0), nearest->node(nearRow, c0 + 1),
-             opposite->node(farRow, c0), opposite->node(farRow, c0 + 1)}, t, blend, loss,
-            std::min(t, 1.f - t) * std::min(2.f * std::abs(dr), 1.f)};
+    sample.heatNearWeight = heatFalloff(distance);
+    if (!fullHeatCoverage) {
+        sample.heatNearWeight *= 1.f - blend;
+        const float margin = std::min(HeatReach - std::abs(dr), gapMidpointMargin);
+        sample.opacity = quint8(qRound(255 * smoothStep(margin / HeatEndFade)));
+    } else if (nearest != opposite) {
+        // Blend the two independent tails without adding a peak or borrowing the nearer edge's distance.
+        const float farRow = nearest->firstRow < opposite->firstRow ? opposite->firstRow : opposite->lastRow();
+        const float mix = smoothStep(farFraction);
+        sample.heatNearWeight *= 1.f - mix;
+        sample.heatFarWeight = mix * heatFalloff(std::hypot(row - farRow, dc));
+    }
+    return sample;
 }
 
 struct FingerPad {
@@ -273,7 +307,8 @@ HandLayout buildLayout(Hand hand)
             if (row.region >= 0 && row.nativeRow == 0) pad.bands.append({row.region, int(r)});
         }
         const auto appendSite = [&](const ColumnPoint &site, float r, bool denseOnly) {
-            const auto sample = pressureSample(pad.bands, r, site.column());
+            if (r < pad.bands.front().firstRow || r > pad.bands.back().lastRow() + TipCapRows) return;
+            const auto sample = pressureSample(pad.bands, r, site.column(), true);
             if (sample.distanceLoss > 0) coverage[finger].append({site.surface, sample, denseOnly});
         };
         const auto appendSection = [&](const GridRow &row, const QVector<SliceEdge> &edges) {
@@ -346,20 +381,13 @@ bool locatePressureSample(Hand hand, Finger finger, const QVector3D &surface, bo
     const float row = .5f * (float(upper - rows.cbegin() - 1) + t);
     const float beyondColumns = std::max({0.f, -HalfGrid - col, col - lastBodyColumn(finger)});
     const float rootInset = .55f * std::min(beyondColumns, 2.f);
-    float endMargin = std::min(row - rootInset, pad.bands.back().lastRow() + TipCapRows - row);
-    if (!fullCoverage) {
-        const auto band = std::find_if(pad.bands.cbegin(), pad.bands.cend(), [&](const ArrayBand &b) {
-            return row >= b.firstRow && row <= b.lastRow();
-        });
-        if (band == pad.bands.cend()) return false;
-        endMargin = std::min({endMargin, row - band->firstRow, band->lastRow() - row});
-    }
+    const float endMargin = std::min(row - rootInset, pad.bands.back().lastRow() + HeatReach - row);
 
     const auto axis = a.section.axis + t * (b.section.axis - a.section.axis);
     const float pitch = a.pitch + t * (b.pitch - a.pitch);
     const float lateral = col - axis.x(), depth = surface.z() - axis.y();
     const float angle = std::atan2(std::abs(lateral) * pitch, depth);
-    const float cap = std::clamp((row - pad.bands.back().lastRow()) / TipCapRows, 0.f, 1.f);
+    const float cap = std::clamp((row - pad.bands.back().lastRow()) / HeatReach, 0.f, 1.f);
     const float margin = HeatHalfAngle * std::sqrt(1.f - cap * cap) - angle;
     const float opacity = std::clamp(std::min(margin / HeatRim, endMargin / HeatEndFade), 0.f, 1.f);
     if (opacity <= 0) return false;
@@ -372,9 +400,15 @@ bool locatePressureSample(Hand hand, Finger finger, const QVector3D &surface, bo
     if (std::abs(lateral) * (rim.y() - axis.y()) > sign * (rim.x() - axis.x()) * depth)
         col = rim.x() + sign * std::hypot(col - rim.x(), (surface.z() - rim.y()) / pitch);
 
-    sample = pressureSample(pad.bands, row, col);
-    sample.opacity = quint8(qRound(255 * opacity * opacity * (3.f - 2.f * opacity)));
-    return true;
+    sample = pressureSample(pad.bands, row, col, fullCoverage);
+    sample.opacity = quint8(qRound(sample.opacity * smoothStep(opacity)));
+    return sample.opacity > 0;
+}
+
+float PressureSample::heatValue(const HandNormalReadings &z) const
+{
+    const auto &[a, b, c, d] = nodes;
+    return heatNearWeight * (z[a] + across * (z[b] - z[a])) + heatFarWeight * (z[c] + across * (z[d] - z[c]));
 }
 
 float PressureSample::value(float a, float b, float c, float d) const
