@@ -538,6 +538,7 @@ bool captureGlovePads(const QString &path)
     view.resize(980, 860);
     TactileGloveCanvas::Options options;
     options.fullFingerCoverage = true;
+    options.shearArrows = true;
     for (const auto hand : {DisplayHands::Left, DisplayHands::Right}) {
         view.setHands(hand);
         view.frontView();
@@ -882,6 +883,31 @@ bool hasSolidColor(const QImage &image, const QColor &color)
     return false;
 }
 
+bool gloveCardShowsHand(QAbstractButton *card, tactileGlove::DisplayHands hands)
+{
+    // Sample only the icon, clear of the card border and caption.
+    const auto icon = card->grab(QRect(6, 10, card->width() - 12, 66)).toImage().convertToFormat(QImage::Format_RGB32);
+    const auto accent = card->palette().color(QPalette::Active, QPalette::Highlight);
+    const double middle = icon.width() * .5;
+    int upperLeft = 0, upperRight = 0, centerInk = 0;
+    for (int y = 0; y < icon.height(); ++y) {
+        const auto *row = reinterpret_cast<const QRgb *>(icon.constScanLine(y));
+        for (int x = 0; x < icon.width(); ++x) {
+            const auto rgb = row[x];
+            if (std::max({std::abs(qRed(rgb) - accent.red()), std::abs(qGreen(rgb) - accent.green()),
+                          std::abs(qBlue(rgb) - accent.blue())}) > 60) continue;
+            if (std::abs(x + .5 - middle) < 1.5 * icon.devicePixelRatio()) ++centerInk;
+            if (y < .46 * icon.height()) {
+                if (x < middle) ++upperLeft; else ++upperRight;
+            }
+        }
+    }
+    // The four upright fingers sit opposite the thumb. The two palms have an empty gap between them.
+    using tactileGlove::DisplayHands;
+    if (hands == DisplayHands::Both) return !centerInk && upperLeft > 0 && upperRight > 0;
+    return centerInk && (hands == DisplayHands::Left ? upperLeft > 1.3 * upperRight : upperRight > 1.3 * upperLeft);
+}
+
 // In normal/shear mode only the arrows use light, low-saturation ink. Count connected
 // marks in the rendered view so the check also covers occlusion, head size and density.
 QVector<QRect> gloveShearMarks(const QImage &rendered)
@@ -924,6 +950,7 @@ void checkGloveShearMode(const std::function<void(const QString &, bool)> &check
     view.resize(940, 850);
     TactileGloveCanvas::Options options;
     options.mode = DisplayMode::NormalShear;
+    options.shearArrows = true;
     options.componentArrows = options.resultantArrows = false;
     view.setOptions(options);
     view.frontView();
@@ -931,6 +958,21 @@ void checkGloveShearMode(const std::function<void(const QString &, bool)> &check
     for (auto &array : load) array.fill({0, 520, 1100});
     view.setReadings(load, {}, 0);
     const auto marks = [&] { return gloveShearMarks(view.grab().toImage()); };
+    const auto checkEachMode = [&](const QString &pose) {
+        const QColor arrowColor(237, 244, 248);
+        for (auto mode : {DisplayMode::Xyz, DisplayMode::DotMatrix, DisplayMode::NormalShear, DisplayMode::NormalHeatmapShear}) {
+            auto settings = options;
+            settings.mode = mode;
+            settings.shearArrows = false;
+            view.setOptions(settings);
+            const auto off = view.grab().toImage();
+            settings.shearArrows = true;
+            view.setOptions(settings);
+            check(QStringLiteral("GLOVE_SHEAR_%1_MODE_%2_ON_AND_OFF").arg(pose).arg(int(mode)),
+                  !hasSolidColor(off, arrowColor) && hasSolidColor(view.grab().toImage(), arrowColor));
+        }
+        view.setOptions(options);
+    };
     const auto pair = marks().size();
     view.setHands(DisplayHands::Right);
     view.frontView();
@@ -938,6 +980,7 @@ void checkGloveShearMode(const std::function<void(const QString &, bool)> &check
     options.interpolated = options.fullFingerCoverage = true;
     view.setOptions(options);
     check("GLOVE_SHEAR_OVERVIEW_ONE_ARROW_PER_NATIVE_ARRAY", pair == 26 && single == 13 && marks().size() == single);
+    checkEachMode(QStringLiteral("OVERVIEW"));
 
     const auto &glove = model(Hand::Right);
     const int array = arrayIndex(Hand::Right, 6);
@@ -977,6 +1020,7 @@ void checkGloveShearMode(const std::function<void(const QString &, bool)> &check
     out << "Visible shear arrows, both / right / focused middle 25 / focused middle standard + coverage: "
         << pair << " / " << single << " / " << native << " / " << dense << Qt::endl;
     check("GLOVE_SHEAR_FOCUS_ONLY_THREE_TIMES_25_NATIVE_ARROWS", native == 75 && dense == native);
+    checkEachMode(QStringLiteral("FOCUSED"));
     options.interpolated = options.fullFingerCoverage = true;
     view.setOptions(options);
     view.setReadings(simulation.displayed(), {}, 150);
@@ -987,6 +1031,24 @@ void checkGloveShearMode(const std::function<void(const QString &, bool)> &check
     check("GLOVE_SHEAR_RESTORE_RETURNS_TO_ARRAY_ARROWS", marks().size() == 13);
 }
 
+bool gloveShearChoicesMatch(TactileGloveWidget &widget, const std::array<bool, 4> &choices)
+{
+    using tactileGlove::DisplayMode;
+    auto *mode = widget.findChild<QComboBox *>("gloveDisplayMode");
+    const auto *toggle = widget.findChild<QPushButton *>("gloveShearResultant");
+    const auto *canvas = widget.findChild<TactileGloveCanvas *>();
+    const auto *width = widget.findChild<QDoubleSpinBox *>("gloveArrowWidthGain");
+    const auto *size = widget.findChild<QDoubleSpinBox *>("gloveResultantSizeGain");
+    if (!mode || mode->count() != int(choices.size()) || !toggle || !canvas || !width || !size) return false;
+    for (int i = 0; i < mode->count(); ++i) {
+        mode->setCurrentIndex(i);
+        const bool hasArrows = i == int(DisplayMode::Xyz) || choices[i];
+        if (!toggle->isEnabled() || toggle->isChecked() != choices[i] || canvas->options().shearArrows != choices[i]
+            || width->isEnabled() != hasArrows || size->isEnabled() != hasArrows) return false;
+    }
+    return true;
+}
+
 void checkGlovePressureSurface(const std::function<void(const QString &, bool)> &check, const QString &path)
 {
     using namespace tactileGlove;
@@ -995,6 +1057,7 @@ void checkGlovePressureSurface(const std::function<void(const QString &, bool)> 
     view.setHands(DisplayHands::Right);
     view.frontView();
     TactileGloveCanvas::Options options;
+    options.shearArrows = true;
     const auto &glove = model(Hand::Right);
     const auto &index = glove.regions[2];
     const auto &next = glove.regions[3];
@@ -1287,6 +1350,11 @@ bool gloveUsesMagneticGlyphStyle(const QString &path)
     options.resultantArrows = true;
     view.setOptions(options);
     const auto resultant = view.grab().toImage();
+    options.shearArrows = true;
+    view.setOptions(options);
+    const auto combined = view.grab().toImage();
+    const bool bothResultants = hasSolidColor(combined, magnetic.accent()) && hasSolidColor(combined, QColor(237, 244, 248));
+    options.shearArrows = false;
     options.pointArrows = options.componentArrows = true;
     options.gain = 10;
     options.arrowWidth = 1.5;
@@ -1310,7 +1378,7 @@ bool gloveUsesMagneticGlyphStyle(const QString &path)
     const auto inspected = view.grab().toImage();
     const QRect upper(0, 0, inspected.width(), inspected.height() / 2);
     const bool inspectionOnly = selected && inspected != beforeClick && inspected.copy(upper) == beforeClick.copy(upper);
-    return plainDots && inspectionOnly && hasSolidColor(point, magnetic.textColor()) && hasSolidColor(resultant, magnetic.accent())
+    return plainDots && inspectionOnly && bothResultants && hasSolidColor(point, magnetic.textColor()) && hasSolidColor(resultant, magnetic.accent())
         && std::all_of(std::begin(tactileGlyphs::AxisColors), std::end(tactileGlyphs::AxisColors),
                        [&](const QColor &axis) { return hasSolidColor(components.copy(arrowArea), axis); }) && captured;
 }
@@ -1657,6 +1725,10 @@ int runPortSmokeTests(SensorMainWindow &window,LanguageManager &language,const Q
                 auto *rightButton = hands->button(int(DisplayHands::Right));
                 check("GLOVE_CHINESE_CONTROLS", gloveDock->windowTitle() == QStringLiteral("触觉手套")
                     && display->text() == QStringLiteral("显示设置") && bothButton->text() == QStringLiteral("双手"));
+                check("GLOVE_CARDS_SHOW_LEFT_RIGHT_AND_TWO_SEPARATE_PALMS", gloveCardShowsHand(leftButton, DisplayHands::Left)
+                      && gloveCardShowsHand(rightButton, DisplayHands::Right) && gloveCardShowsHand(bothButton, DisplayHands::Both));
+                const auto cards = leftButton->geometry().united(rightButton->geometry()).united(bothButton->geometry());
+                check("GLOVE_HAND_CARD_SCREENSHOT", leftButton->parentWidget()->grab(cards).save(path + ".glove-hand-cards.png"));
                 fold->click();
                 check("GLOVE_CARD_RAIL_FOLDS_WITHOUT_CHANGING_SELECTION", bothButton->isHidden()
                     && leftButton->isHidden() && rightButton->isHidden() && hands->checkedId() == int(DisplayHands::Both));
@@ -1702,6 +1774,7 @@ int runPortSmokeTests(SensorMainWindow &window,LanguageManager &language,const Q
                 auto *density = gloveDock->findChild<QComboBox *>("gloveDensity");
                 auto *coverage = gloveDock->findChild<QPushButton *>("gloveFullFingerCoverage");
                 auto *restColor = gloveDock->findChild<QPushButton *>("gloveModelColorAtRest");
+                auto *shear = gloveDock->findChild<QPushButton *>("gloveShearResultant");
                 auto *frameTimer = gloveDock->findChild<QTimer *>("gloveFrameTimer");
                 auto *reverse = gloveDock->findChild<QPushButton *>("gloveReverseZArrows");
                 auto *pointArrows = gloveDock->findChild<QPushButton *>("glovePointArrows");
@@ -1725,10 +1798,10 @@ int runPortSmokeTests(SensorMainWindow &window,LanguageManager &language,const Q
                     && density->itemText(2) == QStringLiteral("稠密插值")
                     && !density->model()->flags(density->model()->index(2, 0)).testFlag(Qt::ItemIsEnabled)
                     && coverage && !coverage->isChecked() && restColor && restColor->isChecked() && restColor->parentWidget()->isHidden()
-                    && reverse && pointArrows && resultant && components
+                    && shear && shear->accessibleName() == QStringLiteral("切向力合力") && reverse && pointArrows && resultant && components
                     && showStatus && hideReadings && opacity && gain && width && resultantSize && settingsPanel && detailsScroll && splitter);
                 check("MAGNETIC_GAIN_CONTROLS_AVAILABLE", magneticGain && magneticWidth && magneticResultant);
-                if (mode && density && coverage && restColor && reverse && pointArrows && resultant && components && showStatus && hideReadings && opacity && gain && width && resultantSize
+                if (mode && density && coverage && restColor && shear && reverse && pointArrows && resultant && components && showStatus && hideReadings && opacity && gain && width && resultantSize
                     && settingsPanel && detailsScroll && splitter && magneticGain && magneticWidth && magneticResultant) {
                     const auto controls = gloveWidget->findChildren<QWidget *>();
                     check("GLOVE_REMOVES_HOVER_GUIDES_AND_KEEPS_ACCESSIBLE_CONTROL_NAMES",
@@ -1865,6 +1938,26 @@ int runPortSmokeTests(SensorMainWindow &window,LanguageManager &language,const Q
                               && !preferences.value("tactileGlove/display/gloveModelColorAtRest", true).toBool());
                     }
                     restColor->setChecked(true);
+                    check("GLOVE_SHEAR_DEFAULTS_OFF_ONLY_FOR_XYZ", gloveShearChoicesMatch(*gloveWidget, {false, true, true, true}));
+                    const std::array<bool, 4> choices{true, false, true, false};
+                    bool immediate = true;
+                    for (int i = 0; i < int(choices.size()); ++i) {
+                        mode->setCurrentIndex(i);
+                        const auto before = chartValues();
+                        const bool wasOn = shear->isChecked();
+                        shear->click();
+                        immediate &= shear->isVisible() && scene->options().shearArrows != wasOn && chartValues() == before;
+                        if (shear->isChecked() != choices[i]) shear->click();
+                    }
+                    check("GLOVE_SHEAR_TOGGLE_UPDATES_ONLY_THE_OVERLAY_IN_EACH_MODE", immediate);
+                    check("GLOVE_SHEAR_CHOICES_SURVIVE_MODE_SWITCHES", gloveShearChoicesMatch(*gloveWidget, choices));
+                    {
+                        TactileGloveWidget restored;
+                        const auto *reopened = restored.findChild<TactileGloveCanvas *>();
+                        check("GLOVE_SHEAR_CHOICES_RESTORE_INDEPENDENTLY_ON_REOPEN", reopened
+                              && reopened->options().mode == DisplayMode::NormalHeatmapShear && !reopened->options().shearArrows
+                              && gloveShearChoicesMatch(restored, choices));
+                    }
                     coverage->setChecked(false);
                     density->setCurrentIndex(0);
                     curveTotal->setChecked(false);

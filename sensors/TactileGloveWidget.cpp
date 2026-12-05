@@ -18,6 +18,7 @@
 #include <QSplitter>
 #include <QTableWidget>
 #include <algorithm>
+#include <iterator>
 
 using namespace tactileGlove;
 
@@ -29,6 +30,58 @@ QPushButton *displaySwitch(const char *name, bool checked = false)
     button->setObjectName(name);
     button->setChecked(checked);
     return button;
+}
+
+QString shearResultantKey(const QComboBox *mode)
+{
+    return QStringLiteral("tactileGlove/display/shearResultant/") + mode->currentData().toString();
+}
+
+TactileChoiceButton::DotIcon handChoiceIcon(DisplayHands hands)
+{
+    // Palm facing the viewer: the left thumb is on the right, as in the glove's front view.
+    static constexpr char leftPalm[][17] = {
+        "      oo",
+        "   oo oo",
+        "   oo oo oo",
+        "   oo oo oo",
+        "oo oo oo oo",
+        "oo oo oo oo",
+        "oo oo oo oo",
+        "oo oo oo oo    o",
+        "oo oo oo oo   oo",
+        " oooooooooo  oo",
+        " oooooooooo ooo",
+        " ooooooooooooo",
+        "  ooooooooooo",
+        "  oooooooooo",
+        "   oooooooo",
+        "    oooooo",
+        "    oooooo",
+    };
+    const bool pair = hands == DisplayHands::Both;
+    const qreal columnPitch = pair ? 1.75 : 3.55;
+    const qreal rowPitch = pair ? 2.4 : 3.45;
+    const qreal handOffset = pair ? 16.3 : 0;
+    TactileChoiceButton::DotIcon icon;
+    icon.radius = pair ? 1.05 : 1.5;
+    for (int row = 0; row < int(std::size(leftPalm)); ++row) {
+        for (int col = 0; leftPalm[row][col]; ++col) {
+            if (leftPalm[row][col] != 'o') continue;
+            qreal column = col;
+            // At half width, represent two adjacent cells with one legible dot.
+            if (pair && leftPalm[row][col + 1] == 'o') {
+                column += .5;
+                ++col;
+            }
+            const qreal spread = row < 8 && column < 11 ? 1 + .035 * (8 - row) : 1;
+            const qreal x = ((column - 5) * spread - 2.5) * columnPitch;
+            const qreal y = (row - 8) * rowPitch;
+            if (hands != DisplayHands::Right) icon.centers.append({x - handOffset, y});
+            if (hands != DisplayHands::Left) icon.centers.append({handOffset - x, y});
+        }
+    }
+    return icon;
 }
 
 }
@@ -128,10 +181,10 @@ TactileGloveWidget::TactileGloveWidget(QWidget *parent) : QWidget(parent), m_fra
     rail->addWidget(m_foldHands, 0, Qt::AlignHCenter);
     m_handButtons = new QButtonGroup(this);
     m_handButtons->setObjectName("gloveHandSelection");
-    for (int index = 0; index < 3; ++index) {
-        auto *button = new TactileChoiceButton(index);
-        button->setObjectName(QStringLiteral("gloveHand%1").arg(index));
-        m_handButtons->addButton(button, index);
+    for (auto hand : {DisplayHands::Left, DisplayHands::Right, DisplayHands::Both}) {
+        auto *button = new TactileChoiceButton(handChoiceIcon(hand));
+        button->setObjectName(QStringLiteral("gloveHand%1").arg(int(hand)));
+        m_handButtons->addButton(button, int(hand));
         rail->addWidget(button);
     }
     m_handButtons->button(int(DisplayHands::Both))->setChecked(true);
@@ -228,7 +281,14 @@ TactileGloveWidget::TactileGloveWidget(QWidget *parent) : QWidget(parent), m_fra
     for (auto *spin : {m_noiseThreshold, m_jumpLimit})
         connect(spin, &QSpinBox::valueChanged, this, settingsChanged);
     connect(m_opacity, &QSlider::valueChanged, this, settingsChanged);
-    connect(m_mode, &QComboBox::currentIndexChanged, this, settingsChanged);
+    connect(m_mode, &QComboBox::currentIndexChanged, this, [this, settingsChanged] {
+        restoreShearResultant();
+        settingsChanged();
+    });
+    connect(m_shearResultant, &QPushButton::toggled, this, [this](bool checked) {
+        QSettings().setValue(shearResultantKey(m_mode), checked);
+        applySettings();
+    });
     connect(m_density, &QComboBox::currentIndexChanged, this, settingsChanged);
     connect(m_showStatus, &QPushButton::toggled, this, &TactileGloveWidget::applySettings);
     m_ready = true;
@@ -270,6 +330,7 @@ QWidget *TactileGloveWidget::createDisplayPanel()
     m_mode->addItem(QString(), QStringLiteral("dots"));
     m_mode->addItem(QString(), QStringLiteral("normalShear"));
     m_mode->addItem(QString(), QStringLiteral("normalHeatmapShear"));
+    m_shearResultant = displaySwitch("gloveShearResultant");
     m_modelColorAtRest = displaySwitch("gloveModelColorAtRest", true);
     m_reverseZ = displaySwitch("gloveReverseZArrows");
     m_jumpLimit = new TactileSettingsSpin<QSpinBox>;
@@ -293,7 +354,7 @@ QWidget *TactileGloveWidget::createDisplayPanel()
     m_density->addItem(QString());
     auto *densityItems = qobject_cast<QStandardItemModel *>(m_density->model());
     densityItems->item(2)->setFlags(Qt::NoItemFlags);
-    for (QWidget *field : QList<QWidget *>{m_preset, m_mode, m_modelColorAtRest, m_reverseZ, m_jumpLimit, m_noise, m_noiseThreshold,
+    for (QWidget *field : QList<QWidget *>{m_preset, m_mode, m_shearResultant, m_modelColorAtRest, m_reverseZ, m_jumpLimit, m_noise, m_noiseThreshold,
                                           m_gain, m_arrowWidth, m_resultantSize, m_density}) {
         layout->addWidget(tactileSettingRow(field, qobject_cast<QAbstractSpinBox *>(field) != nullptr));
     }
@@ -496,6 +557,7 @@ void TactileGloveWidget::applySettings()
     options.pointArrows = m_points->isChecked();
     options.componentArrows = m_components->isChecked();
     options.resultantArrows = m_resultant->isChecked();
+    options.shearArrows = m_shearResultant->isChecked();
     options.opacity = m_opacity->value() / 100.;
     options.gain = m_gain->value();
     options.arrowWidth = m_arrowWidth->value();
@@ -504,10 +566,12 @@ void TactileGloveWidget::applySettings()
     m_scale->setLowPressureStops(m_canvas->heatmapScaleStops());
     m_modelColorAtRest->parentWidget()->setVisible(options.mode == DisplayMode::NormalHeatmapShear);
     updatePointRows();
-    m_arrowWidth->setEnabled(options.mode != DisplayMode::DotMatrix);
-    m_resultantSize->setEnabled(options.mode != DisplayMode::DotMatrix);
+    const bool hasArrowControls = options.mode == DisplayMode::Xyz || options.shearArrows;
+    m_arrowWidth->setEnabled(hasArrowControls);
+    m_resultantSize->setEnabled(hasArrowControls);
+    m_gain->setEnabled(hasArrowControls || options.mode == DisplayMode::DotMatrix);
     for (auto *toggle : {m_points, m_resultant, m_components}) toggle->setEnabled(options.mode == DisplayMode::Xyz);
-    m_reverseZ->setEnabled(!showsShear(options.mode));
+    m_reverseZ->setEnabled(!isNormalForceMode(options.mode));
     m_opacityValue->setText(QString::number(m_opacity->value()) + '%');
     m_noiseThreshold->setEnabled(m_noise->isChecked());
     m_status->setVisible(m_showStatus->isChecked());
@@ -528,9 +592,17 @@ void TactileGloveWidget::restoreSettings()
         spin->setValue(settings.value(spin->objectName(), spin->value()).toDouble());
     m_opacity->setValue(settings.value(m_opacity->objectName(), m_opacity->value()).toInt());
     m_mode->setCurrentIndex(qMax(0, m_mode->findData(settings.value("mode", m_mode->currentData()))));
+    restoreShearResultant();
     const int savedPoints = settings.value("pointsPerArray", PointsPerRegion).toInt();
     // Both earlier standard layouts saved their point counts as the preference.
     m_density->setCurrentIndex(savedPoints == 45 || savedPoints == 49 || savedPoints == StandardPointsPerRegion ? 1 : 0);
+}
+
+void TactileGloveWidget::restoreShearResultant()
+{
+    const QSignalBlocker block(m_shearResultant);
+    const bool defaultOn = m_mode->currentIndex() != int(DisplayMode::Xyz);
+    m_shearResultant->setChecked(QSettings().value(shearResultantKey(m_mode), defaultOn).toBool());
 }
 
 void TactileGloveWidget::saveSettings() const
@@ -584,7 +656,7 @@ tactile::Force TactileGloveWidget::plotForce(const Readings &readings, int point
     const auto &raw = readings[m_selectedArray];
     const auto &baseline = m_simulation.baseline()[m_selectedArray];
     if (point >= 0) return displayPointForce(raw, baseline, point, noise);
-    if (showsShear(m_canvas->options().mode)) {
+    if (isNormalForceMode(m_canvas->options().mode)) {
         ArrayReadings values;
         std::transform(raw.begin(), raw.end(), baseline.begin(), values.begin(),
                        [noise](const auto &value, const auto &zero) { return displayForce(value, zero, noise); });
@@ -669,6 +741,7 @@ void TactileGloveWidget::retranslate()
     translateTactileDisplayMode(m_mode);
     m_mode->setItemText(int(DisplayMode::NormalShear), tr("Normal and shear forces"));
     m_mode->setItemText(int(DisplayMode::NormalHeatmapShear), tr("Normal force heatmap and shear"));
+    tactileSettingCaption(m_shearResultant, tr("Shear force resultant"));
     tactileSettingCaption(m_modelColorAtRest, tr("Use model color at zero pressure"));
     tactileSettingCaption(m_reverseZ, tr("Reverse Z arrow direction"));
     tactileSettingCaption(m_jumpLimit, tr("Display jump limit"), tr("counts/frame"));

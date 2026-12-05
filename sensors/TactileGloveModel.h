@@ -22,7 +22,7 @@ inline constexpr int SimulatedNormalBias = 17, SimulatedNormalRipple = 16;
 enum class Hand { Left, Right };
 enum class DisplayHands { Left, Right, Both };
 enum class DisplayMode { Xyz, DotMatrix, NormalShear, NormalHeatmapShear };
-constexpr bool showsShear(DisplayMode mode) { return mode == DisplayMode::NormalShear || mode == DisplayMode::NormalHeatmapShear; }
+constexpr bool isNormalForceMode(DisplayMode mode) { return mode == DisplayMode::NormalShear || mode == DisplayMode::NormalHeatmapShear; }
 enum class Finger { Thumb, Index, Middle, Ring, Little };
 enum class Segment { Proximal, Middle, Tip };
 enum class Preset { Rest, FingertipContact, Pinch, Grip };

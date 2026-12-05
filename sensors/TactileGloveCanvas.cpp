@@ -508,7 +508,8 @@ void TactileGloveCanvas::drawForces(QPainter &painter, const TactileProjection &
     struct Resultant { QVector3D anchor; Arrow arrow; };
     QVector<Resultant> resultants;
     QVector<ShearGlyph> shears;
-    const bool normalShear = tactileGlove::showsShear(m_options.mode);
+    const bool normalForceMode = tactileGlove::isNormalForceMode(m_options.mode);
+    const bool showShear = m_options.shearArrows && (!m_focusId || focusedLayer);
     const bool heatmap = m_options.mode == DisplayMode::NormalHeatmapShear;
     if (heatmap) drawPressureSurface(painter, layer);
     const bool dotMatrix = m_options.mode == DisplayMode::DotMatrix;
@@ -524,7 +525,7 @@ void TactileGloveCanvas::drawForces(QPainter &painter, const TactileProjection &
         const auto drawPoint = [&](const tactileGlove::SensorPoint &point, const tactile::Force &value,
                                    const QColor &color, int array, int index, double maxReachMm = 0.) {
             const auto surface = point.position + offset;
-            if ((array < 0 || normalShear) && !projection.facesCamera(surface, point.normal)) return;
+            if ((array < 0 || normalForceMode) && !projection.facesCamera(surface, point.normal)) return;
             const float lift = dotMatrix ? float(dotLiftMillimetres(value.z, gain)) : 0;
             const auto position = surface + point.normal * (.45f + lift);
             const auto screen = projection.project(position);
@@ -537,9 +538,11 @@ void TactileGloveCanvas::drawForces(QPainter &painter, const TactileProjection &
             if (array >= 0) {
                 m_hits.append({screen, radius, array, index});
                 if (m_inspecting && array == m_selectedArray && index == m_selectedPoint) inspected = value;
-                if (normalShear && focusedLayer && index < tactileGlove::PointsPerRegion) {
+                if (showShear && index < tactileGlove::PointsPerRegion && (focusedLayer || index == tactileGlove::PointsPerRegion / 2)
+                    && (normalForceMode || projection.facesCamera(surface, point.normal))) {
                     const auto &region = glove.regions[array % tactileGlove::RegionsPerHand];
-                    shears.append({position, region.tangents[index].vector(value), screen.toPointF(), radius});
+                    const auto force = focusedLayer ? value : tactileGlove::surfaceResultant(region, m_values[array]);
+                    shears.append({position, region.tangents[index].vector(force), screen.toPointF(), radius});
                 }
             } else {
                 visibleVirtualDots = true;
@@ -590,20 +593,13 @@ void TactileGloveCanvas::drawForces(QPainter &painter, const TactileProjection &
                 const auto value = tactileGlove::samplePoint(m_values[array], i);
                 drawPoint(region.points[i], value, heatmap ? QColor() : forceColor(value.z), array, i);
             }
-            if (arrayVectors || (normalShear && !m_focusId)) {
+            if (arrayVectors) {
                 const auto &middle = region.points[tactileGlove::PointsPerRegion / 2];
                 const auto anchor = middle.position + offset + middle.normal * .45f;
                 const auto screen = projection.project(anchor);
                 if (!visible(screen)) continue;
-                if (normalShear) {
-                    if (!projection.facesCamera(anchor, middle.normal)) continue;
-                    const auto shear = tactileGlove::surfaceResultant(region, m_values[array]);
-                    const auto counts = region.tangents[tactileGlove::PointsPerRegion / 2].vector(shear);
-                    shears.append({anchor, counts, screen.toPointF(), screenDotRadius(projection, MeasuredRadius, screen.z())});
-                } else {
-                    const auto axes = forceAxes(middle.normal, m_options.reverseZ);
-                    resultants.append({anchor, surfaceArrow(m_resultants[array], axes, ResultantScale, gain)});
-                }
+                const auto axes = forceAxes(middle.normal, m_options.reverseZ);
+                resultants.append({anchor, surfaceArrow(m_resultants[array], axes, ResultantScale, gain)});
             }
         }
     }
