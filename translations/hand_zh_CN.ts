@@ -3917,6 +3917,7 @@ SSH 指纹：%2
     <message><source>Dot matrix</source><translation>点阵</translation></message>
     <message><source>Normal and shear forces</source><translation>法向力与切向力</translation></message>
     <message><source>Normal force heatmap and shear</source><translation>法向力热图与切向力</translation></message>
+    <message><source>Shear force resultant</source><translation>切向力合力</translation></message>
     <message><source>Use model color at zero pressure</source><translation>零受力显示模型原色</translation></message>
     <message><source>Reverse Z arrow direction</source><translation>翻转 Z 轴箭头方向</translation></message>
     <message><source>Display jump limit</source><translation>显示突变阈值</translation></message>

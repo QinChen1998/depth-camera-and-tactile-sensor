@@ -23,6 +23,7 @@
 #include <QToolButton>
 #include <QVariantAnimation>
 #include <QVBoxLayout>
+#include <QVector>
 #include <QWheelEvent>
 
 // Keep each existing settings row independent; only the space between its
@@ -294,17 +295,25 @@ protected:
 // Local display-only buttons. Animate the paint, never the layout or selection data.
 class TactileChoiceButton final : public QPushButton {
 public:
-    explicit TactileChoiceButton(int finger=-1,QWidget *parent=nullptr):QPushButton(parent),m_finger(finger) {
+    struct DotIcon {
+        QVector<QPointF> centers;
+        qreal radius = 2.5;
+    };
+
+    explicit TactileChoiceButton(int finger=-1,QWidget *parent=nullptr)
+        : TactileChoiceButton(sensorIcon(finger), parent) {}
+
+    explicit TactileChoiceButton(const DotIcon &icon, QWidget *parent=nullptr) : QPushButton(parent), m_icon(icon) {
         setCheckable(true);setCursor(Qt::PointingHandCursor);
-        setSizePolicy(finger<0?QSizePolicy::Expanding:QSizePolicy::Fixed,QSizePolicy::Fixed);
-        if (finger < 0) setMinimumSize(60, 32);
+        setSizePolicy(m_icon.centers.isEmpty()?QSizePolicy::Expanding:QSizePolicy::Fixed,QSizePolicy::Fixed);
+        if (m_icon.centers.isEmpty()) setMinimumSize(60, 32);
         m_animation.setDuration(150);m_animation.setEasingCurve(QEasingCurve::OutCubic);
         connect(&m_animation,&QVariantAnimation::valueChanged,this,[this](const QVariant &v){m_emphasis=v.toReal();update();});
         connect(this,&QPushButton::toggled,this,[this]{animate();});
     }
     QSize sizeHint() const override
     {
-        if (m_finger < 0) return QSize(fontMetrics().horizontalAdvance(text()) + 30, 34);
+        if (m_icon.centers.isEmpty()) return QSize(fontMetrics().horizontalAdvance(text()) + 30, 34);
         auto bold = font();
         bold.setBold(true);
         const QFontMetrics metrics(bold);
@@ -326,20 +335,31 @@ protected:
         const QRectF card=QRectF(rect()).adjusted(2,2, -2,-2).translated(0,isDown()?1:0);
         p.setBrush(blend(base,accent,0.06+0.15*m_emphasis));
         p.setPen(QPen(blend(palette().color(group,QPalette::Mid),accent,m_emphasis),isChecked()?1.6:1));
-        p.drawRoundedRect(card,m_finger<0?card.height()/2:16,m_finger<0?card.height()/2:16);
-        if(m_finger>=0){
+        const bool hasIcon = !m_icon.centers.isEmpty();
+        const qreal cornerRadius = hasIcon ? 16 : card.height()/2;
+        p.drawRoundedRect(card,cornerRadius,cornerRadius);
+        if(hasIcon){
             p.save();p.translate(width()/2.0,48-m_emphasis*2);p.scale(1+m_emphasis*.08,1+m_emphasis*.08);
             p.setPen(Qt::NoPen);p.setBrush(accent);
-            for(const auto &point:tactile::sensorLayout(m_finger).points)
-                p.drawEllipse(QPointF((point.position.x()-.5)*65,(point.position.y()-.5)*65),2.5,2.5);
+            for (const auto &center : m_icon.centers)
+                p.drawEllipse(center, m_icon.radius, m_icon.radius);
             p.restore();
         }
         auto f=font();f.setBold(isChecked());p.setFont(f);p.setPen(palette().color(group,QPalette::Text));
-        const int caption = m_finger < 0 ? 0 : captionHeight(width() - 8);
-        p.drawText(m_finger<0?card:QRectF(4,height()-5-caption,width()-8,caption),Qt::AlignCenter|Qt::TextWordWrap,text());
+        const int caption = hasIcon ? captionHeight(width() - 8) : 0;
+        p.drawText(hasIcon?QRectF(4,height()-5-caption,width()-8,caption):card,Qt::AlignCenter|Qt::TextWordWrap,text());
         if(hasFocus()){p.setBrush(Qt::NoBrush);p.setPen(QPen(accent,1,Qt::DotLine));p.drawRoundedRect(card.adjusted(3,3,-3,-3),12,12);}
     }
 private:
+    static DotIcon sensorIcon(int finger)
+    {
+        DotIcon icon;
+        if (finger >= 0) {
+            for (const auto &point : tactile::sensorLayout(finger).points)
+                icon.centers.append({(point.position.x() - .5) * 65, (point.position.y() - .5) * 65});
+        }
+        return icon;
+    }
     int captionHeight(int width) const
     {
         auto bold = font();
@@ -348,7 +368,7 @@ private:
         return qMax(32, metrics.boundingRect(QRect(0, 0, width, 0), Qt::TextWordWrap, text()).height() + 4);
     }
     void animate(){const qreal target=isChecked()?1:(m_hovered?.55:0);m_animation.stop();if(!isVisible()){m_emphasis=target;update();return;}m_animation.setStartValue(m_emphasis);m_animation.setEndValue(target);m_animation.start();}
-    int m_finger;
+    DotIcon m_icon;
     bool m_hovered=false;
     qreal m_emphasis=0;
     QVariantAnimation m_animation;

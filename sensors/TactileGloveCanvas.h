@@ -16,7 +16,7 @@ public:
         tactileGlove::DisplayMode mode = tactileGlove::DisplayMode::Xyz;
         bool reverseZ = false, interpolated = false, fullFingerCoverage = false;
         bool modelColorAtRest = true;
-        bool pointArrows = false, componentArrows = true, resultantArrows = true;
+        bool pointArrows = false, componentArrows = true, resultantArrows = true, shearArrows = false;
         double opacity = .45, gain = 1, arrowWidth = 1, resultantSize = 1;
     };
 

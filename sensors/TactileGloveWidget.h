@@ -41,6 +41,7 @@ private:
     void updatePanelLayout();
     void applySettings();
     void restoreSettings();
+    void restoreShearResultant();
     void saveSettings() const;
     void selectPoint(int point);
     void updatePointRows();
@@ -65,7 +66,7 @@ private:
     QSpinBox *m_jumpLimit, *m_noiseThreshold;
     QDoubleSpinBox *m_gain, *m_arrowWidth, *m_resultantSize;
     QPushButton *m_reverseZ, *m_noise, *m_points, *m_resultant, *m_components, *m_showStatus, *m_hideReadings;
-    QPushButton *m_fullFingerCoverage, *m_modelColorAtRest;
+    QPushButton *m_fullFingerCoverage, *m_modelColorAtRest, *m_shearResultant;
     QSlider *m_opacity;
     QLabel *m_opacityLabel, *m_opacityValue, *m_status;
 
