@@ -582,7 +582,7 @@ void TactileGloveCanvas::drawForces(QPainter &painter, const TactileProjection &
             }
         };
         if (m_options.fullFingerCoverage && !heatmap) {
-            const auto &coverage = tactileGlove::fingerCoverage(hand);
+            const auto &coverage = tactileGlove::fingerCoverage(hand, m_options.interpolated);
             for (int finger = 0; finger < tactileGlove::FingersPerHand; ++finger) {
                 if ((m_focusId == tactileGlove::fingerId(hand, tactileGlove::Finger(finger))) != focusedLayer) continue;
                 for (const auto &point : coverage[finger]) {

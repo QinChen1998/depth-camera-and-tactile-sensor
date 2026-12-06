@@ -226,7 +226,7 @@ struct FingerPad {
     QVector<ArrayBand> bands;
 };
 struct HandLayout {
-    FingerCoverage coverage;
+    FingerCoverage nativeCoverage, standardCoverage;
     std::array<FingerPad, FingersPerHand> pads;
 };
 
@@ -282,7 +282,7 @@ bool samplePadSurface(const FingerPad &pad, const Model &mesh, Finger finger, co
     return sample.opacity > 0;
 }
 
-struct PhysicalEdgeRow {
+struct PatchEdgeRow {
     QVector2D first, last;
     int columns;
     float rowPitch;
@@ -290,7 +290,7 @@ struct PhysicalEdgeRow {
     float columnPitch() const { return (last - first).length() / (columns - 1); }
 };
 
-PhysicalEdgeRow physicalEdgeRow(const Region &region, bool distal)
+PatchEdgeRow patchEdgeRow(const Region &region, bool distal, bool interpolated)
 {
     const auto &layout = patchLayout(region.index);
     const int row = distal ? 0 : int(layout.rows.size()) - 1;
@@ -299,22 +299,36 @@ PhysicalEdgeRow physicalEdgeRow(const Region &region, bool distal)
     const int adjacentColumns = layout.rows[distal ? 1 : row - 1];
     const int adjacent = distal ? columns : first - adjacentColumns;
     const auto xy = [&](int i) { return region.points[i].position.toVector2D(); };
-    PhysicalEdgeRow edge{xy(first), xy(first + columns - 1), columns, 0};
+    PatchEdgeRow edge{xy(first), xy(first + columns - 1), columns, 0};
     const auto adjacentCenter = .5f * (xy(adjacent) + xy(adjacent + adjacentColumns - 1));
     edge.rowPitch = (edge.center() - adjacentCenter).length();
+    if (interpolated) {
+        // Match the edge row and its nearest display row, including the thumb's staggered rows.
+        const float edgeY = layout.sites[first].uv.y();
+        const float nativeStep = std::abs(layout.sites[adjacent].uv.y() - edgeY);
+        float standardStep = nativeStep;
+        for (qsizetype i = layout.nativeCount; i < layout.sites.size(); ++i) {
+            const float distance = std::abs(layout.sites[i].uv.y() - edgeY);
+            if (distance < 1e-5f)
+                ++edge.columns;
+            else
+                standardStep = std::min(standardStep, distance);
+        }
+        edge.rowPitch *= standardStep / nativeStep;
+    }
     return edge;
 }
 
 void appendGapDots(QVector<CoveragePoint> &dots, const FingerPad &pad, const Model &mesh,
-                   const QVector<qsizetype> &faces, const Region &lower, const Region &upper)
+                   const QVector<qsizetype> &faces, const Region &lower, const Region &upper, bool interpolated)
 {
-    const auto a = physicalEdgeRow(lower, true), b = physicalEdgeRow(upper, false);
+    const auto a = patchEdgeRow(lower, true, interpolated), b = patchEdgeRow(upper, false, interpolated);
     const float gap = (b.center() - a.center()).length();
     const float meanPitch = .5f * (a.rowPitch + b.rowPitch);
     const int intervals = std::max(1, qRound(gap / meanPitch));
     for (int row = 1; row < intervals; ++row) {
         const float f = float(row) / intervals;
-        // Grade the row spacing between the two physical pitches, keeping both endpoints on the patches.
+        // Grade the row spacing between the two display pitches, keeping both endpoints on the patches.
         const float t = f * (a.rowPitch + .5f * f * (b.rowPitch - a.rowPitch)) / meanPitch;
         const auto first = (1-t)*a.first + t*b.first;
         const auto last = (1-t)*a.last + t*b.last;
@@ -340,7 +354,6 @@ void appendGapDots(QVector<CoveragePoint> &dots, const FingerPad &pad, const Mod
 HandLayout buildLayout(Hand hand)
 {
     HandLayout layout;
-    auto &coverage = layout.coverage;
     const auto &mesh = model(hand);
     if (!mesh.valid) return layout;
     for (int finger = 0; finger < FingersPerHand; ++finger) {
@@ -388,9 +401,12 @@ HandLayout buildLayout(Hand hand)
             }
             appendSection(row, slice(mesh, faces, row));
         }
-        for (qsizetype i = 1; i < patches.size(); ++i)
-            appendGapDots(coverage[finger], pad, mesh, faces,
-                          mesh.regions[patches[i-1].region], mesh.regions[patches[i].region]);
+        for (qsizetype i = 1; i < patches.size(); ++i) {
+            const auto &lower = mesh.regions[patches[i - 1].region];
+            const auto &upper = mesh.regions[patches[i].region];
+            appendGapDots(layout.nativeCoverage[finger], pad, mesh, faces, lower, upper, false);
+            appendGapDots(layout.standardCoverage[finger], pad, mesh, faces, lower, upper, true);
+        }
     }
     return layout;
 }
@@ -407,7 +423,11 @@ const HandLayout &handLayout(Hand hand)
 
 }
 
-const FingerCoverage &fingerCoverage(Hand hand) { return handLayout(hand).coverage; }
+const FingerCoverage &fingerCoverage(Hand hand, bool interpolated)
+{
+    const auto &layout = handLayout(hand);
+    return interpolated ? layout.standardCoverage : layout.nativeCoverage;
+}
 
 bool locatePressureSample(Hand hand, Finger finger, const QVector3D &surface, bool fullCoverage, PressureSample &sample)
 {

@@ -91,7 +91,7 @@ struct CoveragePoint {
     PressureSample sample;
 };
 using FingerCoverage = std::array<QVector<CoveragePoint>, FingersPerHand>;
-const FingerCoverage &fingerCoverage(Hand hand);
+const FingerCoverage &fingerCoverage(Hand hand, bool interpolated = false);
 
 // Resolve the original points' shear onto the centre taxel's tangent plane. Z keeps the normal-channel sum.
 tactile::Force surfaceResultant(const Region &region, const ArrayReadings &values);

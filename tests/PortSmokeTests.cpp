@@ -228,8 +228,8 @@ bool gloveUsesLocalShearAxes()
     return std::abs(total.x) < .001 && std::abs(total.y) < .001 && total.z == 1000;
 }
 
-bool gloveGapMatchesPhysicalPitch(const tactileGlove::Region &lower, const tactileGlove::Region &upper,
-                                 const QVector<QVector2D> &dots)
+bool gloveGapMatchesDisplayPitch(const tactileGlove::Region &lower, const tactileGlove::Region &upper,
+                                 const QVector<QVector2D> &dots, bool interpolated)
 {
     using namespace tactileGlove;
     const auto &lo = patchLayout(lower.index), &hi = patchLayout(upper.index);
@@ -243,8 +243,16 @@ bool gloveGapMatchesPhysicalPitch(const tactileGlove::Region &lower, const tacti
                                lower.points[lo.rows[0]+lo.rows[1]-1].position).toVector2D();
     const auto following = .5f*(upper.points[lastRow-1].position +
                                 upper.points[lastRow-hi.rows[hi.rows.size()-2]].position).toVector2D();
-    const float pitchA = (previous-start).length(), pitchB = (following-end).length();
-    const float acrossA = (b-a).length()/(lo.rows.front()-1), acrossB = (c-d).length()/(hi.rows.back()-1);
+    // Standard rows divide the 8-point patch's native pitch in thirds and either tip's in halves.
+    const auto rowDivision = [interpolated](const PatchLayout &patch) {
+        return interpolated ? (patch.rows.size() == 2 ? 3 : 2) : 1;
+    };
+    const auto displayColumns = [interpolated](const PatchLayout &patch, int physicalColumns) {
+        return interpolated && patch.nativeCount != 26 ? 2 * physicalColumns - 1 : physicalColumns;
+    };
+    const int columnsA = displayColumns(lo, lo.rows.front()), columnsB = displayColumns(hi, hi.rows.back());
+    const float pitchA = (previous-start).length()/rowDivision(lo), pitchB = (following-end).length()/rowDivision(hi);
+    const float acrossA = (b-a).length()/(columnsA-1), acrossB = (c-d).length()/(columnsB-1);
     const auto cross = [](QVector2D x, QVector2D y) { return x.x()*y.y() - x.y()*y.x(); };
     const float side = cross(b-a,end-start)>0 ? 1.f : -1.f;
     QVector<QVector<QVector2D>> rows;
@@ -263,7 +271,7 @@ bool gloveGapMatchesPhysicalPitch(const tactileGlove::Region &lower, const tacti
         return distance >= .65f*std::min(pitchA,pitchB) && distance <= 1.4f*std::max(pitchA,pitchB);
     };
     for (const auto &row : rows) {
-        if (row.size()<std::min(lo.rows.front(),hi.rows.back()) || row.size()>std::max(lo.rows.front(),hi.rows.back())) return false;
+        if (row.size()<std::min(columnsA,columnsB) || row.size()>std::max(columnsA,columnsB)) return false;
         const auto center=.5f*(row.front()+row.back());
         if (!validPitch((center-lastCenter).length())) return false;
         lastCenter=center;
@@ -334,10 +342,19 @@ bool gloveCoversPalmarSurfaces(QTextStream &out)
 {
     using namespace tactileGlove;
     bool ok = true;
+    const auto validWeights = [](int region, const PointWeights &w) {
+        float sum=0;
+        for (int k=0;k<4;++k) {
+            if (w.nodes[k]<0 || w.nodes[k]>=patchLayout(region).nativeCount || w.weights[k]<-.001f) return false;
+            sum+=w.weights[k];
+        }
+        return std::abs(sum-1)<.001f;
+    };
     for (const auto hand : {Hand::Left, Hand::Right}) {
         const auto &mesh = model(hand);
-        const auto &coverage = fingerCoverage(hand);
-        int total = 0;
+        const auto &nativeCoverage = fingerCoverage(hand);
+        const auto &standardCoverage = fingerCoverage(hand, true);
+        std::array<int, 2> totals{};
         double narrowest = 180, widest = 0;
         for (int f = 0; f < FingersPerHand; ++f) {
             QVector<int> regions;
@@ -346,36 +363,33 @@ bool gloveCoversPalmarSurfaces(QTextStream &out)
                 regions.append(r.index);
                 ok &= gloveHeatmapWrapsArray(hand,r.index,narrowest,widest,out);
             }
-            int assigned = 0;
-            for (int i = 1; i < regions.size(); ++i) {
-                const int lower=regions[i-1], upper=regions[i];
-                QVector<QVector2D> dots;
-                for (const auto &site : coverage[f]) {
-                    const auto &s=site.sample;
-                    if (std::min(s.nearRegion,s.farRegion)!=lower || std::max(s.nearRegion,s.farRegion)!=upper) continue;
-                    const auto validWeights = [&](int region, const PointWeights &w) {
-                        float sum=0;
-                        for (int k=0;k<4;++k) {
-                            if (w.nodes[k]<0 || w.nodes[k]>=patchLayout(region).nativeCount || w.weights[k]<-.001f) return false;
-                            sum+=w.weights[k];
-                        }
-                        return std::abs(sum-1)<.001f;
-                    };
-                    ok &= validWeights(s.nearRegion,s.nearPoints) && validWeights(s.farRegion,s.farPoints)
-                        && s.distanceLoss>0 && site.surface.normal.z()>=.5f
-                        && std::abs(site.surface.normal.lengthSquared()-1)<.0001f;
-                    dots.append(site.surface.position.toVector2D());
+            ok &= standardCoverage[f].size() > nativeCoverage[f].size();
+            for (bool interpolated : {false, true}) {
+                const auto &coverage = interpolated ? standardCoverage[f] : nativeCoverage[f];
+                int assigned = 0;
+                for (int i = 1; i < regions.size(); ++i) {
+                    const int lower=regions[i-1], upper=regions[i];
+                    QVector<QVector2D> dots;
+                    for (const auto &site : coverage) {
+                        const auto &s=site.sample;
+                        if (std::min(s.nearRegion,s.farRegion)!=lower || std::max(s.nearRegion,s.farRegion)!=upper) continue;
+                        ok &= validWeights(s.nearRegion,s.nearPoints) && validWeights(s.farRegion,s.farPoints)
+                            && s.distanceLoss>0 && site.surface.normal.z()>=.5f
+                            && std::abs(site.surface.normal.lengthSquared()-1)<.0001f;
+                        dots.append(site.surface.position.toVector2D());
+                    }
+                    const bool valid = gloveGapMatchesDisplayPitch(mesh.regions[lower],mesh.regions[upper],dots,interpolated);
+                    out << "Glove gap " << int(hand) << '/' << lower << '-' << upper
+                        << (interpolated ? ", standard points " : ", native points ") << dots.size()
+                        << ", spacing and bounds " << valid << Qt::endl;
+                    ok &= valid;
+                    assigned += int(dots.size());
                 }
-                const bool valid = gloveGapMatchesPhysicalPitch(mesh.regions[lower],mesh.regions[upper],dots);
-                out << "Glove gap " << int(hand) << '/' << lower << '-' << upper << ", points " << dots.size()
-                    << ", physical spacing and bounds " << valid << Qt::endl;
-                ok &= valid;
-                assigned += int(dots.size());
+                ok &= assigned == coverage.size() && assigned>0;
+                totals[interpolated] += assigned;
             }
-            ok &= assigned == coverage[f].size() && assigned>0;
-            total += assigned;
         }
-        out << "Glove inter-patch display points " << int(hand) << ": " << total
+        out << "Glove inter-patch display points " << int(hand) << ", native / standard: " << totals[0] << " / " << totals[1]
             << ", independent heat arcs " << narrowest << " to " << widest << " degrees" << Qt::endl;
     }
     return ok;
@@ -1689,7 +1703,7 @@ int runPortSmokeTests(SensorMainWindow &window,LanguageManager &language,const Q
         check("GLOVE_INTERPOLATES_XYZ_FROM_NATIVE_POINTS_AND_BASELINE", gloveInterpolatesOriginalReadings());
         check("GLOVE_STANDARD_4_BY_7_SITES_AND_CONTINUOUS_TIP_SHOULDERS", gloveStandardRowsAndTipShoulders());
         check("GLOVE_SHEAR_AXES_FOLLOW_MIRRORED_GRIDS_AND_OPPOSING_FORCES_CANCEL", gloveUsesLocalShearAxes());
-        check("GLOVE_COVERAGE_DOTS_ONLY_IN_PHYSICAL_GAPS_WITH_INDEPENDENT_HEAT_CAP",
+        check("GLOVE_COVERAGE_GAP_SPACING_AND_BOUNDS_MATCH_BOTH_DENSITIES",
               gloveCoversPalmarSurfaces(out));
         checkGloveContactSpread(check, out);
         check("GLOVE_NATIVE_STANDARD_AND_HEATMAP_AT_SAME_CAMERA_BOTH_HANDS", captureGlovePads(path));
