@@ -39,42 +39,11 @@ const std::array<Patch, RegionsPerHand> Patches{{
     {Finger::Little, Segment::Tip,      {79, 203},    {.44f, .90f},   9, 13},
 }};
 
-struct GridSite { int row, column; }; // In half-pitches of the measured grid.
-
-// Preserve P1–P25 and the original longitudinal midpoints I1–I20. Then add
-// the transverse edge midpoints and the centres of the 16 measured cells.
-constexpr auto StandardSites = [] {
-    std::array<GridSite, StandardPointsPerRegion> sites{};
-    int index = 0;
-    for (int colPhase = 0; colPhase < 2; ++colPhase)
-        for (int rowPhase = 0; rowPhase < 2; ++rowPhase)
-            for (int r = rowPhase; r < StandardGridSide; r += 2)
-                for (int c = colPhase; c < StandardGridSide; c += 2)
-                    sites[index++] = {r, c};
-    return sites;
-}();
-
-template<class Read>
-tactile::Force sample(int point, Read read)
+bool placeRegion(const Model &model, int index, Hand hand, Region &region)
 {
-    if (point < 0 || point >= StandardPointsPerRegion) return {};
-    if (point < PointsPerRegion) return read(point);
-    const auto site = StandardSites[point];
-    const int first = site.row / 2 * GridSide + site.column / 2;
-    const int offset = (site.row % 2) * GridSide + site.column % 2;
-    auto sum = read(first);
-    sum += read(first + offset);
-    const bool cellCenter = offset == GridSide + 1;
-    if (cellCenter) {
-        sum += read(first + 1);
-        sum += read(first + GridSide);
-    }
-    const double weight = cellCenter ? .25 : .5;
-    return {weight * sum.x, weight * sum.y, weight * sum.z};
-}
-
-bool placeRegion(const Model &model, const Patch &patch, Hand hand, Region &region)
-{
+    const auto &patch = Patches[index];
+    region.index = index;
+    const auto &layout = patchLayout(index);
     region.finger = patch.finger;
     region.segment = patch.segment;
     const auto along = patch.along.normalized();
@@ -83,12 +52,14 @@ bool placeRegion(const Model &model, const Patch &patch, Hand hand, Region &regi
     const float centerX = mirror * patch.center.x();
     const float centerY = patch.center.y();
     const float radius = .5f * std::hypot(patch.width, patch.length);
-    for (int i = 0; i < StandardPointsPerRegion; ++i) {
-        const auto site = StandardSites[i];
-        const auto p = patch.center + along * (patch.length * (float(site.row) / (StandardGridSide - 1) - .5f))
-            + across * (patch.width * (float(site.column) / (StandardGridSide - 1) - .5f));
-        region.points[i].position = {mirror * p.x(), p.y(), -std::numeric_limits<float>::infinity()};
-    }
+    const auto site = [&](QVector2D uv) {
+        const auto p = patch.center + along * (patch.length * (uv.y() - .5f))
+            + across * (patch.width * (uv.x() - .5f));
+        return SensorPoint{{mirror*p.x(),p.y(),-std::numeric_limits<float>::infinity()},{}};
+    };
+    for (const auto &s : layout.sites) region.points.append(site(s.uv));
+    for (int i=0; i<FootprintNodes; ++i)
+        region.footprint[i] = site({float(i%FootprintSide)/(FootprintSide-1),float(i/FootprintSide)/(FootprintSide-1)});
 
     for (qsizetype i = 0; i < model.indices.size(); i += 3) {
         const auto &a = model.vertices[model.indices[i]];
@@ -101,17 +72,19 @@ bool placeRegion(const Model &model, const Patch &patch, Hand hand, Region &regi
         const auto normal = QVector3D::crossProduct(ab, ac);
         const float area = normal.z();
         if (std::abs(area) < 1e-6f) continue;
-        for (auto &point : region.points) {
+        const auto project = [&](SensorPoint &point) {
             const float dx = point.position.x() - a.x();
             const float dy = point.position.y() - a.y();
             const float u = (dx * ac.y() - dy * ac.x()) / area;
             const float v = (ab.x() * dy - ab.y() * dx) / area;
-            if (std::min({u, v, 1 - u - v}) < -1e-5f) continue;
+            if (std::min({u, v, 1 - u - v}) < -1e-5f) return;
             const float z = a.z() + u * ab.z() + v * ac.z();
-            if (z <= point.position.z()) continue;
+            if (z <= point.position.z()) return;
             point.position.setZ(z);
             point.normal = (area > 0 ? normal : -normal).normalized();
-        }
+        };
+        for (auto &point : region.points) project(point);
+        for (auto &point : region.footprint) project(point);
     }
     if (std::any_of(region.points.begin(), region.points.end(), [](const SensorPoint &p) {
             return !std::isfinite(p.position.z());
@@ -120,7 +93,8 @@ bool placeRegion(const Model &model, const Patch &patch, Hand hand, Region &regi
     // The intersection of the row's vertical plane and the local surface points toward the fingertip.
     // Increasing columns on the left hand run in the mirrored direction.
     const QVector3D acrossRows(along.y(), -mirror * along.x(), 0);
-    for (int i = 0; i < PointsPerRegion; ++i) {
+    region.tangents.resize(region.points.size());
+    for (int i = 0; i < region.points.size(); ++i) {
         const auto &normal = region.points[i].normal;
         const auto y = QVector3D::crossProduct(normal, acrossRows).normalized();
         region.tangents[i] = {mirror * QVector3D::crossProduct(y, normal), y};
@@ -214,12 +188,14 @@ Model load(Hand hand)
         }
     }
     for (int i = 0; i < RegionsPerHand; ++i) {
-        if (!placeRegion(model, Patches[i], hand, model.regions[i])) return {};
+        if (!placeRegion(model, i, hand, model.regions[i])) return {};
     }
     const auto center = (low + high) * .5f;
     model.boundsSize = high - low;
-    for (auto &region : model.regions)
+    for (auto &region : model.regions) {
         for (auto &point : region.points) point.position -= center;
+        for (auto &point : region.footprint) point.position -= center;
+    }
     for (auto &vertex : model.vertices) vertex -= center;
     auto &normals = model.normals;
     normals.resize(model.vertices.size());
@@ -276,10 +252,11 @@ ArrayReadings simulateArray(Preset preset, Hand hand, const Region &region, doub
     }
     const double slide = std::sin(.68 * phase + .75 * finger);
     const double sweep = std::cos(.51 * phase - .22 * finger);
-    ArrayReadings result;
-    for (int point = 0; point < PointsPerRegion; ++point) {
-        const double column = point % GridSide - GridSide / 2 - .80 * slide;
-        const double row = point / GridSide - GridSide / 2 - .61 * sweep;
+    ArrayReadings result{};
+    const auto &layout = patchLayout(region.index);
+    for (int point = 0; point < layout.nativeCount; ++point) {
+        const double column = (layout.sites[point].uv.x() - .5) * 4 - .80 * slide;
+        const double row = (layout.sites[point].uv.y() - .5) * 4 - .61 * sweep;
         const double load = tactileGlyphs::PressureColorMaximum * strength
             * std::exp(-.19 * column * column - .14 * row * row);
         const double ripple = std::sin(phase * 1.9 + point * .44 + finger * .6);
@@ -293,7 +270,7 @@ ArrayReadings simulateArray(Preset preset, Hand hand, const Region &region, doub
 bool jumped(const Readings &latest, const Readings &previous, double limit)
 {
     for (int array = 0; array < ArrayCount; ++array) {
-        for (int point = 0; point < PointsPerRegion; ++point) {
+        for (int point = 0; point < patchLayout(array % RegionsPerHand).nativeCount; ++point) {
             const auto delta = tactile::relativeForce(latest[array][point], previous[array][point]);
             if (std::max({std::abs(delta.x), std::abs(delta.y), std::abs(delta.z)}) > limit) return true;
         }
@@ -308,7 +285,7 @@ void Simulation::setPreset(Preset preset, qint64 timeNs)
     m_preset = preset;
     m_startNs = timeNs;
     m_frames = m_rejected = 0;
-    m_baseline = {};
+    m_buffers->baseline = {};
     m_tared = false;
     m_history.clear();
     restartSegment();
@@ -326,16 +303,16 @@ void Simulation::tick(qint64 timeNs, double jumpLimit)
     for (const auto hand : {Hand::Left, Hand::Right}) {
         const auto &regions = model(hand).regions;
         for (int region = 0; region < RegionsPerHand; ++region)
-            m_latest[arrayIndex(hand, region)] = simulateArray(m_preset, hand, regions[region], seconds);
+            m_buffers->latest[arrayIndex(hand, region)] = simulateArray(m_preset, hand, regions[region], seconds);
     }
     ++m_frames;
-    m_holding = !m_fresh && jumped(m_latest, m_displayed, jumpLimit);
+    m_holding = !m_fresh && jumped(m_buffers->latest, m_buffers->displayed, jumpLimit);
     if (m_holding) {
         ++m_rejected;
         m_break = true;
     } else {
-        m_displayed = m_latest;
-        m_history.push_back({timeNs, m_latest, m_break});
+        m_buffers->displayed = m_buffers->latest;
+        m_history.push_back({timeNs, m_buffers->latest, m_break});
         m_fresh = m_break = false;
     }
     constexpr size_t historyCapacity = 1 + tactile::TactileHistory::WindowNs * MaximumSimulationHz / 1'000'000'000;
@@ -346,7 +323,7 @@ void Simulation::tick(qint64 timeNs, double jumpLimit)
 
 void Simulation::tare()
 {
-    m_baseline = m_displayed = m_latest;
+    m_buffers->baseline = m_buffers->displayed = m_buffers->latest;
     m_tared = true;
     m_history.clear();
     restartSegment();
@@ -357,32 +334,40 @@ tactile::Force displayForce(const tactile::Force &raw, const tactile::Force &bas
     return tactile::zeroSmallComponents(tactile::relativeForce(raw, baseline), noiseThreshold);
 }
 
-tactile::Force samplePoint(const ArrayReadings &values, int point)
+tactile::Force samplePoint(int region, const ArrayReadings &values, int point)
 {
-    return sample(point, [&](int i) { return values[i]; });
+    const auto &layout = patchLayout(region);
+    if (point < 0 || point >= layout.sites.size()) return {};
+    return point < layout.nativeCount ? values[point] : layout.sites[point].source.apply(values);
 }
 
 tactile::Force surfaceResultant(const Region &region, const ArrayReadings &values)
 {
     QVector3D shear;
     double normal = 0;
-    for (int i = 0; i < PointsPerRegion; ++i) {
+    const auto &layout = patchLayout(region.index);
+    for (int i = 0; i < layout.nativeCount; ++i) {
         shear += region.tangents[i].vector(values[i]);
         normal += values[i].z;
     }
-    const auto &center = region.tangents[PointsPerRegion / 2];
+    const auto &center = region.tangents[layout.referencePoint];
     return {QVector3D::dotProduct(shear, center.x), QVector3D::dotProduct(shear, center.y), normal};
 }
 
-tactile::Force displayPointForce(const ArrayReadings &raw, const ArrayReadings &baseline, int point, double noiseThreshold)
+tactile::Force displayPointForce(int region, const ArrayReadings &raw, const ArrayReadings &baseline, int point, double noiseThreshold)
 {
-    return sample(point, [&](int i) { return displayForce(raw[i], baseline[i], noiseThreshold); });
-}
-
-QString pointLabel(int point)
-{
-    return point < PointsPerRegion ? QStringLiteral("P%1").arg(point + 1)
-                                   : QStringLiteral("I%1").arg(point - PointsPerRegion + 1);
+    const auto &layout = patchLayout(region);
+    if (point < 0 || point >= layout.sites.size()) return {};
+    if (point < layout.nativeCount) return displayForce(raw[point],baseline[point],noiseThreshold);
+    const auto &source = layout.sites[point].source;
+    tactile::Force sum;
+    for (int i=0; i<4; ++i) {
+        if (!source.weights[i]) continue;
+        const int n = source.nodes[i];
+        const auto v = displayForce(raw[n], baseline[n], noiseThreshold);
+        sum += {v.x*source.weights[i],v.y*source.weights[i],v.z*source.weights[i]};
+    }
+    return sum;
 }
 
 }

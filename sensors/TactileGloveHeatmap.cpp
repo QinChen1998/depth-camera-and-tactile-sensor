@@ -12,9 +12,9 @@ constexpr int ColorSteps = 512, ShadeLevels = 16;
 constexpr float IdleNormalMaximum = tactileGlove::SimulatedNormalBias + tactileGlove::SimulatedNormalRipple;
 constexpr float FullyColoredPressure = .12f * float(tactileGlyphs::PressureColorMaximum);
 
-float contactOpacity(float pressure)
+float contactOpacity(float pressure,float idle)
 {
-    const float t = std::clamp((pressure - IdleNormalMaximum) / (FullyColoredPressure - IdleNormalMaximum), 0.f, 1.f);
+    const float t = std::clamp((pressure-idle)/(FullyColoredPressure-idle), 0.f, 1.f);
     return t * t * (3.f - 2.f * t);
 }
 
@@ -47,11 +47,12 @@ QGradientStops TactileGloveCanvas::heatmapScaleStops() const
     if (m_options.mode != tactileGlove::DisplayMode::NormalHeatmapShear || !m_options.modelColorAtRest) return {};
     // The legend uses a representative housing shade. The surface itself retains the actual light at each pixel.
     const QColor rest = blendColor(tactileGlyphs::Background, QColor::fromRgb(housingColor(.65)), m_options.opacity);
+    const float idle=m_options.measuredCounts ? 0.f : IdleNormalMaximum;
     QGradientStops stops{{0, rest}};
     for (int i = 0; i <= 4; ++i) {
-        const float pressure = IdleNormalMaximum + (FullyColoredPressure - IdleNormalMaximum) * (i / 4.f);
+        const float pressure = idle + (FullyColoredPressure - idle) * (i / 4.f);
         stops.append({pressure / tactileGlyphs::PressureColorMaximum,
-                      blendColor(rest, tactileGlyphs::forceColor(pressure), contactOpacity(pressure))});
+                      blendColor(rest, tactileGlyphs::forceColor(pressure), contactOpacity(pressure,idle))});
     }
     return stops;
 }
@@ -120,8 +121,9 @@ void TactileGloveCanvas::mapPressureSurface(HousingLayer &layer, const TactilePr
 void TactileGloveCanvas::drawPressureSurface(QPainter &painter, HousingLayer &layer)
 {
     if (layer.heatImage.isNull() || (layer.heatPixels[0].isEmpty() && layer.heatPixels[1].isEmpty())) return;
-    if (m_options.modelColorAtRest && std::none_of(m_values.cbegin(), m_values.cend(), [](const auto &array) {
-        return std::any_of(array.cbegin(), array.cend(), [](const auto &v) { return v.z > IdleNormalMaximum; });
+    const float idle=m_options.measuredCounts ? 0.f : IdleNormalMaximum;
+    if (m_options.modelColorAtRest && std::none_of(m_values.cbegin(), m_values.cend(), [idle](const auto &array) {
+        return std::any_of(array.cbegin(), array.cend(), [idle](const auto &v) { return v.z > idle; });
     })) return;
     auto *pixels = reinterpret_cast<QRgb *>(layer.heatImage.bits());
     const auto &colors = pressurePalette();
@@ -134,15 +136,19 @@ void TactileGloveCanvas::drawPressureSurface(QPainter &painter, HousingLayer &la
             for (const auto &reading : m_values[tactileGlove::arrayIndex(hand, region)]) *out++ = float(reading.z);
         for (const auto &site : sites) {
             const auto &s = site.sample;
+            if (!coverageAvailable(hand,s,true)) {
+                pixels[site.offset]=0;
+                continue;
+            }
             const float value = s.heatValue(z);
             const float pressure = std::isfinite(value) ? std::max(0.f, value) : 0.f;
             int alpha = s.opacity;
             if (m_options.modelColorAtRest && pressure < FullyColoredPressure) {
-                if (pressure <= IdleNormalMaximum) {
+                if (pressure <= idle) {
                     pixels[site.offset] = 0;
                     continue;
                 }
-                alpha = qRound(alpha * contactOpacity(pressure));
+                alpha = qRound(alpha * contactOpacity(pressure,idle));
             }
             const float level = std::min(1.f, pressure / float(tactileGlyphs::PressureColorMaximum));
             const QRgb color = colors[site.shade][qRound(level * (ColorSteps - 1))];

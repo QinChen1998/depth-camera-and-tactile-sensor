@@ -8,6 +8,7 @@
 #include <QDoubleSpinBox>
 #include <QEvent>
 #include <QHeaderView>
+#include <QFileDialog>
 #include <QItemSelectionModel>
 #include <QSettings>
 #include <QScrollBar>
@@ -94,6 +95,17 @@ public:
         setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
     }
     template<class Series>
+    void setWireHistory(const std::deque<GloveSample> &history, quint64 endUs, bool enabled, Series force) {
+        m_samples.clear();
+        m_end = tactile::TactileHistory::WindowNs;
+        if (enabled) for (const auto &p : history) {
+            if (p.timeUs>endUs || endUs-p.timeUs>10000000) continue;
+            const auto value=force(p.readings);
+            m_samples.append({m_end-qint64(endUs-p.timeUs)*1000,value,p.startsSegment,false});
+        }
+        update();
+    }
+    template<class Series>
     void setHistory(const std::deque<SimulationSample> &history, qint64 end, bool appendFrame, Series force) {
         if (!appendFrame || history.empty()) {
             m_samples.clear();
@@ -112,7 +124,7 @@ public:
 
 protected:
     void paintEvent(QPaintEvent *) override {
-        paintTactileCurve(*this, m_samples, m_end, tactile::TactileHistory::WindowNs);
+        paintTactileCurve(*this, m_samples, m_end, tactile::TactileHistory::WindowNs, true);
     }
 
 private:
@@ -120,7 +132,7 @@ private:
     qint64 m_end = 0;
 };
 
-TactileGloveWidget::TactileGloveWidget(QWidget *parent) : QWidget(parent), m_frameTimer(this)
+TactileGloveWidget::TactileGloveWidget(QWidget *parent, bool offlineOnly) : QWidget(parent), m_frameTimer(this)
 {
     auto *outer = new QVBoxLayout(this);
     outer->setContentsMargins(0, 0, 0, 0);
@@ -222,7 +234,7 @@ TactileGloveWidget::TactileGloveWidget(QWidget *parent) : QWidget(parent), m_fra
     m_frameTimer.setObjectName("gloveFrameTimer");
     m_frameTimer.setInterval(1000 / MaximumSimulationHz);
     m_frameTimer.setTimerType(Qt::PreciseTimer);
-    m_selectedPoints.fill(PointsPerRegion / 2);
+    for (int i=0; i<ArrayCount; ++i) m_selectedPoints[i]=patchLayout(i%RegionsPerHand).referencePoint;
     const auto &leftRegions = model(Hand::Left).regions;
     const auto tip = std::find_if(leftRegions.begin(), leftRegions.end(), [](const Region &region) {
         return region.finger == Finger::Index && region.segment == Segment::Tip;
@@ -249,17 +261,24 @@ TactileGloveWidget::TactileGloveWidget(QWidget *parent) : QWidget(parent), m_fra
     connect(m_arrayChoice, &QComboBox::currentIndexChanged, this, [this](int index) {
         if (index < 0) return;
         m_selectedArray = m_arrayChoice->itemData(index).toInt();
-        selectPoint(m_selectedPoints[m_selectedArray]);
+        updatePointRows();
+        selectPoint(selectedIndex(m_selectedArray));
     });
     connect(m_table, &QTableWidget::currentCellChanged, this, [this](int row, int, int, int) {
         if (row >= 0 && row < m_table->rowCount()) selectPoint(row);
     });
     connect(m_canvas, &TactileGloveCanvas::pointSelected, this, [this](int array, int point) {
         const int index = m_arrayChoice->findData(array);
-        if (index < 0 || point < 0 || point >= m_table->rowCount()) return;
+        if (index < 0 || point < 0) return;
+        if (source()!=Source::Simulation) {
+            if (m_binding->currentIndex()-1!=array/RegionsPerHand || !m_mapping.mapped(array%RegionsPerHand)) return;
+            m_dataView->setCurrentIndex(1);
+        }
         const QSignalBlocker block(m_arrayChoice);
         m_arrayChoice->setCurrentIndex(index);
         m_selectedArray = array;
+        updatePointRows();
+        if (point >= m_table->rowCount()) return;
         selectPoint(point);
         m_table->scrollToItem(m_table->item(point, 0));
     });
@@ -268,7 +287,24 @@ TactileGloveWidget::TactileGloveWidget(QWidget *parent) : QWidget(parent), m_fra
         m_simulation.setPreset(Preset(m_preset->currentData().toInt()), m_clock.nsecsElapsed());
         refreshFrame();
     });
-    connect(m_tare, &QPushButton::clicked, this, [this] { m_simulation.tare(); publish(); });
+    connect(m_tare, &QPushButton::clicked, this, [this] {
+        if (source()==Source::Simulation) m_simulation.tare();
+        else if (boundArray()) m_stream.tare(m_selectedArray%RegionsPerHand,streamNow());
+        publish();
+    });
+    connect(m_device,&QComboBox::currentIndexChanged,this,&TactileGloveWidget::changeSource);
+    connect(m_binding,&QComboBox::currentIndexChanged,this,&TactileGloveWidget::changeSource);
+    connect(m_loadMap,&QPushButton::clicked,this,[this] {
+        const auto path=QFileDialog::getOpenFileName(this,tr("Load verified installation map"),{},tr("Installation maps (*.json)"));
+        if (!path.isEmpty()) loadInstallationMap(path);
+    });
+    connect(m_connect,&QPushButton::clicked,this,&TactileGloveWidget::activateInput);
+    connect(m_alignmentWindow,&QSpinBox::valueChanged,this,&TactileGloveWidget::applySettings);
+    connect(m_dataView,&QComboBox::currentIndexChanged,this,[this]{ applySettings(); });
+    connect(&m_socket,&QUdpSocket::readyRead,this,&TactileGloveWidget::drainUdp);
+    m_replayTimer.setSingleShot(true);
+    m_replayTimer.setTimerType(Qt::PreciseTimer);
+    connect(&m_replayTimer,&QTimer::timeout,this,&TactileGloveWidget::advanceReplay);
     connect(m_reset, &QPushButton::clicked, m_canvas, &TactileGloveCanvas::resetView);
     connect(m_front, &QPushButton::clicked, m_canvas, &TactileGloveCanvas::frontView);
     connect(&m_frameTimer, &QTimer::timeout, this, &TactileGloveWidget::refreshFrame);
@@ -292,6 +328,10 @@ TactileGloveWidget::TactileGloveWidget(QWidget *parent) : QWidget(parent), m_fra
     connect(m_density, &QComboBox::currentIndexChanged, this, settingsChanged);
     connect(m_showStatus, &QPushButton::toggled, this, &TactileGloveWidget::applySettings);
     m_ready = true;
+    if (offlineOnly) {
+        m_device->removeItem(int(Source::Udp));
+        m_device->setCurrentIndex(int(Source::Snapshot));
+    }
 }
 
 QWidget *TactileGloveWidget::createConnectionPanel()
@@ -302,9 +342,34 @@ QWidget *TactileGloveWidget::createConnectionPanel()
     m_minimizeConnection = tactileMinimizeButton(layout, m_connectionButton, QStringLiteral("gloveMinimizeConnection"));
     m_device = new TactileSettingsCombo;
     m_device->setObjectName("gloveDevice");
-    m_device->addItem(QString());
-    m_device->setEnabled(false);
+    for (int i=0; i<4; ++i) m_device->addItem(QString());
     layout->addWidget(tactileSettingRow(m_device));
+    m_binding = new TactileSettingsCombo;
+    m_binding->setObjectName("gloveStreamHand");
+    for (int i=0; i<3; ++i) m_binding->addItem(QString());
+    layout->addWidget(tactileSettingRow(m_binding));
+    m_port = new TactileSettingsSpin<QSpinBox>;
+    m_port->setObjectName("gloveUdpPort");
+    m_port->setRange(1,65535);
+    m_port->setValue(45454);
+    layout->addWidget(tactileSettingRow(m_port,true));
+    m_alignmentWindow=new TactileSettingsSpin<QSpinBox>;
+    m_alignmentWindow->setObjectName("gloveReplyWindowMs");
+    m_alignmentWindow->setRange(1,300);
+    m_alignmentWindow->setValue(10);
+    layout->addWidget(tactileSettingRow(m_alignmentWindow,true));
+    m_dataView = new TactileSettingsCombo;
+    m_dataView->setObjectName("gloveDataView");
+    m_dataView->addItem(QString());
+    m_dataView->addItem(QString());
+    layout->addWidget(tactileSettingRow(m_dataView));
+    m_loadMap=new QPushButton;
+    m_loadMap->setObjectName("gloveLoadMap");
+    layout->addWidget(m_loadMap,0,Qt::AlignRight);
+    m_inputStatus = new QLabel;
+    m_inputStatus->setObjectName("gloveInputStatus");
+    m_inputStatus->setWordWrap(true);
+    layout->addWidget(m_inputStatus);
     m_connect = new QPushButton;
     m_connect->setObjectName("gloveConnect");
     m_connect->setEnabled(false);
@@ -349,8 +414,8 @@ QWidget *TactileGloveWidget::createDisplayPanel()
     m_resultantSize = tactileGainControl("gloveResultantSizeGain", tactileGlyphs::MaximumSizeGain, .1);
     m_density = new TactileSettingsCombo;
     m_density->setObjectName("gloveDensity");
-    m_density->addItem(QString(), PointsPerRegion);
-    m_density->addItem(QString(), StandardPointsPerRegion);
+    m_density->addItem(QString(), QStringLiteral("native"));
+    m_density->addItem(QString(), QStringLiteral("standard"));
     m_density->addItem(QString());
     auto *densityItems = qobject_cast<QStandardItemModel *>(m_density->model());
     densityItems->item(2)->setFlags(Qt::NoItemFlags);
@@ -432,22 +497,27 @@ QWidget *TactileGloveWidget::createReadings()
     return panel;
 }
 
+int &TactileGloveWidget::selectedIndex(int array)
+{
+    return wireView() ? m_selectedSlots[array] : m_selectedPoints[array];
+}
+
 void TactileGloveWidget::updatePointRows()
 {
-    const int count = m_density->currentData().toInt();
-    const int previous = m_table->rowCount();
-    if (previous == count) return;
+    const auto &layout = patchLayout(m_selectedArray%RegionsPerHand);
+    const int count = wireView() ? WireSlots : m_density->currentIndex()==1 ? int(layout.sites.size()) : layout.nativeCount;
     const QSignalBlocker block(m_table);
     m_table->setRowCount(count);
-    for (int row = previous; row < count; ++row) {
-        for (int column = 0; column < 4; ++column) {
-            auto *cell = new QTableWidgetItem(column ? QStringLiteral("0") : pointLabel(row));
-            cell->setTextAlignment(column ? Qt::AlignRight | Qt::AlignVCenter : Qt::AlignCenter);
-            m_table->setItem(row, column, cell);
+    for (int row=0; row<count; ++row) {
+        for (int c=0; c<4; ++c) if (!m_table->item(row,c)) {
+            auto *cell = new QTableWidgetItem;
+            cell->setTextAlignment(c ? Qt::AlignRight | Qt::AlignVCenter : Qt::AlignCenter);
+            m_table->setItem(row,c,cell);
         }
+        m_table->item(row,0)->setText(wireView() ? QStringLiteral("S%1").arg(row+1) : layout.label(row));
     }
-    for (auto &selected : m_selectedPoints) selected = std::min(selected, count - 1);
-    const int selected = m_selectedPoints[m_selectedArray];
+    selectedIndex(m_selectedArray)=std::clamp(selectedIndex(m_selectedArray),0,count-1);
+    const int selected = selectedIndex(m_selectedArray);
     m_table->setCurrentCell(selected, 0, QItemSelectionModel::ClearAndSelect | QItemSelectionModel::Rows);
     m_canvas->setSelection(m_selectedArray, selected, m_arrayChoice->currentText());
 }
@@ -457,7 +527,7 @@ void TactileGloveWidget::setRenderingActive(bool active)
     if (!active) {
         m_frameTimer.stop();
     } else if (!m_frameTimer.isActive()) {
-        m_simulation.restartSegment();
+        if (source()==Source::Simulation) m_simulation.restartSegment();
         refreshFrame();
         m_frameTimer.start();
     }
@@ -497,7 +567,8 @@ void TactileGloveWidget::rebuildArrays()
     const int index = m_arrayChoice->findData(m_selectedArray);
     m_arrayChoice->setCurrentIndex(index < 0 ? m_selectedArray % RegionsPerHand : index);
     m_selectedArray = m_arrayChoice->currentData().toInt();
-    const int point = m_selectedPoints[m_selectedArray];
+    updatePointRows();
+    const int point = selectedIndex(m_selectedArray);
     const QSignalBlocker tableBlock(m_table);
     m_table->setCurrentCell(point, 0, QItemSelectionModel::ClearAndSelect | QItemSelectionModel::Rows);
     m_canvas->setSelection(m_selectedArray, point, m_arrayChoice->currentText());
@@ -549,7 +620,10 @@ void TactileGloveWidget::updatePanelLayout()
 void TactileGloveWidget::applySettings()
 {
     TactileGloveCanvas::Options options;
-    options.interpolated = m_density->currentData().toInt() == StandardPointsPerRegion;
+    options.crossRegionWindowUs=quint64(m_alignmentWindow->value())*1000;
+    options.measuredCounts = source()!=Source::Simulation;
+    options.spatialReadings = !options.measuredCounts || !m_mappingName.isEmpty();
+    options.interpolated = m_density->currentIndex()==1;
     options.fullFingerCoverage = m_fullFingerCoverage->isChecked();
     options.modelColorAtRest = m_modelColorAtRest->isChecked();
     options.mode = DisplayMode(m_mode->currentIndex());
@@ -563,6 +637,8 @@ void TactileGloveWidget::applySettings()
     options.arrowWidth = m_arrowWidth->value();
     options.resultantSize = m_resultantSize->value();
     m_canvas->setOptions(options);
+    m_scale->setVisible(options.spatialReadings);
+    m_scale->setCaption(options.measuredCounts ? tr("SDK Fz / counts") : tr("Simulated Fz / counts"));
     m_scale->setLowPressureStops(m_canvas->heatmapScaleStops());
     m_modelColorAtRest->parentWidget()->setVisible(options.mode == DisplayMode::NormalHeatmapShear);
     updatePointRows();
@@ -593,9 +669,9 @@ void TactileGloveWidget::restoreSettings()
     m_opacity->setValue(settings.value(m_opacity->objectName(), m_opacity->value()).toInt());
     m_mode->setCurrentIndex(qMax(0, m_mode->findData(settings.value("mode", m_mode->currentData()))));
     restoreShearResultant();
-    const int savedPoints = settings.value("pointsPerArray", PointsPerRegion).toInt();
+    const int savedPoints = settings.value("pointsPerArray", 25).toInt();
     // Both earlier standard layouts saved their point counts as the preference.
-    m_density->setCurrentIndex(savedPoints == 45 || savedPoints == 49 || savedPoints == StandardPointsPerRegion ? 1 : 0);
+    m_density->setCurrentIndex(settings.value("density", savedPoints==45 || savedPoints==49 || savedPoints==81 ? "standard" : "native").toString()=="standard" ? 1 : 0);
 }
 
 void TactileGloveWidget::restoreShearResultant()
@@ -617,17 +693,18 @@ void TactileGloveWidget::saveSettings() const
         settings.setValue(spin->objectName(), spin->value());
     settings.setValue(m_opacity->objectName(), m_opacity->value());
     settings.setValue("mode", m_mode->currentData());
-    settings.setValue("pointsPerArray", m_density->currentData());
+    settings.setValue("density", m_density->currentData());
 }
 
 void TactileGloveWidget::selectPoint(int point)
 {
-    m_selectedPoints[m_selectedArray] = point;
+    selectedIndex(m_selectedArray) = point;
     const QSignalBlocker block(m_table);
     if (m_table->currentRow() != point)
         m_table->setCurrentCell(point, 0, QItemSelectionModel::ClearAndSelect | QItemSelectionModel::Rows);
     m_canvas->setSelection(m_selectedArray, point, m_arrayChoice->currentText());
     updatePlots();
+    if (m_ready && source()!=Source::Simulation) updateStatus();
 }
 
 double TactileGloveWidget::noiseThreshold() const
@@ -637,6 +714,7 @@ double TactileGloveWidget::noiseThreshold() const
 
 void TactileGloveWidget::refreshFrame()
 {
+    if (source()!=Source::Simulation) { m_stream.expire(streamNow()); publishHardwareScene(); updatePlots(true); updateStatus(); return; }
     const auto now = m_clock.nsecsElapsed();
     m_simulation.tick(now, m_jumpLimit->value());
     m_canvas->setReadings(m_simulation.displayed(), m_simulation.baseline(), noiseThreshold());
@@ -646,7 +724,8 @@ void TactileGloveWidget::refreshFrame()
 
 void TactileGloveWidget::publish()
 {
-    m_canvas->setReadings(m_simulation.displayed(), m_simulation.baseline(), noiseThreshold());
+    if (source()==Source::Simulation) m_canvas->setReadings(m_simulation.displayed(), m_simulation.baseline(), noiseThreshold());
+    else publishHardwareScene();
     updatePlots();
     updateStatus();
 }
@@ -655,7 +734,7 @@ tactile::Force TactileGloveWidget::plotForce(const Readings &readings, int point
 {
     const auto &raw = readings[m_selectedArray];
     const auto &baseline = m_simulation.baseline()[m_selectedArray];
-    if (point >= 0) return displayPointForce(raw, baseline, point, noise);
+    if (point >= 0) return displayPointForce(m_selectedArray%RegionsPerHand,raw, baseline, point, noise);
     if (isNormalForceMode(m_canvas->options().mode)) {
         ArrayReadings values;
         std::transform(raw.begin(), raw.end(), baseline.begin(), values.begin(),
@@ -664,16 +743,17 @@ tactile::Force TactileGloveWidget::plotForce(const Readings &readings, int point
         return surfaceResultant(region, values);
     }
     tactile::Force sum;
-    for (int i = 0; i < PointsPerRegion; ++i) sum += displayForce(raw[i], baseline[i], noise);
+    for (int i = 0; i < patchLayout(m_selectedArray%RegionsPerHand).nativeCount; ++i) sum += displayForce(raw[i], baseline[i], noise);
     return sum;
 }
 
 void TactileGloveWidget::updatePlots(bool appendFrame)
 {
     if (m_hideReadings->isChecked()) return;
-    const int selected = m_selectedPoints[m_selectedArray];
+    if (source()!=Source::Simulation) { updateHardwarePlots(); return; }
+    const int selected = selectedIndex(m_selectedArray);
     const int series = m_chartResultant->isChecked() ? -1 : selected;
-    const auto name = series < 0 ? tr("Array resultant") : pointLabel(series);
+    const auto name = series < 0 ? tr("Array resultant") : patchLayout(m_selectedArray%RegionsPerHand).label(series);
     const auto chartLabel = tr("%1 · %2 · time (s)").arg(name, m_simulation.tared() ? tr("simulated delta counts") : tr("simulated counts"));
     if (m_chartLabel->text() != chartLabel) m_chartLabel->setText(chartLabel);
     const auto tableLabel = m_simulation.tared() ? tr("Simulated zero-point deltas · counts") : tr("Simulated XYZ readings · counts");
@@ -711,6 +791,8 @@ void TactileGloveWidget::updatePlots(bool appendFrame)
 
 void TactileGloveWidget::updateStatus()
 {
+    inputControls();
+    if (source()!=Source::Simulation) { m_status->setText(inputStatus()); return; }
     if (!m_showStatus->isChecked()) return;
     auto text = tr("Simulation · %1 frames · %2 rejected").arg(m_simulation.frames()).arg(m_simulation.rejected());
     if (m_simulation.holding()) text += tr(" · holding last accepted frame");
@@ -727,8 +809,20 @@ void TactileGloveWidget::retranslate()
     m_connect->setText(tr("Connect"));
     m_minimizeConnection->setAccessibleName(tr("Minimize connection settings"));
     m_minimizeDisplay->setAccessibleName(tr("Minimize display settings"));
-    m_device->setItemText(0, tr("Awaiting glove SDK"));
-    tactileSettingCaption(m_device, tr("Device"));
+    m_device->setItemText(0,tr("Simulation"));
+    m_device->setItemText(1,tr("Measured snapshot"));
+    m_device->setItemText(2,tr("Recording file"));
+    m_device->setItemText(3,tr("SDK UDP (localhost)"));
+    tactileSettingCaption(m_device,tr("Data source"));
+    m_binding->setItemText(0,tr("Select a hand"));
+    m_binding->setItemText(1,tr("Left hand"));
+    m_binding->setItemText(2,tr("Right hand"));
+    tactileSettingCaption(m_binding,tr("Stream hand"));
+    tactileSettingCaption(m_port,tr("UDP port"));
+    tactileSettingCaption(m_alignmentWindow,tr("Cross-region reply window"),tr("ms"));
+    m_dataView->setItemText(0,tr("Protocol slots"));
+    m_dataView->setItemText(1,tr("Physical layout"));
+    tactileSettingCaption(m_dataView,tr("Readings"));
     tactileSettingCaption(m_arrayChoice, tr("Sensor array"));
     tactileSettingCaption(m_preset, tr("Simulation preset"));
     m_preset->setItemText(int(Preset::Rest), tr("At rest"));
@@ -749,7 +843,7 @@ void TactileGloveWidget::retranslate()
     tactileSettingCaption(m_noiseThreshold, tr("Noise threshold"), tr("counts"));
     translateTactileGains(m_gain, m_arrowWidth, m_resultantSize);
     tactileSettingCaption(m_density, tr("Display method"));
-    m_density->setItemText(0, tr("25 points per array"));
+    m_density->setItemText(0, tr("Physical points (26 / 18 / 8)"));
     m_density->setItemText(1, tr("Standard interpolation"));
     m_density->setItemText(2, tr("Dense interpolation"));
     tactileSettingCaption(m_fullFingerCoverage, tr("Full finger coverage"));
@@ -764,7 +858,7 @@ void TactileGloveWidget::retranslate()
     m_table->setHorizontalHeaderLabels({tr("Point"), QStringLiteral("X"), QStringLiteral("Y"), QStringLiteral("Z")});
     m_table->setColumnWidth(0, qMax(46, m_table->fontMetrics().horizontalAdvance(tr("Point")) + 16));
 
-    for (auto *combo : {m_device, m_preset, m_mode, m_density}) sizeTactileSettingsCombo(combo);
+    for (auto *combo : {m_device, m_binding, m_dataView, m_preset, m_mode, m_density}) sizeTactileSettingsCombo(combo);
     m_arrayChoice->setProperty("tactileCompactControl", true);
     m_arrayChoice->setMinimumHeight(30);
     sizeTactileSettingsSpins(this);
@@ -773,7 +867,58 @@ void TactileGloveWidget::retranslate()
         button->setFixedSize(button->fontMetrics().horizontalAdvance(button->text()) + 20, 28);
     }
     rebuildArrays();
-    m_scale->setCaption(tr("Simulated Fz / counts"));
+    m_scale->setCaption(source()==Source::Simulation ? tr("Simulated Fz / counts") : tr("SDK Fz / counts"));
+    m_loadMap->setText(tr("Load verified installation map"));
     updatePlots();
     updateStatus();
+}
+
+void TactileGloveWidget::updateHardwarePlots()
+{
+    const auto region=m_selectedArray%RegionsPerHand;
+    const auto &p=m_stream.regions[region];
+    const bool mapped=boundArray() && m_mapping.mapped(region);
+    const bool data=boundArray() && (wireView() || mapped) && p.last.count;
+    const bool resultant=!wireView() && mapped && m_chartResultant->isChecked();
+    const auto physical=[&](const ArrayReadings &wire) { return m_mapping.regions[region].map(wire); };
+    const auto mappedZero=p.zero && mapped ? physical(*p.zero) : ArrayReadings{};
+    const auto pointValue=[&](const ArrayReadings &wire,const ArrayReadings &points,int i) {
+        return wireView() ? (p.zero ? tactile::relativeForce(wire[i],(*p.zero)[i]) : wire[i])
+            : displayPointForce(region,points,mappedZero,i,0);
+    };
+    const auto chartValue=[&](const ArrayReadings &wire) {
+        auto values=wireView() ? ArrayReadings{} : physical(wire);
+        if (!resultant) return pointValue(wire,values,selectedIndex(m_selectedArray));
+        for (int i=0;i<patchLayout(region).nativeCount;++i) values[i]=tactile::relativeForce(values[i],mappedZero[i]);
+        return surfaceResultant(model(Hand(m_selectedArray/RegionsPerHand)).regions[region],values);
+    };
+    const auto current=mapped && !wireView() ? physical(p.last.raw) : ArrayReadings{};
+    const int selected=selectedIndex(m_selectedArray);
+    const QString dash=QStringLiteral("—");
+    const auto name=resultant ? tr("Array resultant") : wireView() ? QStringLiteral("S%1").arg(selected+1) : patchLayout(region).label(selected);
+    m_chartLabel->setText(tr("%1 · %2 · time (s)").arg(name,p.zero ? tr("delta counts") : tr("raw counts")));
+    QString tableLabel;
+    if (!boundArray()) tableLabel=tr("Unbound hand · offline");
+    else if (!wireView() && !mapped) tableLabel=tr("Physical layout · slot mapping unverified");
+    else if (!p.last.count) tableLabel=tr("Waiting for the first valid sample");
+    else if (!m_stream.fresh(region,streamNow())) tableLabel=tr("Last valid reading · stale");
+    else if (p.zero) tableLabel=tr("Software zero · selected region");
+    else tableLabel=wireView() ? tr("Raw SDK slots · counts") : tr("Mapped SDK readings · counts");
+    m_tableLabel->setText(tableLabel);
+    const QSignalBlocker block(m_table);
+    for (int row=0; row<m_table->rowCount(); ++row) {
+        tactile::Force f;
+        if (data) f=pointValue(p.last.raw,current,row);
+        const double xyz[]{f.x,f.y,f.z};
+        for (int axis=0; axis<3; ++axis) {
+            const auto text=data ? QString::number(xyz[axis],'f',0) : dash;
+            auto *item=m_table->item(row,axis+1);
+            if (item->text()!=text) item->setText(text);
+        }
+    }
+    const auto end=m_stream.publishedUs+quint64(std::max<qint64>(0,streamNow()-m_stream.arrivalUs));
+    const auto value=data ? chartValue(p.last.raw) : tactile::Force{};
+    const double xyz[]{value.x,value.y,value.z};
+    for (int i=0;i<3;++i) m_values[i]->setText(QStringLiteral("%1 %2").arg(QChar('X'+i)).arg(data ? QString::number(xyz[i],'f',0) : dash));
+    m_curve->setWireHistory(p.history,end,data,chartValue);
 }

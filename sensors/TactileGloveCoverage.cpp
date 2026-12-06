@@ -9,10 +9,8 @@
 namespace tactileGlove {
 namespace {
 
-constexpr int HalfGrid = GridSide / 2;
-constexpr int TipCapRows = 2;
+constexpr int HalfGrid = FootprintSide / 2;
 constexpr int HeatReach = 3; // Native pitches beyond the measured perimeter.
-constexpr float EdgeMargin = .40f; // Margin for the rounded dot lattice, in native column pitches.
 constexpr float RadiansPerDegree = .01745329252f;
 constexpr float HeatHalfAngle = 87.f * RadiansPerDegree;
 constexpr float HeatRim = 12.f * RadiansPerDegree;
@@ -33,24 +31,8 @@ float heatFalloff(float distance)
     return (1.f - t) * (1.f - t) * (1.f + .5f * t);
 }
 
-// In the common array frame the thumb's sixth column is on the positive side, mirrored with the hand.
+// The heat field may extend across the outer thumb rim, independently of the visible point layout.
 int lastBodyColumn(Finger finger) { return HalfGrid + (finger == Finger::Thumb ? 1 : 0); }
-
-float padMargin(Finger finger, float rowsFromTipEdge, float column)
-{
-    const float left = -HalfGrid - EdgeMargin;
-    float right = lastBodyColumn(finger) + EdgeMargin;
-    if (finger == Finger::Thumb) {
-        // Bring the sixth lane in smoothly over the distal half of the last physical array.
-        const float t = std::clamp(1.f + rowsFromTipEdge / HalfGrid, 0.f, 1.f);
-        right -= t * t * (3.f - 2.f * t);
-    }
-    const float halfWidth = .5f * (right - left);
-    const float across = column - .5f * (left + right);
-    if (rowsFromTipEdge <= 0) return halfWidth - std::abs(across);
-    // An elliptic cap closes the same column band beyond its last measured row.
-    return halfWidth - std::hypot(across, halfWidth * rowsFromTipEdge / TipCapRows);
-}
 
 struct GridRow {
     QVector2D center, columnStep;
@@ -126,12 +108,6 @@ QVector<SliceEdge> slice(const Model &mesh, const QVector<qsizetype> &faces, con
     return edges;
 }
 
-struct ColumnPoint {
-    int lane; // Zero is the first measured column. Odd lanes are transverse midpoints.
-    SensorPoint surface;
-    float column() const { return .5f * lane - HalfGrid; }
-};
-
 std::optional<SensorPoint> frontAtColumn(const QVector<SliceEdge> &edges, float column)
 {
     std::optional<SensorPoint> front;
@@ -145,22 +121,6 @@ std::optional<SensorPoint> frontAtColumn(const QVector<SliceEdge> &edges, float 
             front = SensorPoint{position, edge.a.normal + t * (edge.b.normal - edge.a.normal)};
     }
     return front;
-}
-
-QVector<ColumnPoint> palmarSites(const QVector<SliceEdge> &edges, Finger finger, float rowsFromTipEdge)
-{
-    if (edges.isEmpty()) return {};
-    QVector<ColumnPoint> points;
-    for (int lane = 0; lane <= 2 * (lastBodyColumn(finger) + HalfGrid); ++lane) {
-        const float column = .5f * lane - HalfGrid;
-        if (padMargin(finger, rowsFromTipEdge, column) <= 0) continue;
-        auto point = frontAtColumn(edges, column);
-        if (!point) continue;
-        point->normal.normalize();
-        // Dots stay on the regular palm grid. The continuous heat layer wraps farther around the sides.
-        if (point->normal.z() >= .5f) points.append({lane, *point});
-    }
-    return points;
 }
 
 // Coordinates in the cut plane are (column in grid pitches, Z in model millimetres).
@@ -201,22 +161,22 @@ struct PressureRow {
 
 struct ArrayBand {
     int region, firstRow;
-    int lastRow() const { return firstRow + GridSide - 1; }
-    quint16 node(int row, int column) const { return quint16(region * PointsPerRegion + row * GridSide + column); }
+    float physicalStart, physicalEnd;
+    int lastRow() const { return firstRow + FootprintSide - 1; }
 };
 
-// Work in the same longitudinal rows and transverse columns as the dot layout.
-// Cache only measured addresses and geometric weights, so each frame uses current, tared readings.
+// Map a surface coordinate to physical measurements for the heat field and the inter-patch dots.
+// Cache addresses and geometric weights so each frame uses current, tared readings.
 PressureSample pressureSample(const QVector<ArrayBand> &bands, float row, float column, bool fullHeatCoverage)
 {
     const auto upper = std::lower_bound(bands.cbegin(), bands.cend(), row,
-        [](const ArrayBand &band, float r) { return band.lastRow() < r; });
+        [](const ArrayBand &band, float r) { return band.physicalEnd < r; });
     const ArrayBand *nearest = upper == bands.cend() ? &bands.back() : &*upper;
     const ArrayBand *opposite = nearest;
     float blend = 0, farFraction = 0, gapMidpointMargin = float(HeatReach);
-    if (upper != bands.cbegin() && upper != bands.cend() && row < upper->firstRow) {
+    if (upper != bands.cbegin() && upper != bands.cend() && row < upper->physicalStart) {
         const auto &lower = *(upper - 1);
-        const float fromLower = row - lower.lastRow(), fromUpper = upper->firstRow - row;
+        const float fromLower = row - lower.physicalEnd, fromUpper = upper->physicalStart - row;
         nearest = fromLower <= fromUpper ? &lower : &*upper;
         opposite = fromLower <= fromUpper ? &*upper : &lower;
         // At the middle both sides meet at the weaker edge value, then distance attenuates it.
@@ -224,45 +184,39 @@ PressureSample pressureSample(const QVector<ArrayBand> &bands, float row, float 
         blend = smoothStep(2.f * farFraction);
         gapMidpointMargin = .5f * std::abs(fromLower - fromUpper);
     }
-    const float localRow = row - nearest->firstRow, localColumn = column + HalfGrid;
-    const float r = std::clamp(localRow, 0.f, float(GridSide - 1));
-    const float c = std::clamp(localColumn, 0.f, float(GridSide - 1));
-    const int r0 = std::min(int(r), GridSide - 2), c0 = std::min(int(c), GridSide - 2);
-    const float dr = localRow - r, dc = localColumn - c;
+    const float localColumn = column + HalfGrid;
     PressureSample sample;
-    if (dr == 0 && dc == 0) {
-        sample = {{nearest->node(r0, c0), nearest->node(r0, c0 + 1),
-                   nearest->node(r0 + 1, c0), nearest->node(r0 + 1, c0 + 1)}, c - c0, r - r0, 0};
-        sample.heatNearWeight = 1.f - sample.between;
-        sample.heatFarWeight = sample.between;
+    sample.nearRegion = nearest->region;
+    sample.farRegion = opposite->region;
+    QVector2D nearOffset, farOffset;
+    const auto weights = [&](const ArrayBand &band, PointWeights &out, QVector2D &offset) {
+        return patchLayout(band.region).weightsAt({localColumn/(FootprintSide-1),
+            (row-band.firstRow)/(FootprintSide-1)},out,true,&offset);
+    };
+    if (!weights(*nearest,sample.nearPoints,nearOffset)) {
+        sample.opacity = 0;
         return sample;
     }
-    const float distance = std::hypot(dr, dc);
-    const float loss = LossPerPitch * distance;
-    if (dr == 0) {
-        // The thumb's outer lane and the side margin sample the adjacent physical column.
-        const auto a = nearest->node(r0, int(c)), b = nearest->node(r0 + 1, int(c));
-        const float t = r - r0;
-        sample = {{a, b, a, b}, t, 0, loss, std::min(t, 1.f - t) * std::min(2.f * std::abs(dc), 1.f)};
-    } else {
-        const int nearRow = int(r);
-        const int farRow = nearest == opposite ? nearRow : GridSide - 1 - nearRow;
-        const float t = c - c0;
-        sample = {{nearest->node(nearRow, c0), nearest->node(nearRow, c0 + 1),
-                   opposite->node(farRow, c0), opposite->node(farRow, c0 + 1)}, t, blend, loss,
-                  std::min(t, 1.f - t) * std::min(2.f * std::abs(dr), 1.f)};
+    if (nearest == opposite || !weights(*opposite,sample.farPoints,farOffset)) {
+        sample.farRegion = sample.nearRegion;
+        sample.farPoints = sample.nearPoints;
     }
+    sample.between = blend;
+    // Both dots and heat fade from the physical edge, including inset rows and tapered shoulders.
+    nearOffset *= FootprintSide - 1;
+    const float distance = nearOffset.length();
+    sample.distanceLoss = LossPerPitch * distance;
+    if (distance == 0 && nearest == opposite) return sample;
     sample.heatNearWeight = heatFalloff(distance);
     if (!fullHeatCoverage) {
         sample.heatNearWeight *= 1.f - blend;
-        const float margin = std::min(HeatReach - std::abs(dr), gapMidpointMargin);
+        const float margin = std::min(HeatReach - std::abs(nearOffset.y()), gapMidpointMargin);
         sample.opacity = quint8(qRound(255 * smoothStep(margin / HeatEndFade)));
     } else if (nearest != opposite) {
         // Blend the two independent tails without adding a peak or borrowing the nearer edge's distance.
-        const float farRow = nearest->firstRow < opposite->firstRow ? opposite->firstRow : opposite->lastRow();
         const float mix = smoothStep(farFraction);
         sample.heatNearWeight *= 1.f - mix;
-        sample.heatFarWeight = mix * heatFalloff(std::hypot(row - farRow, dc));
+        sample.heatFarWeight = mix * heatFalloff(farOffset.length() * (FootprintSide - 1));
     }
     return sample;
 }
@@ -276,98 +230,9 @@ struct HandLayout {
     std::array<FingerPad, FingersPerHand> pads;
 };
 
-HandLayout buildLayout(Hand hand)
+bool samplePadSurface(const FingerPad &pad, const Model &mesh, Finger finger, const QVector3D &surface,
+                      bool fullCoverage, PressureSample &sample)
 {
-    HandLayout layout;
-    auto &coverage = layout.coverage;
-    const auto &mesh = model(hand);
-    if (!mesh.valid) return layout;
-    for (int finger = 0; finger < FingersPerHand; ++finger) {
-        QVector<ArrayGrid> patches;
-        for (int i = 0; i < RegionsPerHand; ++i) {
-            const auto &region = mesh.regions[i];
-            if (int(region.finger) != finger) continue;
-            const auto &p = region.points;
-            const auto along = (p[PointsPerRegion - GridSide].position - p[0].position).toVector2D();
-            const auto across = (p[GridSide - 1].position - p[0].position).toVector2D();
-            patches.append({i, p[PointsPerRegion / 2].position.toVector2D(), along / (GridSide - 1), across / (GridSide - 1)});
-        }
-        if (patches.isEmpty()) continue;
-        const auto axis = (patches.back().center - patches.front().center).normalized();
-        QVector<qsizetype> faces;
-        for (qsizetype face = 0; face < mesh.faceFingers.size(); ++face) {
-            if (mesh.faceFingers[face] == fingerId(hand, Finger(finger))) faces.append(face);
-        }
-        if (faces.isEmpty()) continue;
-        const auto digit = Finger(finger);
-        const auto rows = nativeRows(patches);
-        auto &pad = layout.pads[finger];
-        for (qsizetype r = 0; r < rows.size(); ++r) {
-            const auto &row = rows[r];
-            if (row.region >= 0 && row.nativeRow == 0) pad.bands.append({row.region, int(r)});
-        }
-        const auto appendSite = [&](const ColumnPoint &site, float r, bool denseOnly) {
-            if (r < pad.bands.front().firstRow || r > pad.bands.back().lastRow() + TipCapRows) return;
-            const auto sample = pressureSample(pad.bands, r, site.column(), true);
-            if (sample.distanceLoss > 0) coverage[finger].append({site.surface, sample, denseOnly});
-        };
-        const auto appendSection = [&](const GridRow &row, const QVector<SliceEdge> &edges) {
-            const auto section = palmSection(edges, digit, pad.rows.isEmpty() ? PalmSection{} : pad.rows.back().section);
-            QVector2D normal(-row.columnStep.y(), row.columnStep.x());
-            if (QVector2D::dotProduct(normal, axis) < 0) normal = -normal;
-            pad.rows.append({row.center, normal.normalized(), row.columnStep / row.columnStep.lengthSquared(),
-                             row.columnStep.length(), section});
-        };
-        std::array<bool, StandardGridSide + 2> previousSites{};
-        for (qsizetype r = 0; r < rows.size(); ++r) {
-            const auto &row = rows[r];
-            const float rowsFromTipEdge = float(r - pad.bands.back().lastRow());
-            const auto edges = slice(mesh, faces, row);
-            const auto sites = palmarSites(edges, digit, rowsFromTipEdge);
-            std::array<bool, StandardGridSide + 2> currentSites{};
-            if (row.region >= 0) std::fill_n(currentSites.begin(), StandardGridSide, true);
-            for (const auto &site : sites)
-                if (site.lane % 2 == 0) currentSites[site.lane] = true;
-            for (const auto &site : sites) {
-                const bool midpoint = site.lane % 2 != 0;
-                if (midpoint && !(currentSites[site.lane - 1] && currentSites[site.lane + 1])) continue;
-                currentSites[site.lane] = true;
-                appendSite(site, float(r), midpoint);
-            }
-            if (r > 0) {
-                const auto &previous = rows[r - 1];
-                const GridRow mid{.5f * (previous.center + row.center), .5f * (previous.columnStep + row.columnStep)};
-                const auto middleCut = slice(mesh, faces, mid);
-                appendSection(mid, middleCut);
-                for (const auto &site : palmarSites(middleCut, digit, rowsFromTipEdge - .5f)) {
-                    if (previousSites[site.lane] && currentSites[site.lane])
-                        appendSite(site, float(r) - .5f, true);
-                }
-            }
-            appendSection(row, edges);
-            previousSites = currentSites;
-        }
-    }
-    return layout;
-}
-
-const HandLayout &handLayout(Hand hand)
-{
-    if (hand == Hand::Left) {
-        static const auto left = buildLayout(Hand::Left);
-        return left;
-    }
-    static const auto right = buildLayout(Hand::Right);
-    return right;
-}
-
-}
-
-const FingerCoverage &fingerCoverage(Hand hand) { return handLayout(hand).coverage; }
-
-bool locatePressureSample(Hand hand, Finger finger, const QVector3D &surface, bool fullCoverage, PressureSample &sample)
-{
-    const auto &pad = handLayout(hand).pads[int(finger)];
     const auto &rows = pad.rows;
     const auto xy = surface.toVector2D();
     // Row normals point toward the tip. Within the finger the cross-sections are ordered and do not intersect.
@@ -401,48 +266,174 @@ bool locatePressureSample(Hand hand, Finger finger, const QVector3D &surface, bo
         col = rim.x() + sign * std::hypot(col - rim.x(), (surface.z() - rim.y()) / pitch);
 
     sample = pressureSample(pad.bands, row, col, fullCoverage);
+    // The curved rim correction can shift an exact edge taxel by a fraction of a column.
+    // Preserve its native reading at the measured 3-D site, including the thumb's outermost row.
+    const auto &region = mesh.regions[sample.nearRegion];
+    for (int k=0; k<4; ++k) {
+        const int i=sample.nearPoints.nodes[k];
+        if (sample.nearPoints.weights[k]>.99f && (surface-region.points[i].position).lengthSquared()<1e-6f) {
+            sample.nearPoints={{i},{1}};
+            sample.heatNearWeight=1;
+            sample.heatFarWeight=sample.between=sample.distanceLoss=0;
+            break;
+        }
+    }
     sample.opacity = quint8(qRound(sample.opacity * smoothStep(opacity)));
     return sample.opacity > 0;
 }
 
-float PressureSample::heatValue(const HandNormalReadings &z) const
+struct PhysicalEdgeRow {
+    QVector2D first, last;
+    int columns;
+    float rowPitch;
+    QVector2D center() const { return .5f * (first + last); }
+    float columnPitch() const { return (last - first).length() / (columns - 1); }
+};
+
+PhysicalEdgeRow physicalEdgeRow(const Region &region, bool distal)
 {
-    const auto &[a, b, c, d] = nodes;
-    return heatNearWeight * (z[a] + across * (z[b] - z[a])) + heatFarWeight * (z[c] + across * (z[d] - z[c]));
+    const auto &layout = patchLayout(region.index);
+    const int row = distal ? 0 : int(layout.rows.size()) - 1;
+    const int columns = layout.rows[row];
+    const int first = distal ? 0 : layout.nativeCount - columns;
+    const int adjacentColumns = layout.rows[distal ? 1 : row - 1];
+    const int adjacent = distal ? columns : first - adjacentColumns;
+    const auto xy = [&](int i) { return region.points[i].position.toVector2D(); };
+    PhysicalEdgeRow edge{xy(first), xy(first + columns - 1), columns, 0};
+    const auto adjacentCenter = .5f * (xy(adjacent) + xy(adjacent + adjacentColumns - 1));
+    edge.rowPitch = (edge.center() - adjacentCenter).length();
+    return edge;
 }
 
-float PressureSample::value(float a, float b, float c, float d) const
+void appendGapDots(QVector<CoveragePoint> &dots, const FingerPad &pad, const Model &mesh,
+                   const QVector<qsizetype> &faces, const Region &lower, const Region &upper)
 {
-    const float nearEdge = a + across * (b - a);
-    const float farEdge = c + across * (d - c);
-    if (distanceLoss == 0) return nearEdge + between * (farEdge - nearEdge);
-    // Only the component shared in sign and magnitude can meet the other side.
-    // A remote hard press therefore cannot brighten the side of a weak or unloaded taxel.
-    const float shared = std::clamp(farEdge, std::min(0.f, nearEdge), std::max(0.f, nearEdge));
-    const float source = nearEdge + between * (shared - nearEdge);
-    constexpr float maximum = float(tactileGlyphs::PressureColorMaximum);
-    float remaining = std::max(0.f, std::min(std::abs(source), maximum) - distanceLoss);
-    if (remaining > 0 && edgeMidpointWeight > 0) {
-        const float local = std::max(0.f, std::abs(nearEdge) - edgeMidpointWeight * std::abs(b - a));
-        const float remote = std::max(0.f, std::abs(farEdge) - edgeMidpointWeight * std::abs(d - c));
-        const float limit = local + between * (std::min(local, remote) - local);
-        // Side-wall points extend a single measured column. Between patches, limit the
-        // already attenuated profile so ordinary contact contours stay smooth across half-columns.
-        const bool followsSideColumn = nodes[1] == nodes[0] + GridSide;
-        const float ceiling = followsSideColumn ? limit - distanceLoss : limit * (1.f - distanceLoss / maximum);
-        remaining = std::min(remaining, std::max(0.f, ceiling));
+    const auto a = physicalEdgeRow(lower, true), b = physicalEdgeRow(upper, false);
+    const float gap = (b.center() - a.center()).length();
+    const float meanPitch = .5f * (a.rowPitch + b.rowPitch);
+    const int intervals = std::max(1, qRound(gap / meanPitch));
+    for (int row = 1; row < intervals; ++row) {
+        const float f = float(row) / intervals;
+        // Grade the row spacing between the two physical pitches, keeping both endpoints on the patches.
+        const float t = f * (a.rowPitch + .5f * f * (b.rowPitch - a.rowPitch)) / meanPitch;
+        const auto first = (1-t)*a.first + t*b.first;
+        const auto last = (1-t)*a.last + t*b.last;
+        const float pitch = (1-t)*a.columnPitch() + t*b.columnPitch();
+        const int columns = std::clamp(1 + qRound((last-first).length() / pitch),
+                                       std::min(a.columns,b.columns), std::max(a.columns,b.columns));
+        const GridRow section{.5f*(first+last), (last-first)/(FootprintSide-1)};
+        const auto edges = slice(mesh, faces, section);
+        for (int col = 0; col < columns; ++col) {
+            const float u = float(col) / (columns-1);
+            auto point = frontAtColumn(edges, (u-.5f) * (FootprintSide-1));
+            if (!point) continue;
+            point->normal.normalize();
+            PressureSample sample;
+            if (point->normal.z() >= .5f && samplePadSurface(pad, mesh, lower.finger, point->position, true, sample)
+                && std::min(sample.nearRegion, sample.farRegion) == lower.index
+                && std::max(sample.nearRegion, sample.farRegion) == upper.index)
+                dots.append({*point, sample});
+        }
     }
-    return std::copysign(remaining, source);
+}
+
+HandLayout buildLayout(Hand hand)
+{
+    HandLayout layout;
+    auto &coverage = layout.coverage;
+    const auto &mesh = model(hand);
+    if (!mesh.valid) return layout;
+    for (int finger = 0; finger < FingersPerHand; ++finger) {
+        QVector<ArrayGrid> patches;
+        for (int i = 0; i < RegionsPerHand; ++i) {
+            const auto &region = mesh.regions[i];
+            if (int(region.finger) != finger) continue;
+            const auto &p = region.footprint;
+            const auto along = (p[FootprintNodes - FootprintSide].position - p[0].position).toVector2D();
+            const auto across = (p[FootprintSide - 1].position - p[0].position).toVector2D();
+            patches.append({i, p[FootprintNodes / 2].position.toVector2D(), along / (FootprintSide - 1), across / (FootprintSide - 1)});
+        }
+        if (patches.isEmpty()) continue;
+        const auto axis = (patches.back().center - patches.front().center).normalized();
+        QVector<qsizetype> faces;
+        for (qsizetype face = 0; face < mesh.faceFingers.size(); ++face) {
+            if (mesh.faceFingers[face] == fingerId(hand, Finger(finger))) faces.append(face);
+        }
+        if (faces.isEmpty()) continue;
+        const auto digit = Finger(finger);
+        const auto rows = nativeRows(patches);
+        auto &pad = layout.pads[finger];
+        for (qsizetype r = 0; r < rows.size(); ++r) {
+            const auto &row = rows[r];
+            if (row.region >= 0 && row.nativeRow == 0) {
+                const auto &patch = patchLayout(row.region);
+                const float start = r + (FootprintSide - 1) * patch.sites[patch.nativeCount - 1].uv.y();
+                const float end = r + (FootprintSide - 1) * patch.sites.front().uv.y();
+                pad.bands.append({row.region, int(r), start, end});
+            }
+        }
+        const auto appendSection = [&](const GridRow &row, const QVector<SliceEdge> &edges) {
+            const auto section = palmSection(edges, digit, pad.rows.isEmpty() ? PalmSection{} : pad.rows.back().section);
+            QVector2D normal(-row.columnStep.y(), row.columnStep.x());
+            if (QVector2D::dotProduct(normal, axis) < 0) normal = -normal;
+            pad.rows.append({row.center, normal.normalized(), row.columnStep / row.columnStep.lengthSquared(),
+                             row.columnStep.length(), section});
+        };
+        for (qsizetype r = 0; r < rows.size(); ++r) {
+            const auto &row = rows[r];
+            if (r > 0) {
+                const auto &previous = rows[r - 1];
+                const GridRow mid{.5f * (previous.center + row.center), .5f * (previous.columnStep + row.columnStep)};
+                appendSection(mid, slice(mesh, faces, mid));
+            }
+            appendSection(row, slice(mesh, faces, row));
+        }
+        for (qsizetype i = 1; i < patches.size(); ++i)
+            appendGapDots(coverage[finger], pad, mesh, faces,
+                          mesh.regions[patches[i-1].region], mesh.regions[patches[i].region]);
+    }
+    return layout;
+}
+
+const HandLayout &handLayout(Hand hand)
+{
+    if (hand == Hand::Left) {
+        static const auto left = buildLayout(Hand::Left);
+        return left;
+    }
+    static const auto right = buildLayout(Hand::Right);
+    return right;
+}
+
+}
+
+const FingerCoverage &fingerCoverage(Hand hand) { return handLayout(hand).coverage; }
+
+bool locatePressureSample(Hand hand, Finger finger, const QVector3D &surface, bool fullCoverage, PressureSample &sample)
+{
+    return samplePadSurface(handLayout(hand).pads[int(finger)], model(hand), finger, surface, fullCoverage, sample);
+}
+
+float PressureSample::heatValue(const HandNormalReadings &z) const
+{
+    const auto weighted = [&](int region, const PointWeights &p) {
+        float sum = 0;
+        for (int i=0; i<4; ++i) sum += p.weights[i]*z[region*WireSlots+p.nodes[i]];
+        return sum;
+    };
+    return heatNearWeight*weighted(nearRegion,nearPoints) + heatFarWeight*weighted(farRegion,farPoints);
 }
 
 tactile::Force PressureSample::force(Hand hand, const Readings &readings) const
 {
-    const auto taxel = [&](int n) -> const tactile::Force & {
-        return readings[arrayIndex(hand, n / PointsPerRegion)][n % PointsPerRegion];
+    const auto a = nearPoints.apply(readings[arrayIndex(hand,nearRegion)]);
+    if (distanceLoss < .001f) return a;
+    const auto b = farPoints.apply(readings[arrayIndex(hand,farRegion)]);
+    const auto extend = [&](double nearValue, double farValue) {
+        const double shared = std::clamp(farValue,std::min(0.,nearValue),std::max(0.,nearValue));
+        const double value = nearValue + between*(shared-nearValue);
+        return std::copysign(std::max(0.,std::min(std::abs(value),double(tactileGlyphs::PressureColorMaximum))-distanceLoss),value);
     };
-    const auto &a = taxel(nodes[0]), &b = taxel(nodes[1]), &c = taxel(nodes[2]), &d = taxel(nodes[3]);
-    return {value(float(a.x), float(b.x), float(c.x), float(d.x)), value(float(a.y), float(b.y), float(c.y), float(d.y)),
-            value(float(a.z), float(b.z), float(c.z), float(d.z))};
+    return {extend(a.x,b.x),extend(a.y,b.y),extend(a.z,b.z)};
 }
-
 }

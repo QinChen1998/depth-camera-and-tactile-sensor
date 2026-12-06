@@ -834,7 +834,14 @@ void TactileVisualizationWidget::createSerialControls(QVBoxLayout *root)
     });
     m_scanPorts=new QPushButton;m_scanPorts->setObjectName("tactileRefreshPorts");
     m_availableSerialPorts=[] {
-        QStringList ports;for(const auto &port:QSerialPortInfo::availablePorts())ports.append(port.portName());return ports;
+        QStringList ports;
+        for (const auto &port : QSerialPortInfo::availablePorts()) {
+            // The glove bridge owns this WCH multi-port adapter (including its spare channel).
+            if ((port.vendorIdentifier()==0x1a86 && port.productIdentifier()==0x55d9)
+                || port.description().contains(QStringLiteral("WCH USB-SERIAL Ch "),Qt::CaseInsensitive)) continue;
+            ports.append(port.portName());
+        }
+        return ports;
     };
     refreshSerialPorts();
     connect(m_scanPorts,&QPushButton::clicked,this,&TactileVisualizationWidget::refreshSerialPorts);

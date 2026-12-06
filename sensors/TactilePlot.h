@@ -15,7 +15,8 @@ struct TactilePlotSample {
     bool bridgeFromPrevious = false;
 };
 
-inline void paintTactileCurve(QWidget &widget, const QVector<TactilePlotSample> &plot, qint64 end, qint64 windowNs)
+inline void paintTactileCurve(QWidget &widget, const QVector<TactilePlotSample> &plot, qint64 end, qint64 windowNs,
+                              bool showIsolatedSamples = false)
 {
     QPainter p(&widget);
     p.setRenderHint(QPainter::Antialiasing);
@@ -54,13 +55,24 @@ inline void paintTactileCurve(QWidget &widget, const QVector<TactilePlotSample> 
     p.save();p.setClipRect(area);
     for(int axis=0;axis<3;++axis) {
         p.setPen(QPen(colors[axis],1.8));QPainterPath path,bridges;bool first=true;QPointF previous;
-        for(const auto &sample:plot) {
+        for(qsizetype i=0;i<plot.size();++i) {
+            const auto &sample=plot[i];
             if(sample.timeNs<0){first=true;continue;}
             const auto &f=sample.force;
             const double value=axis==0?f.x:axis==1?f.y:f.z;
             const QPointF point(area.right()+double(sample.timeNs-end)/windowNs*area.width(),area.bottom()-(value-low)/(high-low)*area.height());
             if(!first&&sample.startsSegment&&sample.bridgeFromPrevious){bridges.moveTo(previous);bridges.lineTo(point);}
-            if(first||sample.startsSegment)path.moveTo(point);else path.lineTo(point);first=false;previous=point;
+            if(first || sample.startsSegment) {
+                path.moveTo(point);
+                if(showIsolatedSamples && (i+1==plot.size() || plot[i+1].timeNs<0 || plot[i+1].startsSegment)) {
+                    p.setBrush(colors[axis]);
+                    p.drawEllipse(point,2.5,2.5);
+                    p.setBrush(Qt::NoBrush);
+                }
+            } else {
+                path.lineTo(point);
+            }
+            first=false;previous=point;
         }
         p.drawPath(path);
         p.setPen(QPen(colors[axis],1.4,Qt::DashLine));p.drawPath(bridges);

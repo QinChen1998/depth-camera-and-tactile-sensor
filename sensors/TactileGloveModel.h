@@ -1,18 +1,18 @@
 #pragma once
 
-#include "TactileFrame.h"
+#include "TactileGloveLayout.h"
 #include <QVector>
 #include <QVector2D>
 #include <QVector3D>
 #include <array>
 #include <deque>
+#include <memory>
 
 namespace tactileGlove {
 
-inline constexpr int GridSide = 5;
-inline constexpr int PointsPerRegion = GridSide * GridSide;
-inline constexpr int StandardGridSide = 2 * GridSide - 1;
-inline constexpr int StandardPointsPerRegion = StandardGridSide * StandardGridSide;
+// Support mesh for camera/coverage geometry only. Physical P/I identities use PatchLayout.
+inline constexpr int FootprintSide = 5;
+inline constexpr int FootprintNodes = FootprintSide * FootprintSide;
 inline constexpr int RegionsPerHand = 13;
 inline constexpr int ArrayCount = 2 * RegionsPerHand;
 inline constexpr int FingersPerHand = 5;
@@ -40,8 +40,10 @@ struct TangentBasis {
 struct Region {
     Finger finger = Finger::Thumb;
     Segment segment = Segment::Proximal;
-    std::array<SensorPoint, StandardPointsPerRegion> points;
-    std::array<TangentBasis, PointsPerRegion> tangents;
+    int index = 0;
+    QVector<SensorPoint> points;
+    std::array<SensorPoint, FootprintNodes> footprint;
+    QVector<TangentBasis> tangents;
 };
 
 struct Bounds { QVector3D minimum, maximum; };
@@ -65,19 +67,20 @@ const Model &model(Hand hand);
 
 constexpr int arrayIndex(Hand hand, int region) { return static_cast<int>(hand) * RegionsPerHand + region; }
 constexpr int fingerId(Hand hand, Finger finger) { return 1 + int(hand) * FingersPerHand + int(finger); }
-using ArrayReadings = std::array<tactile::Force, PointsPerRegion>;
 using Readings = std::array<ArrayReadings, ArrayCount>;
-using HandNormalReadings = std::array<float, RegionsPerHand * PointsPerRegion>;
+using HandNormalReadings = std::array<float, RegionsPerHand * WireSlots>;
 
-// Native taxel indices within one hand. Outside a measured patch the two pairs
-// lie on its nearest edge and the opposing edge of the gap, in that order.
+constexpr bool replyTimesCompatible(quint64 a, quint64 b, quint64 windowUs)
+{
+    return a && b && (a>b ? a-b : b-a)<=windowUs;
+}
+
 struct PressureSample {
-    std::array<quint16, 4> nodes;
-    float across, between, distanceLoss;
-    float edgeMidpointWeight = 0;
+    int nearRegion = 0, farRegion = 0;
+    PointWeights nearPoints, farPoints;
+    float between = 0, distanceLoss = 0;
+    float heatNearWeight = 1, heatFarWeight = 0;
     quint8 opacity = 255;
-    float heatNearWeight = 0, heatFarWeight = 0;
-    float value(float a, float b, float c, float d) const;
     float heatValue(const HandNormalReadings &z) const;
     tactile::Force force(Hand hand, const Readings &readings) const;
 };
@@ -86,7 +89,6 @@ bool locatePressureSample(Hand hand, Finger finger, const QVector3D &surface, bo
 struct CoveragePoint {
     SensorPoint surface;
     PressureSample sample;
-    bool denseOnly;
 };
 using FingerCoverage = std::array<QVector<CoveragePoint>, FingersPerHand>;
 const FingerCoverage &fingerCoverage(Hand hand);
@@ -110,13 +112,14 @@ public:
     bool holding() const { return m_holding; }
     quint64 frames() const { return m_frames; }
     quint64 rejected() const { return m_rejected; }
-    const Readings &latest() const { return m_latest; }
-    const Readings &displayed() const { return m_displayed; }
-    const Readings &baseline() const { return m_baseline; }
+    const Readings &latest() const { return m_buffers->latest; }
+    const Readings &displayed() const { return m_buffers->displayed; }
+    const Readings &baseline() const { return m_buffers->baseline; }
     const std::deque<SimulationSample> &history() const { return m_history; }
 
 private:
-    Readings m_latest{}, m_displayed{}, m_baseline{};
+    struct Buffers { Readings latest{}, displayed{}, baseline{}; };
+    std::unique_ptr<Buffers> m_buffers=std::make_unique<Buffers>();
     std::deque<SimulationSample> m_history;
     Preset m_preset = Preset::FingertipContact;
     qint64 m_startNs = 0;
@@ -125,8 +128,7 @@ private:
 };
 
 tactile::Force displayForce(const tactile::Force &raw, const tactile::Force &baseline, double noiseThreshold);
-tactile::Force samplePoint(const ArrayReadings &values, int point);
-tactile::Force displayPointForce(const ArrayReadings &raw, const ArrayReadings &baseline, int point, double noiseThreshold);
-QString pointLabel(int point);
+tactile::Force samplePoint(int region, const ArrayReadings &values, int point);
+tactile::Force displayPointForce(int region, const ArrayReadings &raw, const ArrayReadings &baseline, int point, double noiseThreshold);
 
 }

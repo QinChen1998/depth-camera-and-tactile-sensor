@@ -1,0 +1,153 @@
+{
+  "passed": true,
+  "duration_s": 20.000483,
+  "port": 45454,
+  "udp_packets": 1999,
+  "packet_bytes": 2776,
+  "publish_hz": 99.9,
+  "sequence_gaps": 0,
+  "full_frames": 1998,
+  "fault_position_snapshots": 0,
+  "cli_frame_seq": [
+    2014,
+    2015,
+    2016
+  ],
+  "cli_valid_positions": 39,
+  "cli_reserved_positions": 9,
+  "cli_verified": true,
+  "sender_exit": 0,
+  "cli_exit": 0,
+  "positions": [
+    {
+      "index": 0,
+      "name": "拇指尖",
+      "status_snapshots": {
+        "1": 1,
+        "2": 1998
+      },
+      "sample_increments": 1626,
+      "sample_hz": 81.35
+    },
+    {
+      "index": 1,
+      "name": "拇指根",
+      "status_snapshots": {
+        "1": 1,
+        "2": 1998
+      },
+      "sample_increments": 1626,
+      "sample_hz": 81.35
+    },
+    {
+      "index": 2,
+      "name": "食指尖",
+      "status_snapshots": {
+        "1": 1,
+        "2": 1998
+      },
+      "sample_increments": 1627,
+      "sample_hz": 81.39
+    },
+    {
+      "index": 3,
+      "name": "食指中",
+      "status_snapshots": {
+        "1": 1,
+        "2": 1998
+      },
+      "sample_increments": 1627,
+      "sample_hz": 81.39
+    },
+    {
+      "index": 4,
+      "name": "食指根",
+      "status_snapshots": {
+        "1": 1,
+        "2": 1998
+      },
+      "sample_increments": 1627,
+      "sample_hz": 81.4
+    },
+    {
+      "index": 5,
+      "name": "中指尖",
+      "status_snapshots": {
+        "1": 1,
+        "2": 1998
+      },
+      "sample_increments": 1624,
+      "sample_hz": 81.22
+    },
+    {
+      "index": 6,
+      "name": "中指中",
+      "status_snapshots": {
+        "1": 1,
+        "2": 1998
+      },
+      "sample_increments": 1623,
+      "sample_hz": 81.21
+    },
+    {
+      "index": 7,
+      "name": "中指根",
+      "status_snapshots": {
+        "1": 1,
+        "2": 1998
+      },
+      "sample_increments": 1627,
+      "sample_hz": 81.4
+    },
+    {
+      "index": 8,
+      "name": "无名指尖",
+      "status_snapshots": {
+        "1": 1,
+        "2": 1998
+      },
+      "sample_increments": 1632,
+      "sample_hz": 81.66
+    },
+    {
+      "index": 9,
+      "name": "无名指中",
+      "status_snapshots": {
+        "1": 1,
+        "2": 1998
+      },
+      "sample_increments": 1632,
+      "sample_hz": 81.66
+    },
+    {
+      "index": 10,
+      "name": "无名指根",
+      "status_snapshots": {
+        "1": 1,
+        "2": 1998
+      },
+      "sample_increments": 3260,
+      "sample_hz": 163.07
+    },
+    {
+      "index": 11,
+      "name": "小指尖",
+      "status_snapshots": {
+        "1": 1,
+        "2": 1998
+      },
+      "sample_increments": 1625,
+      "sample_hz": 81.3
+    },
+    {
+      "index": 12,
+      "name": "小指根",
+      "status_snapshots": {
+        "1": 1,
+        "2": 1998
+      },
+      "sample_increments": 1625,
+      "sample_hz": 81.3
+    }
+  ]
+}

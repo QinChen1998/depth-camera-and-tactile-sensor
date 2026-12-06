@@ -27,6 +27,7 @@
 #include "../sensors/TactileGlyphs.h"
 #include "../sensors/TactileGloveCanvas.h"
 #include "../sensors/TactileGloveWidget.h"
+#include "TactileGloveSdkTests.h"
 #include "../sensors/TactileProjection.h"
 #include "../sensors/TactileSceneAdapter.h"
 #endif
@@ -117,22 +118,82 @@ bool gloveInterpolatesOriginalReadings()
 {
     using namespace tactileGlove;
     ArrayReadings raw{}, baseline{};
-    for (int i = 0; i < PointsPerRegion; ++i) {
-        raw[i] = {double(i * 100), double(-i * 50), double(i - 5)};
-        baseline[i] = {100, -50, 10};
+    for (int i=0; i<WireSlots; ++i) { raw[i]={i*100.,-i*50.,double(i-5)}; baseline[i]={100,-50,10}; }
+    for (int region : {0,1,4}) {
+        const auto &layout=patchLayout(region);
+        for (int i=0; i<layout.sites.size(); ++i) {
+            PointWeights w;
+            const auto expected=samplePoint(region,raw,i);
+            if (!layout.weightsAt(layout.sites[i].uv,w)) return false;
+            const auto actual=w.apply(raw);
+            if (std::max({std::abs(actual.x-expected.x),std::abs(actual.y-expected.y),std::abs(actual.z-expected.z)})>.001
+                || (i<layout.nativeCount && !tactile::sameForce(raw[i],samplePoint(region,raw,i)))) return false;
+        }
+        if (region != 0) {
+            QVector<LayoutSite> top;
+            for (const auto &site : layout.sites)
+                if (std::abs(site.uv.y()-1.f) < 1e-6f) top.append(site);
+            std::sort(top.begin(), top.end(), [](const auto &a, const auto &b) { return a.uv.x()<b.uv.x(); });
+            const int count = region == 1 ? 3 : 4;
+            if (top.size() != count) return false;
+            for (int i=0; i<count; ++i) {
+                const double t = double(i)/(count-1);
+                const auto value=top[i].source.apply(raw);
+                if (std::abs(top[i].uv.x()-(.25+.5*t))>.0001 || std::abs(value.x-100*t)>.0001
+                    || std::abs(value.y+50*t)>.0001 || std::abs(value.z-(t-5))>.0001) return false;
+            }
+        }
     }
-    // I1 bisects P1/P6 and I20 bisects P20/P25, always along the same column.
-    ArrayReadings impulse{};
-    impulse[1].z = 1000;
-    impulse[5].z = 200;
-    return tactile::sameForce(samplePoint(raw, 24), raw[24])
-        && tactile::sameForce(samplePoint(raw, 25), {250, -125, -2.5})
-        && tactile::sameForce(samplePoint(raw, 44), {2150, -1075, 16.5})
-        && tactile::sameForce(samplePoint(raw, 45), {50, -25, -4.5})
-        && tactile::sameForce(samplePoint(raw, 64), {2350, -1175, 18.5})
-        && samplePoint(impulse, 65).z == 300 && samplePoint(impulse, 80).z == 0
-        && tactile::sameForce(displayPointForce(raw, baseline, 25, 150), {200, -100, -12.5})
-        && tactile::sameForce(displayPointForce(raw, raw, 44, 150), {});
+    const auto &small = patchLayout(0);
+    PointWeights edge;
+    return !small.weightsAt({0, .9f}, edge) && !small.weightsAt({0, .1f}, edge)
+        && small.weightsAt({0, .9f}, edge, true) && tactile::sameForce(edge.apply(raw), raw[0])
+        && small.weightsAt({0, .1f}, edge, true) && tactile::sameForce(edge.apply(raw), raw[4])
+        && small.sites.size()==28 && tactile::sameForce(samplePoint(0,raw,8),{50,-25,-4.5})
+        && tactile::sameForce(displayPointForce(0,raw,baseline,8,150),{0,0,-14.5})
+        && tactile::sameForce(displayPointForce(1,raw,raw,25,0),{});
+}
+
+bool gloveStandardRowsAndTipShoulders()
+{
+    using namespace tactileGlove;
+    if (patchLayout(1).nativeCount != 26 || patchLayout(1).sites.size() != 46 ||
+        patchLayout(4).nativeCount != 18 || patchLayout(4).sites.size() != 58) return false;
+    const auto &small = patchLayout(0);
+    for (int row = 0; row < 4; ++row) {
+        for (int col = 0; col < 7; ++col) {
+            const QVector2D expected(col / 6.f, .8f - .2f * row);
+            const bool physical = (row == 0 || row == 3) && col % 2 == 0;
+            int count = 0;
+            for (int i = 0; i < small.sites.size(); ++i) {
+                if ((small.sites[i].uv - expected).lengthSquared() > 1e-8f) continue;
+                if ((i < small.nativeCount) != physical) return false;
+                ++count;
+            }
+            if (count != 1) return false;
+        }
+    }
+    for (int region : {1, 4}) {
+        const auto &layout = patchLayout(region);
+        ArrayReadings positions{};
+        for (int i = 0; i < layout.nativeCount; ++i)
+            positions[i] = {layout.sites[i].uv.x(), layout.sites[i].uv.y(), 1};
+        for (int row = 66; row <= 112; ++row) {
+            QVector2D previous;
+            for (int col = -5; col <= 105; ++col) {
+                const QVector2D uv(col / 100.f, row / 100.f);
+                PointWeights weights;
+                QVector2D offset;
+                if (!layout.weightsAt(uv, weights, true, &offset)) return false;
+                const auto v = weights.apply(positions);
+                const QVector2D sampled(float(v.x), float(v.y));
+                if (std::abs(v.z - 1) > .0001 || (sampled - (uv - offset)).length() > .0002f
+                    || (col > -5 && (sampled - previous).length() > .0102f)) return false;
+                previous = sampled;
+            }
+        }
+    }
+    return true;
 }
 
 bool gloveUsesLocalShearAxes()
@@ -140,9 +201,9 @@ bool gloveUsesLocalShearAxes()
     using namespace tactileGlove;
     for (const auto hand : {Hand::Left, Hand::Right}) {
         for (const auto &region : model(hand).regions) {
-            const auto along = (region.points[20].position - region.points[0].position).toVector2D();
-            const auto across = (region.points[4].position - region.points[0].position).toVector2D();
-            for (int i = 0; i < PointsPerRegion; ++i) {
+            const auto along = (region.footprint[20].position - region.footprint[0].position).toVector2D();
+            const auto across = (region.footprint[4].position - region.footprint[0].position).toVector2D();
+            for (int i = 0; i < patchLayout(region.index).nativeCount; ++i) {
                 const auto &basis = region.tangents[i];
                 const auto &normal = region.points[i].normal;
                 if (std::abs(basis.x.lengthSquared() - 1) > 1e-4f || std::abs(basis.y.lengthSquared() - 1) > 1e-4f
@@ -155,8 +216,9 @@ bool gloveUsesLocalShearAxes()
     }
     // Two differently oriented taxels cancel in the centre tangent plane, even under unequal normal loads.
     Region patch;
+    patch.tangents.resize(patchLayout(0).nativeCount);
     const float diagonal = std::sqrt(.5f);
-    patch.tangents[12] = {{1, 0, 0}, {0, 1, 0}};
+    patch.tangents[patchLayout(patch.index).referencePoint] = {{1, 0, 0}, {0, 1, 0}};
     patch.tangents[0] = {{diagonal, 0, diagonal}, {0, 1, 0}};
     patch.tangents[1] = {{0, 1, 0}, {-1, 0, 0}};
     ArrayReadings values{};
@@ -166,70 +228,51 @@ bool gloveUsesLocalShearAxes()
     return std::abs(total.x) < .001 && std::abs(total.y) < .001 && total.z == 1000;
 }
 
-bool gloveBridgesArrayColumns(const tactileGlove::Region &lower, const tactileGlove::Region &upper,
-                              const QVector<QVector2D> &base, const QVector<QVector2D> &midpoints, QTextStream &out)
+bool gloveGapMatchesPhysicalPitch(const tactileGlove::Region &lower, const tactileGlove::Region &upper,
+                                 const QVector<QVector2D> &dots)
 {
     using namespace tactileGlove;
-    const auto rowPitch = [](const Region &r) { return (r.points[5].position - r.points[0].position).toVector2D().length(); };
-    const float first = rowPitch(lower), last = rowPitch(upper);
-    const auto firstColumn = (lower.points[21].position - lower.points[20].position).toVector2D();
-    const auto lastColumn = (upper.points[1].position - upper.points[0].position).toVector2D();
-    const auto start = lower.points[22].position.toVector2D(), end = upper.points[2].position.toVector2D();
-    const float length = (end - start).length();
-    const auto along = (end - start) / length;
-    const float corridor = .4f * std::min(firstColumn.length(), lastColumn.length());
-    const int steps = qRound(length / (.5f * (first + last)));
-    QVector<QVector2D> centers{start};
-    for (const auto &p : base) {
-        const auto delta = p - start;
-        const float t = QVector2D::dotProduct(delta, along);
-        if (t > .01f && t < length - .01f && (delta - t * along).length() < corridor) centers.append(p);
+    const auto &lo = patchLayout(lower.index), &hi = patchLayout(upper.index);
+    const int lastRow = hi.nativeCount - hi.rows.back();
+    const auto a = lower.points[0].position.toVector2D();
+    const auto b = lower.points[lo.rows.front()-1].position.toVector2D();
+    const auto c = upper.points[hi.nativeCount-1].position.toVector2D();
+    const auto d = upper.points[lastRow].position.toVector2D();
+    const auto start = .5f*(a+b), end = .5f*(c+d);
+    const auto previous = .5f*(lower.points[lo.rows[0]].position +
+                               lower.points[lo.rows[0]+lo.rows[1]-1].position).toVector2D();
+    const auto following = .5f*(upper.points[lastRow-1].position +
+                                upper.points[lastRow-hi.rows[hi.rows.size()-2]].position).toVector2D();
+    const float pitchA = (previous-start).length(), pitchB = (following-end).length();
+    const float acrossA = (b-a).length()/(lo.rows.front()-1), acrossB = (c-d).length()/(hi.rows.back()-1);
+    const auto cross = [](QVector2D x, QVector2D y) { return x.x()*y.y() - x.y()*y.x(); };
+    const float side = cross(b-a,end-start)>0 ? 1.f : -1.f;
+    QVector<QVector<QVector2D>> rows;
+    for (const auto xy : dots) {
+        // The two end lines exclude the patches and cap. The other two lines exclude the flanks.
+        if (side*cross(b-a,xy-a)<=.001f || side*cross(d-c,xy-c)<=.001f ||
+            side*cross(c-b,xy-b)<-.002f || side*cross(a-d,xy-d)<-.002f) return false;
+        if (rows.isEmpty() || QVector2D::dotProduct(xy-rows.back().back(), b-a)<0)
+            rows.append(QVector<QVector2D>{});
+        rows.back().append(xy);
     }
-    centers.append(end);
-    if (centers.size() != steps + 1) return false;
-    std::sort(centers.begin(), centers.end(), [&](auto a, auto b) { return QVector2D::dotProduct(b - a, along) > 0; });
-    const auto contains = [](const QVector<QVector2D> &points, const QVector2D &xy) {
-        return std::any_of(points.cbegin(), points.cend(), [&](const auto &p) { return (p - xy).lengthSquared() < 1e-4f; });
+    const int intervals = std::max(1, qRound((end-start).length()/(.5f*(pitchA+pitchB))));
+    if (rows.size()!=intervals-1) return false;
+    auto lastCenter=start;
+    const auto validPitch = [&](float distance) {
+        return distance >= .65f*std::min(pitchA,pitchB) && distance <= 1.4f*std::max(pitchA,pitchB);
     };
-    const int lanes = lower.finger == Finger::Thumb ? 11 : 9;
-    auto previousColumn = firstColumn;
-    for (int r = 1; r <= steps; ++r) {
-        auto column = lastColumn;
-        if (r < steps) {
-            // Infer this row's heading from two actual original sites, including on the curved thumb.
-            const auto estimated = centers[r] + firstColumn + (r / float(steps)) * (lastColumn - firstColumn);
-            const auto next = std::min_element(base.cbegin(), base.cend(), [&](auto a, auto b) {
-                return (a - estimated).lengthSquared() < (b - estimated).lengthSquared();
-            });
-            if (next == base.cend() || (*next - estimated).length() > corridor) return false;
-            column = *next - centers[r];
+    for (const auto &row : rows) {
+        if (row.size()<std::min(lo.rows.front(),hi.rows.back()) || row.size()>std::max(lo.rows.front(),hi.rows.back())) return false;
+        const auto center=.5f*(row.front()+row.back());
+        if (!validPitch((center-lastCenter).length())) return false;
+        lastCenter=center;
+        for (int i=1; i<row.size(); ++i) {
+            const float pitch=(row[i]-row[i-1]).length();
+            if (pitch<.8f*std::min(acrossA,acrossB) || pitch>1.25f*std::max(acrossA,acrossB)) return false;
         }
-        for (int lane = 0; lane < lanes; ++lane) {
-            const float c = .5f * lane - 2;
-            const auto a = centers[r - 1] + c * previousColumn, b = centers[r] + c * column;
-            const float pitch = (b - a).length();
-            if (pitch < .75f * std::min(first, last) || pitch > 1.3f * std::max(first, last)
-                || (r < steps && !contains(lane % 2 ? midpoints : base, b)) || !contains(midpoints, .5f * (a + b))) {
-                out << "Glove bridge row " << r << ", lane " << lane << ", pitch " << pitch << Qt::endl;
-                return false;
-            }
-        }
-        previousColumn = column;
     }
-    return true;
-}
-
-bool gloveMidpointJoinsColumn(const QVector2D &mid, const QVector<QVector2D> &base, const QVector2D &axis)
-{
-    for (const auto &lower : base) {
-        const auto delta = mid - lower;
-        const float halfPitch = delta.length();
-        if (halfPitch < .7f || halfPitch > 2.6f || QVector2D::dotProduct(delta, axis) < .90f * halfPitch) continue;
-        const auto upper = mid + delta;
-        if (std::any_of(base.begin(), base.end(), [&](const auto &p) { return (p - upper).lengthSquared() < 1e-4f; }))
-            return true;
-    }
-    return false;
+    return validPitch((end-lastCenter).length());
 }
 
 bool gloveHeatmapWrapsArray(tactileGlove::Hand hand, int regionIndex, double &narrowest, double &widest, QTextStream &out)
@@ -237,9 +280,9 @@ bool gloveHeatmapWrapsArray(tactileGlove::Hand hand, int regionIndex, double &na
     using namespace tactileGlove;
     const auto &mesh = model(hand);
     const auto &region = mesh.regions[regionIndex];
-    const auto origin = region.points[12].position;
-    const auto along = (region.points[22].position - region.points[2].position).toVector2D().normalized();
-    const auto across = (region.points[14].position - region.points[10].position).toVector2D().normalized();
+    const auto origin = region.footprint[12].position;
+    const auto along = (region.footprint[22].position - region.footprint[2].position).toVector2D().normalized();
+    const auto across = (region.footprint[14].position - region.footprint[10].position).toVector2D().normalized();
     QVector<QVector3D> ring;
     // Probe the actual mesh contour, including the palm, both side walls and the back.
     for (qsizetype face = 0; face < mesh.faceFingers.size(); ++face) {
@@ -294,100 +337,46 @@ bool gloveCoversPalmarSurfaces(QTextStream &out)
     for (const auto hand : {Hand::Left, Hand::Right}) {
         const auto &mesh = model(hand);
         const auto &coverage = fingerCoverage(hand);
-        int sparseTotal = 0, denseTotal = 0;
+        int total = 0;
         double narrowest = 180, widest = 0;
         for (int f = 0; f < FingersPerHand; ++f) {
-            bool pointsOK = true;
-            QVector<int> sources;
-            for (int i = 0; i < RegionsPerHand; ++i) if (int(mesh.regions[i].finger) == f) sources.append(i);
-            const auto center = [&](int i) { return mesh.regions[i].points[PointsPerRegion / 2].position.toVector2D(); };
-            const auto axis = (center(sources.last()) - center(sources.first())).normalized();
-            const auto along = [&](int i) { return QVector2D::dotProduct(center(i), axis); };
-            const auto &proximal = mesh.regions[sources.front()].points;
-            const auto rootEdge = proximal[GridSide / 2].position.toVector2D();
-            const auto rootAxis = (proximal[PointsPerRegion - GridSide].position - proximal[0].position).toVector2D().normalized();
-            int sparse = 0, dense = 0;
-            bool aligned = true, rootClipped = true;
-            QVector<QVector2D> sparseSites, midpoints;
-            bool tip = false;
-            QSet<int> bridged;
-            for (const auto &site : coverage[f]) {
-                for (const int n : site.sample.nodes) {
-                    if (!sources.contains(n / PointsPerRegion)) return false;
-                    const int r = n % PointsPerRegion / GridSide, c = n % GridSide;
-                    pointsOK &= r == 0 || r == GridSide - 1 || c == 0 || c == GridSide - 1;
-                }
-                const auto &point = site.surface;
-                const auto xy = point.position.toVector2D();
-                rootClipped &= QVector2D::dotProduct(xy - rootEdge, rootAxis) >= -.002f;
-                const float t = QVector2D::dotProduct(xy, axis);
-                pointsOK &= site.sample.distanceLoss > 0 && std::abs(point.normal.lengthSquared() - 1) < 1e-4
-                    && point.normal.z() > 0;
-                ++dense;
-                if (site.denseOnly) {
-                    midpoints.append(xy);
-                } else {
-                    ++sparse;
-                    sparseSites.append(xy);
-                    tip |= t > along(sources.last());
-                    const int a = site.sample.nodes[0] / PointsPerRegion, b = site.sample.nodes[2] / PointsPerRegion;
-                    if (a != b) bridged.insert(std::min(a, b));
-                }
-                for (int region : sources) {
-                    const auto &p = mesh.regions[region].points;
-                    const auto column = (p[4].position - p[0].position).toVector2D();
-                    const auto alongPatch = (p[20].position - p[0].position).toVector2D();
-                    const auto delta = xy - center(region);
-                    const float r = (GridSide - 1) * QVector2D::dotProduct(delta, alongPatch) / alongPatch.lengthSquared();
-                    const float c = (GridSide - 1) * QVector2D::dotProduct(delta, column) / column.lengthSquared();
-                    pointsOK &= std::abs(r) > 2 || std::abs(c) > 2;
-                    if (std::abs(r) <= 2.001f || (region == sources.back() && r > 2)) {
-                        const float scale = site.denseOnly ? 2.f : 1.f;
-                        aligned &= std::abs(scale * r - std::round(scale * r)) < .004f
-                            && std::abs(scale * c - std::round(scale * c)) < .004f
-                            && (!site.denseOnly || qRound(2 * r) % 2 != 0 || qRound(2 * c) % 2 != 0)
-                            && c >= -2.001f && c <= (f == int(Finger::Thumb) ? 3.001f : 2.001f);
-                    }
-                }
+            QVector<int> regions;
+            for (const auto &r : mesh.regions) {
+                if (int(r.finger) != f) continue;
+                regions.append(r.index);
+                ok &= gloveHeatmapWrapsArray(hand,r.index,narrowest,widest,out);
             }
-            for (qsizetype i = 1; i < sources.size(); ++i)
-                aligned &= gloveBridgesArrayColumns(mesh.regions[sources[i - 1]], mesh.regions[sources[i]], sparseSites, midpoints, out);
-            for (int region : sources)
-                for (int i = 0; i < PointsPerRegion; ++i)
-                    sparseSites.append(mesh.regions[region].points[i].position.toVector2D());
-            QVector<QVector2D> acrossMids;
-            for (qsizetype i = 0; i < sparseSites.size(); ++i) {
-                for (qsizetype j = i + 1; j < sparseSites.size(); ++j) {
-                    const auto delta = sparseSites[j] - sparseSites[i];
-                    const float pitch = delta.length();
-                    if (pitch > 1.9f && pitch < 3.5f && std::abs(QVector2D::dotProduct(axis, delta)) < .28f * pitch)
-                        acrossMids.append(.5f * (sparseSites[i] + sparseSites[j]));
+            int assigned = 0;
+            for (int i = 1; i < regions.size(); ++i) {
+                const int lower=regions[i-1], upper=regions[i];
+                QVector<QVector2D> dots;
+                for (const auto &site : coverage[f]) {
+                    const auto &s=site.sample;
+                    if (std::min(s.nearRegion,s.farRegion)!=lower || std::max(s.nearRegion,s.farRegion)!=upper) continue;
+                    const auto validWeights = [&](int region, const PointWeights &w) {
+                        float sum=0;
+                        for (int k=0;k<4;++k) {
+                            if (w.nodes[k]<0 || w.nodes[k]>=patchLayout(region).nativeCount || w.weights[k]<-.001f) return false;
+                            sum+=w.weights[k];
+                        }
+                        return std::abs(sum-1)<.001f;
+                    };
+                    ok &= validWeights(s.nearRegion,s.nearPoints) && validWeights(s.farRegion,s.farPoints)
+                        && s.distanceLoss>0 && site.surface.normal.z()>=.5f
+                        && std::abs(site.surface.normal.lengthSquared()-1)<.0001f;
+                    dots.append(site.surface.position.toVector2D());
                 }
+                const bool valid = gloveGapMatchesPhysicalPitch(mesh.regions[lower],mesh.regions[upper],dots);
+                out << "Glove gap " << int(hand) << '/' << lower << '-' << upper << ", points " << dots.size()
+                    << ", physical spacing and bounds " << valid << Qt::endl;
+                ok &= valid;
+                assigned += int(dots.size());
             }
-            const auto lanes = sparseSites + acrossMids;
-            const bool midpointsSupported = std::all_of(midpoints.begin(), midpoints.end(), [&](const auto &xy) {
-                return std::any_of(acrossMids.cbegin(), acrossMids.cend(), [&](const auto &p) { return (p - xy).lengthSquared() < 1e-4f; })
-                    || gloveMidpointJoinsColumn(xy, lanes, axis);
-            });
-            const bool regularPad = std::all_of(sources.cbegin(), sources.cend(), [&](int region) {
-                return gloveHeatmapWrapsArray(hand, region, narrowest, widest, out);
-            });
-            const bool fingerOK = pointsOK && rootClipped && midpointsSupported && aligned && regularPad
-                && tip && bridged.size() == sources.size() - 1 && sparse > 0 && dense > sparse;
-            if (!fingerOK)
-                out << "Palmar finger " << fingerId(hand, Finger(f)) << ": valid points " << pointsOK
-                    << ", tip " << tip << ", bridged " << bridged.size() << ", regular heatmap " << regularPad
-                    << ", root clipped " << rootClipped << ", midpoints supported " << midpointsSupported
-                    << ", lattice and gap alignment " << aligned
-                    << ", sparse " << sparse << ", dense " << dense << Qt::endl;
-            ok &= fingerOK;
-            sparseTotal += sparse;
-            denseTotal += dense;
+            ok &= assigned == coverage[f].size() && assigned>0;
+            total += assigned;
         }
-        ok &= sparseTotal == 210;
-        out << "Glove palmar virtual points " << (hand == Hand::Left ? "left" : "right") << ": " << sparseTotal
-            << " at native density, " << denseTotal << " with standard interpolation; mesh heat arcs "
-            << narrowest << " to " << widest << " degrees" << Qt::endl;
+        out << "Glove inter-patch display points " << int(hand) << ": " << total
+            << ", independent heat arcs " << narrowest << " to " << widest << " degrees" << Qt::endl;
     }
     return ok;
 }
@@ -400,43 +389,41 @@ void checkGloveContactSpread(const std::function<void(const QString &, bool)> &c
     for (const auto hand : {Hand::Left, Hand::Right}) {
         Readings readings{};
         const auto &mesh = model(hand);
-        // Load the centres of every array while their edges are idle.
-        for (auto &array : readings) array[12] = {-2400, 1800, 2500};
+        // Fill physically internal sites; no measured interior force can leak to the outside.
+        for (int i=0; i<RegionsPerHand; ++i) {
+            const auto &layout=patchLayout(i);
+            if (layout.rows.size()>2)
+                readings[arrayIndex(hand,i)][layout.referencePoint]={-2400,1800,2500};
+        }
         for (const auto &finger : fingerCoverage(hand))
-            for (const auto &dot : finger) local &= tactile::sameForce(dot.sample.force(hand, readings), {});
-        // A standard-density midpoint in the thumb's sixth column faces two physical edge taxels.
-        bool foundMidpoint = false;
+            for (const auto &dot : finger) local &= tactile::sameForce(dot.sample.force(hand,readings),{});
+        // Uniform load may only decay outside the measured boundary. Opposite signs cancel in a gap.
+        Readings loaded{};
+        for (auto &array : loaded) array.fill({0,0,1800});
+        bool foundThumb=false, foundGap=false;
         for (const auto &dot : fingerCoverage(hand)[int(Finger::Thumb)]) {
-            const auto &s = dot.sample;
-            if (!dot.denseOnly || s.across != .5f || s.nodes[1] != s.nodes[0] + GridSide) continue;
-            auto &array = readings[arrayIndex(hand, s.nodes[0] / PointsPerRegion)];
-            auto &a = array[s.nodes[0] % PointsPerRegion], &b = array[s.nodes[1] % PointsPerRegion];
-            a.z = 2500;
-            b.z = 100;
-            thumbEdge &= s.force(hand, readings).z == 0;
-            b.z = 1300;
-            thumbEdge &= s.force(hand, readings).z > 0 && s.force(hand, readings).z < b.z;
-            a = b = {};
-            foundMidpoint = true;
+            const auto &s=dot.sample;
+            const auto z=s.force(hand,loaded).z;
+            thumbEdge &= z>=0 && z<1800;
+            foundThumb=true;
         }
-        thumbEdge &= foundMidpoint;
-        bool foundBridge = false;
         for (const auto &dot : fingerCoverage(hand)[int(Finger::Index)]) {
-            const auto &s = dot.sample;
-            if (s.across != .5f || s.nodes[0] / PointsPerRegion == s.nodes[2] / PointsPerRegion) continue;
-            bridgeMidpoints &= s.value(2500, 0, 2500, 0) == 0 && s.value(0, 2500, 0, 2500) == 0
-                && s.value(2500, 800, 2500, 800) < 800;
-            foundBridge = true;
+            const auto &s=dot.sample;
+            if (s.nearRegion==s.farRegion) continue;
+            loaded[arrayIndex(hand,s.farRegion)].fill({0,0,-1800});
+            bridgeMidpoints &= std::abs(s.force(hand,loaded).z)<=1800*(1-s.between)+.01;
+            loaded[arrayIndex(hand,s.farRegion)].fill({0,0,1800});
+            foundGap=true;
         }
-        bridgeMidpoints &= foundBridge;
-
+        thumbEdge &= foundThumb;
+        bridgeMidpoints &= foundGap;
         const int proximal = arrayIndex(hand, 2), middle = arrayIndex(hand, 3);
         const auto profile = [&](double lower, double upper, int column) {
             // Energise just one column; the centre measurements above must never feed the gap.
-            readings[proximal][22].z = lower;
-            readings[middle][2].z = upper;
-            const auto a = mesh.regions[2].points[20 + column].position;
-            const auto b = mesh.regions[3].points[column].position;
+            readings[proximal][1].z = lower;
+            readings[middle][5].z = upper;
+            const auto a = mesh.regions[2].points[column-1].position;
+            const auto b = mesh.regions[3].points[4+column-1].position;
             std::array<double, 51> z{};
             for (int i = 0; i <= 50; ++i) {
                 PressureSample sample;
@@ -449,7 +436,8 @@ void checkGloveContactSpread(const std::function<void(const QString &, bool)> &c
             return z;
         };
         const auto light = profile(400, 400, 2);
-        const auto firm = profile(2000, 2000, 2);
+        constexpr double firmLoad = 2400; // Reaches the midpoint across the two inset patch edges.
+        const auto firm = profile(firmLoad, firmLoad, 2);
         const auto single = profile(2400, 100, 2);
         const auto reverse = profile(100, 2400, 2);
         const auto adjacent = profile(2400, 2400, 1);
@@ -463,21 +451,21 @@ void checkGloveContactSpread(const std::function<void(const QString &, bool)> &c
                 && reverse[i] < 100 && saturated[i] < tactileGlyphs::PressureColorMaximum;
         }
         falloff &= lightReach > 0 && lightReach < firmReach && light[25] == 0 && firm[25] > 0;
-        bounded &= std::abs(firm[0] - 2000) < .1 && std::abs(firm[50] - 2000) < .1
+        bounded &= std::abs(firm[0] - firmLoad) < .1 && std::abs(firm[50] - firmLoad) < .1
             && single[25] == 0 && std::abs(saturated[0] - 9000) < 1;
         // The bridging columns curve slightly in XY between the two arrays.
         local &= *std::max_element(adjacent.cbegin(), adjacent.cend()) < 15;
         out << "Glove edge spread " << (hand == Hand::Left ? "left" : "right")
-            << ", gap midpoint at 400 / 2000 counts: " << light[25] << " / " << firm[25]
+            << ", gap midpoint at 400 / " << firmLoad << " counts: " << light[25] << " / " << firm[25]
             << ", active samples in the first half: " << lightReach << " / " << firmReach << " of 25" << Qt::endl;
 
-        // Compare dot and heat samplers at actual virtual sites, including the denser half-rows and the thumb side.
+        // Every visible inter-patch dot shares the heat field's physical sample coordinates.
         for (int region = 0; region < RegionsPerHand; ++region)
-            for (int i = 0; i < PointsPerRegion; ++i)
+            for (int i = 0; i < patchLayout(region).nativeCount; ++i)
                 readings[arrayIndex(hand, region)][i] = {-2000., 900., 700. + 200. * (i % 5) + 100. * (i / 5)};
         HandNormalReadings z;
         for (int i = 0; i < int(z.size()); ++i)
-            z[i] = float(readings[arrayIndex(hand, i / PointsPerRegion)][i % PointsPerRegion].z);
+            z[i] = float(readings[arrayIndex(hand, i / WireSlots)][i % WireSlots].z);
         int compared = 0;
         double maxDifference = 0;
         QVector3D worst;
@@ -493,26 +481,32 @@ void checkGloveContactSpread(const std::function<void(const QString &, bool)> &c
                 ++compared;
             }
         }
-        dotsMatchHeat &= compared > 820 && maxDifference < 5;
+        int validDotCount=0;
+        for (const auto &digit : fingerCoverage(hand)) validDotCount+=digit.size();
+        dotsMatchHeat &= compared==validDotCount && compared>0 && maxDifference<5;
         out << "Glove virtual dot/heat comparisons " << compared << ", max difference " << maxDifference
             << " counts at finger " << worstFinger << " XYZ " << worst.x() << ", " << worst.y() << ", " << worst.z() << Qt::endl;
         for (bool whole : {false, true}) {
             for (int region = 0; region < RegionsPerHand; ++region) {
                 const auto &patch = mesh.regions[region];
-                for (int i = 0; i < PointsPerRegion; ++i) {
+                for (int i = 0; i < patchLayout(region).nativeCount; ++i) {
                     PressureSample sample;
-                    nativeHeat &= locatePressureSample(hand, patch.finger, patch.points[i].position, whole, sample)
-                        && std::abs(sample.heatValue(z) - z[region * PointsPerRegion + i]) < .25f;
+                    const bool hit=locatePressureSample(hand,patch.finger,patch.points[i].position,whole,sample);
+                    const auto expected=z[region*WireSlots+i];
+                    if (!hit || std::abs(sample.heatValue(z)-expected)>=.25f) {
+                        out<<"Heat node "<<int(hand)<<'/'<<region<<'/'<<i<<" hit "<<hit<<" actual "<<sample.heatValue(z)<<" expected "<<expected<<Qt::endl;
+                        nativeHeat=false;
+                    }
                 }
             }
             // A weak loaded edge previously became transparent within a quarter of a native pitch.
             HandNormalReadings lightTip{};
             constexpr int indexTip = 4;
-            std::fill_n(lightTip.begin() + indexTip * PointsPerRegion, PointsPerRegion, 188.f);
-            const auto &p = mesh.regions[indexTip].points;
+            std::fill_n(lightTip.begin() + indexTip * WireSlots, patchLayout(indexTip).nativeCount, 188.f);
+            const auto &p = mesh.regions[indexTip].footprint;
             const auto heatAt = [&](float pitches) {
                 PressureSample sample;
-                const auto position = p[22].position + pitches * (p[22].position - p[17].position);
+                const auto position = p[21].position + pitches * (p[21].position - p[16].position);
                 return locatePressureSample(hand, Finger::Index, position, whole, sample) ? sample.heatValue(lightTip) : 0.f;
             };
             const float edge = heatAt(0), shoulder = heatAt(.25f), tail = heatAt(1), end = heatAt(2);
@@ -524,8 +518,8 @@ void checkGloveContactSpread(const std::function<void(const QString &, bool)> &c
     check("GLOVE_ONLY_LOCAL_MEASURED_EDGE_TAXELS_FEED_VIRTUAL_COVERAGE", local);
     check("GLOVE_STRONGER_CONTACT_EXTENDS_FARTHER_AND_WEAK_CONTACT_REACHES_ZERO", falloff);
     check("GLOVE_WEAK_SIDE_BOUNDS_SPREAD_FROM_A_STRONG_OPPOSING_EDGE", bounded);
-    check("GLOVE_THUMB_VIRTUAL_MIDPOINTS_STAY_BELOW_THE_WEAKER_MEASURED_EDGE_TAXEL", thumbEdge);
-    check("GLOVE_NEW_HALF_COLUMNS_IN_GAPS_STAY_BELOW_THE_ADJOINING_SOURCE", bridgeMidpoints);
+    check("GLOVE_THUMB_VIRTUAL_POINTS_ATTENUATE_MEASURED_EDGE", thumbEdge);
+    check("GLOVE_OPPOSING_SIGN_GAP_STAYS_BOUNDED", bridgeMidpoints);
     check("GLOVE_VIRTUAL_DOTS_AND_HEATMAP_SHARE_MEASUREMENT_COORDINATES", dotsMatchHeat);
     check("GLOVE_HEATMAP_REPRODUCES_EACH_NATIVE_FZ_IN_BOTH_COVERAGE_MODES", nativeHeat);
     check("GLOVE_LIGHT_EDGE_HEAT_EXTENDS_AND_FADES_IN_BOTH_COVERAGE_MODES", softHeat);
@@ -606,7 +600,7 @@ bool gloveAddsPointsOnlyOnFront(const QString &path, QTextStream &out, bool lowC
             view.setOptions(options);
             const auto backArrays = view.grab().toImage();
             const bool frontChanged = front != arrays, backMatches = back == backArrays;
-            out << "Palmar views " << (lowCost ? "low cost " : "standard ") << (dense ? StandardPointsPerRegion : PointsPerRegion) << (dots ? " dots" : " XYZ")
+            out << "Palmar views " << (lowCost ? "low cost " : "standard ") << (dense ? "standard" : "native") << (dots ? " dots" : " XYZ")
                 << ": front gained points " << frontChanged << ", back identical " << backMatches << Qt::endl;
             ok &= frontChanged && backMatches;
             if (lowCost && !dots) {
@@ -637,13 +631,13 @@ bool measureGloveRefresh(QTimer *timer, QWidget *scene, QWidget *curve, int dens
     QElapsedTimer elapsed;
     elapsed.start();
     // Fill the ten-second history in the first pass; measure the denser view with a full chart.
-    QTimer::singleShot(density == 25 ? 11000 : 3000, Qt::PreciseTimer, &run, &QEventLoop::quit);
+    QTimer::singleShot(density == 8 ? 11000 : 3000, Qt::PreciseTimer, &run, &QEventLoop::quit);
     run.exec();
     const double seconds = elapsed.nsecsElapsed() * 1e-9;
     const auto *glove = qobject_cast<TactileGloveCanvas *>(scene);
     out << "Glove live, both hands, full coverage, "
         << (glove && glove->options().mode == tactileGlove::DisplayMode::NormalHeatmapShear ? "heatmap, " : "")
-        << density << " points per array, viewport "
+        << density << " points in selected array, viewport "
         << scene->width() << 'x' << scene->height() << ": " << frames / seconds << " samples/s, "
         << sceneCount.paints / seconds << " scene paints/s, " << curveCount.paints / seconds << " curve paints/s" << Qt::endl;
     return timer->interval() == 10 && timer->timerType() == Qt::PreciseTimer && frames > 0
@@ -653,14 +647,14 @@ bool measureGloveRefresh(QTimer *timer, QWidget *scene, QWidget *curve, int dens
 bool gloveBaseHasContinuousShading(const QImage &image, const TactileProjection &projection,
                                    const tactileGlove::Region &proximal, QVector3D handOffset)
 {
-    auto along = proximal.points[22].position - proximal.points[2].position;
+    auto along = proximal.footprint[22].position - proximal.footprint[2].position;
     along.setZ(0);
     along.normalize();
     const QVector3D across(along.y(), -along.x(), 0);
     // Cross the palm-to-finger transition below the first sensor row. A hard
     // triangle boundary produces an abrupt step even when its edge is antialiased.
     for (float lateral : {-3.f, 0.f, 3.f}) {
-        const auto start = handOffset + proximal.points[12].position + lateral * across;
+        const auto start = handOffset + proximal.footprint[12].position + lateral * across;
         int low = 255, high = 0, previous = -1;
         for (int step = 0; step <= 46; ++step) {
             const auto p = projection.project(start + (-18.f + .25f * step) * along).toPointF();
@@ -707,7 +701,7 @@ bool gloveFocusesEachFinger(const QString &path, QTextStream &out)
             const auto before = view.grab().toImage();
             const double overview = view.cameraDistance();
             const TactileProjection wide(view.size(), {}, overview, 0, 0);
-            const auto gap = (region.points[12].position + glove.regions[i + 1].points[12].position) * .5f;
+            const auto gap = (region.footprint[12].position + glove.regions[i + 1].footprint[12].position) * .5f;
             clickGlove(view, wide.project(gap + offset).toPointF(), true);
             const auto failed = [&](const char *stage) {
                 out << "Finger " << int(hand) << '/' << int(region.finger) << ' ' << stage
@@ -740,15 +734,15 @@ bool gloveFocusesEachFinger(const QString &path, QTextStream &out)
             const auto location = [&](const SensorPoint &point) {
                 return close.project(point.position + point.normal * .45f + offset).toPointF();
             };
-            const auto point = location(region.points[PointsPerRegion]);
+            const auto point = location(region.points[patchLayout(i).nativeCount]);
             pickedArray = pickedPoint = -1;
             clickGlove(view, point);
-            if (pickedArray != arrayIndex(hand, i) || pickedPoint != PointsPerRegion) {
+            if (pickedArray != arrayIndex(hand, i) || pickedPoint != patchLayout(i).nativeCount) {
                 out << "Focused point mismatch " << int(hand) << '/' << i << " picked " << pickedArray << '/' << pickedPoint << Qt::endl;
                 return false;
             }
             if (hand == Hand::Right && region.finger == Finger::Middle) {
-                const auto peer = location(glove.regions[3].points[12]);
+                const auto peer = location(glove.regions[3].points[3]);
                 const auto pixel = [&](QPointF p) { return image.pixelColor((p * image.devicePixelRatio()).toPoint()); };
                 const auto selected = pixel(point), faded = pixel(peer);
                 if (!image.save(path + ".glove-finger-focus.png")) return failed("capture failed");
@@ -759,8 +753,8 @@ bool gloveFocusesEachFinger(const QString &path, QTextStream &out)
                 if (!gloveBaseHasContinuousShading(uniform, close, region, offset)
                     || !uniform.save(path + ".glove-finger-base.png")) return failed("abrupt palm-to-finger shading");
                 view.setReadings(readings, {}, 0);
-                const auto selectedColor = tactileGlyphs::forceColor(samplePoint(readings[arrayIndex(hand, i)], PointsPerRegion).z);
-                const auto peerColor = tactileGlyphs::forceColor(readings[arrayIndex(hand, 3)][12].z);
+                const auto selectedColor = tactileGlyphs::forceColor(samplePoint(i,readings[arrayIndex(hand, i)],patchLayout(i).nativeCount).z);
+                const auto peerColor = tactileGlyphs::forceColor(readings[arrayIndex(hand, 3)][3].z);
                 if (selected.rgb() != selectedColor.rgb() || faded == tactileGlyphs::Background
                     || faded.green() >= peerColor.green() - 20) {
                     out << "Digit colour " << selected.name() << " peer " << faded.name() << Qt::endl;
@@ -776,10 +770,10 @@ bool gloveFocusesEachFinger(const QString &path, QTextStream &out)
                 const auto &indexBounds = glove.fingerBounds[int(Finger::Index)];
                 const TactileProjection retargeted(view.size(), (indexBounds.minimum + indexBounds.maximum) * .5f + offset,
                                                    view.cameraDistance(), 0, 0);
-                const auto &indexPoint = glove.regions[3].points[12];
+                const auto &indexPoint = glove.regions[3].points[3];
                 view.grab(); // Refresh picking geometry after the camera settles.
                 clickGlove(view, retargeted.project(indexPoint.position + indexPoint.normal * .45f + offset).toPointF());
-                if (pickedArray != arrayIndex(hand, 3) || pickedPoint != 12) return failed("retarget mismatch");
+                if (pickedArray != arrayIndex(hand, 3) || pickedPoint != 3) return failed("retarget mismatch");
             }
             // A neighbouring fingertip can enter a viewport corner when the thumb is enlarged.
             const auto current = view.grab().toImage();
@@ -819,13 +813,13 @@ bool gloveRestoresManualView()
     const auto before = view.grab().toImage();
     const auto &glove = model(Hand::Right);
     const TactileProjection wide(view.size(), target, distance, -7.2, 18.);
-    const auto tip = wide.project(glove.regions[7].points[12].position).toPointF();
+    const auto tip = wide.project(glove.regions[7].footprint[12].position).toPointF();
     clickGlove(view, tip, true);
     settle(550);
     if (view.cameraDistance() >= distance) return false;
     const auto &bounds = glove.fingerBounds[int(Finger::Middle)];
     const TactileProjection close(view.size(), (bounds.minimum + bounds.maximum) * .5f, view.cameraDistance(), 0, 0);
-    const auto palm = close.project(glove.regions[5].points[12].position - QVector3D(4, 21, 0)).toPointF();
+    const auto palm = close.project(glove.regions[5].footprint[12].position - QVector3D(4, 21, 0)).toPointF();
     const auto focused = view.grab().toImage();
     if (!view.rect().contains(palm.toPoint()) || focused.pixelColor((palm * focused.devicePixelRatio()).toPoint()) == tactileGlyphs::Background)
         return false;
@@ -867,7 +861,7 @@ void measureGloveRendering(QTextStream &out, bool interpolated)
             if (frame >= 5) timings.append(timer.nsecsElapsed() * 1e-6);
         }
         std::sort(timings.begin(), timings.end());
-        out << "Glove render " << (orbit ? "orbit" : "fixed") << ", " << (interpolated ? StandardPointsPerRegion : PointsPerRegion)
+        out << "Glove render " << (orbit ? "orbit" : "fixed") << ", " << (interpolated ? "standard" : "native")
             << " points per array, " << image.width() << 'x' << image.height()
             << " physical pixels, median " << timings[timings.size() / 2] << " ms" << Qt::endl;
     }
@@ -988,7 +982,7 @@ void checkGloveShearMode(const std::function<void(const QString &, bool)> &check
     const TactileProjection wide(view.size(), {}, view.cameraDistance(), 0, 0);
     Readings isolated{};
     const auto impulse = [&](double x, double z) {
-        isolated[array][12] = {x, 0, z};
+        isolated[array][patchLayout(6).referencePoint] = {x, 0, z};
         view.setReadings(isolated, {}, 0);
         return view.grab().toImage();
     };
@@ -1009,7 +1003,7 @@ void checkGloveShearMode(const std::function<void(const QString &, bool)> &check
     simulation.tick(800'000'000, 5000);
     view.setReadings(simulation.displayed(), {}, 150);
     const bool overviewSaved = view.grab().save(path + ".glove-shear-overview.png");
-    clickGlove(view, wide.project(region.points[12].position).toPointF(), true);
+    clickGlove(view, wide.project(region.footprint[12].position).toPointF(), true);
     view.setReadings(load, {}, 0);
     check("GLOVE_SHEAR_HIDDEN_DURING_FOCUS", marks().isEmpty());
     settle(600);
@@ -1017,9 +1011,9 @@ void checkGloveShearMode(const std::function<void(const QString &, bool)> &check
     options.interpolated = options.fullFingerCoverage = false;
     view.setOptions(options);
     const auto native = marks().size();
-    out << "Visible shear arrows, both / right / focused middle 25 / focused middle standard + coverage: "
+    out << "Visible shear arrows, both / right / focused middle native / focused middle standard + coverage: "
         << pair << " / " << single << " / " << native << " / " << dense << Qt::endl;
-    check("GLOVE_SHEAR_FOCUS_ONLY_THREE_TIMES_25_NATIVE_ARROWS", native == 75 && dense == native);
+    check("GLOVE_SHEAR_FOCUS_ONLY_34_NATIVE_ARROWS", native == 34 && dense == native);
     checkEachMode(QStringLiteral("FOCUSED"));
     options.interpolated = options.fullFingerCoverage = true;
     view.setOptions(options);
@@ -1094,17 +1088,17 @@ void checkGlovePressureSurface(const std::function<void(const QString &, bool)> 
     options.modelColorAtRest = false;
     view.setReadings({}, {}, 0);
     const auto blue = render(DisplayMode::NormalHeatmapShear);
-    check("GLOVE_ZERO_PRESSURE_BLUE_CAN_BE_RESTORED", blue != bare && nearPressure(colorAt(blue, index.points[12].position), 0));
+    check("GLOVE_ZERO_PRESSURE_BLUE_CAN_BE_RESTORED", blue != bare && nearPressure(colorAt(blue, index.footprint[12].position), 0));
     options.modelColorAtRest = true;
     options.fullFingerCoverage = false;
-    for (auto &array : readings)
-        for (int i = 0; i < PointsPerRegion; ++i) array[i].z = 600 * (i % GridSide);
+    for (int a=0; a<ArrayCount; ++a)
+        for (int i=0; i<patchLayout(a%RegionsPerHand).nativeCount; ++i) readings[a][i].z = 2400*patchLayout(a%RegionsPerHand).sites[i].uv.x();
     view.setReadings(readings, {}, 0);
     const auto dots = render(DisplayMode::NormalShear);
     const auto patches = render(DisplayMode::NormalHeatmapShear);
-    const auto left = .5f * (index.points[5].position + index.points[11].position);
-    const auto right = .5f * (index.points[8].position + index.points[14].position);
-    const auto gap = .5f * (index.points[22].position + next.points[2].position);
+    const auto left = .5f * (index.footprint[5].position + index.footprint[11].position);
+    const auto right = .5f * (index.footprint[8].position + index.footprint[14].position);
+    const auto gap = .5f * (index.footprint[22].position + next.footprint[2].position);
     check("GLOVE_HEATMAP_INTERPOLATES_FZ_ACROSS_THE_ARRAY_SURFACE",
           nearPressure(colorAt(patches, left), 300) && nearPressure(colorAt(patches, right), 2100)
           && !nearPressure(colorAt(dots, left), 300) && !nearPressure(colorAt(patches, gap), 1200));
@@ -1113,9 +1107,12 @@ void checkGlovePressureSurface(const std::function<void(const QString &, bool)> 
     view.setReadings(readings, {}, 0);
     const auto whole = render(DisplayMode::NormalHeatmapShear);
     options.interpolated = true;
-    const auto nearEdge = .8f * index.points[22].position + .2f * next.points[2].position;
+    const auto measuredEdge = .5f * (index.points[1].position + index.points[2].position);
+    const auto nearEdge = measuredEdge + .2f * (next.footprint[2].position - index.footprint[22].position);
+    const auto edgeColor = colorAt(whole, measuredEdge), fadingColor = colorAt(whole, nearEdge);
     check("GLOVE_HEATMAP_FADES_FROM_THE_MEASURED_EDGE_TO_AN_UNLOADED_GAP_AT_BOTH_DENSITIES",
-          nearPressure(colorAt(whole, nearEdge), 575) && colorAt(whole, gap) == colorAt(bare, gap)
+          nearPressure(edgeColor, 1200) && fadingColor.saturation() > 100 && fadingColor.hue() > edgeColor.hue() + 10
+          && fadingColor.hue() < tactileGlyphs::forceColor(0).hue() && colorAt(whole, gap) == colorAt(bare, gap)
           && whole == render(DisplayMode::NormalHeatmapShear));
     view.setReadings(readings, readings, 0);
     const auto tared = view.grab().toImage();
@@ -1128,14 +1125,14 @@ void checkGlovePressureSurface(const std::function<void(const QString &, bool)> 
         return view.grab().toImage();
     };
     const auto weak = loadPatch(2, 65), stronger = loadPatch(2, 125), moved = loadPatch(3, 700);
-    const auto center = index.points[12].position;
+    const auto center = index.footprint[12].position;
     const auto channelChange = [&](const QImage &image) {
         const auto a = colorAt(bare, center), b = colorAt(image, center);
         return std::max({std::abs(a.red() - b.red()), std::abs(a.green() - b.green()), std::abs(a.blue() - b.blue())});
     };
     check("GLOVE_HEATMAP_LIGHT_TOUCH_FADES_IN_AND_RELEASE_CLEARS_ONLY_THE_OLD_PATCH",
           channelChange(weak) > 0 && channelChange(weak) < channelChange(stronger) && channelChange(moved) == 0
-          && nearPressure(colorAt(moved, next.points[12].position), 700));
+          && nearPressure(colorAt(moved, next.footprint[12].position), 700));
 
     // Follow a light patch from the middle array into the unpressed proximal gap.
     options.fullFingerCoverage = false;
@@ -1146,7 +1143,8 @@ void checkGlovePressureSurface(const std::function<void(const QString &, bool)> 
     view.setReadings(readings, {}, 0);
     const auto loadedPatch = view.grab().toImage();
     const auto contrast = [&](float rows) {
-        const auto p = next.points[2].position + rows * (next.points[7].position - next.points[2].position);
+        const auto edge = .5f * (next.points[5].position + next.points[6].position);
+        const auto p = edge + rows * (next.footprint[7].position - next.footprint[2].position);
         const auto a = colorAt(quietPatch, p), b = colorAt(loadedPatch, p);
         return std::max({std::abs(a.red() - b.red()), std::abs(a.green() - b.green()), std::abs(a.blue() - b.blue())});
     };
@@ -1187,21 +1185,22 @@ void checkGlovePressureSurface(const std::function<void(const QString &, bool)> 
     const bool savedPatches = render(DisplayMode::NormalHeatmapShear).save(path + ".glove-heatmap-arrays.png");
     options.fullFingerCoverage = true;
     const bool savedHand = render(DisplayMode::NormalHeatmapShear).save(path + ".glove-heatmap-hand.png");
-    clickGlove(view, front.project(index.points[12].position).toPointF(), true);
+    clickGlove(view, front.project(index.footprint[12].position).toPointF(), true);
     const auto moving = view.grab().toImage();
     view.setReadings({}, {}, 0);
     check("GLOVE_HEATMAP_HIDES_THE_FORCE_LAYER_DURING_FOCUS", moving == view.grab().toImage());
     settle(600);
     view.setReadings(readings, {}, 0);
-    check("GLOVE_HEATMAP_USES_THE_SAME_75_FOCUSED_INDEX_ARROWS", sameArrows(75));
+    check("GLOVE_HEATMAP_USES_THE_SAME_34_FOCUSED_INDEX_ARROWS", sameArrows(34));
     view.setReadings(sim.displayed(), {}, 150);
     const bool savedDots = render(DisplayMode::NormalShear).save(path + ".glove-index-points.png");
     check("GLOVE_HEATMAP_COMPARISON_SCREENSHOTS", savedPatches && savedHand && savedDots
           && render(DisplayMode::NormalHeatmapShear).save(path + ".glove-index-heatmap.png"));
     const auto edgeContact = [&](double counts, const QString &suffix) {
         Readings contact{};
-        for (int i = 0; i < PointsPerRegion; ++i) {
-            const int across = i % GridSide - 2, along = i / GridSide - 4;
+        for (int i=0; i<patchLayout(3).nativeCount; ++i) {
+            const auto uv=patchLayout(3).sites[i].uv;
+            const double across=4*uv.x()-2, along=4*(uv.y()-1);
             contact[arrayIndex(Hand::Right, 3)][i].z = counts * std::exp(-.4 * across * across - .2 * along * along);
         }
         view.setReadings(contact, {}, 0);
@@ -1230,6 +1229,57 @@ void checkGlovePressureSurface(const std::function<void(const QString &, bool)> 
         backLoaded.save(path + ".glove-heatmap-back-loaded.png");
     }
     check("GLOVE_HEATMAP_AND_SHEAR_REMAIN_PALMAR_WITH_HIDDEN_HOUSING", back == backLoaded);
+
+    view.setHands(DisplayHands::Left);
+    view.frontView();
+    options.opacity = .29;
+    options.fullFingerCoverage = options.interpolated = true;
+    options.shearArrows = false;
+    Readings tips{};
+    const auto &leftHand = model(Hand::Left);
+    for (const auto &patch : leftHand.regions)
+        if (patch.segment == Segment::Tip) tips[arrayIndex(Hand::Left, patch.index)].fill({0, 0, 1600});
+    view.setReadings(tips, {}, 0);
+    const auto loadedTips = render(DisplayMode::NormalHeatmapShear);
+    const TactileProjection leftFront(view.size(), {}, view.cameraDistance(), 0, 0);
+    bool continuous = true;
+    for (const auto &patch : leftHand.regions) {
+        if (patch.segment != Segment::Tip) continue;
+        for (int step = 1; step < 10; ++step) {
+            const float t = step / 10.f;
+            const auto p = (1-t) * patch.points[0].position + t * patch.points[1].position;
+            const auto pixel = (leftFront.project(p).toPointF() * loadedTips.devicePixelRatio()).toPoint();
+            continuous &= nearPressure(loadedTips.pixelColor(pixel), 1600);
+        }
+    }
+    check("GLOVE_HEATMAP_RENDERED_ACROSS_ALL_FIVE_DISTAL_PAIRS", continuous);
+    Simulation contact;
+    contact.setPreset(Preset::FingertipContact, 0);
+    contact.tick(750'000'000, 5000);
+    view.setReadings(contact.displayed(), {}, 0);
+    options.shearArrows = true;
+    check("GLOVE_STANDARD_FINGERTIP_CONTACT_SCREENSHOT",
+          render(DisplayMode::NormalHeatmapShear).save(path + ".glove-fingertip-contact.png"));
+
+    options.fullFingerCoverage = options.shearArrows = options.interpolated = false;
+    const auto &indexMiddle = leftHand.regions[3];
+    clickGlove(view, leftFront.project(indexMiddle.footprint[12].position).toPointF(), true);
+    settle(600);
+    for (auto &region : tips) region.fill({0, 0, 1500});
+    view.setReadings(tips, {}, 0);
+    const bool nativeSaved = render(DisplayMode::NormalShear).save(path + ".glove-index-physical.png");
+    options.interpolated = true;
+    check("GLOVE_PHYSICAL_AND_STANDARD_INDEX_SAME_POSE", nativeSaved &&
+          render(DisplayMode::NormalShear).save(path + ".glove-index-standard.png"));
+    view.frontView();
+    options.fullFingerCoverage = true;
+    const double overviewDistance = view.cameraDistance();
+    const bool coveredHand = render(DisplayMode::NormalShear).save(path + ".glove-gap-coverage.png");
+    clickGlove(view, leftFront.project(leftHand.regions[1].footprint[12].position).toPointF(), true);
+    settle(600);
+    check("GLOVE_WHOLE_HAND_AND_FOCUSED_THUMB_STANDARD_COVERAGE",
+          coveredHand && view.cameraDistance() < overviewDistance &&
+          view.grab().save(path + ".glove-thumb-coverage.png"));
 }
 
 void checkGloveTransitionOverlays(const std::function<void(const QString &, bool)> &check, const QString &path)
@@ -1260,7 +1310,7 @@ void checkGloveTransitionOverlays(const std::function<void(const QString &, bool
     view.setOptions(options);
     const auto &glove = model(Hand::Right);
     const TactileProjection wide(view.size(), {}, view.cameraDistance(), 0, 0);
-    const auto joint = wide.project((glove.regions[5].points[12].position + glove.regions[6].points[12].position) * .5f).toPointF();
+    const auto joint = wide.project((glove.regions[5].footprint[12].position + glove.regions[6].footprint[12].position) * .5f).toPointF();
     const auto wrist = wide.project({0, -.43f * glove.boundsSize.y(), 0}).toPointF();
     clickGlove(view, joint, true);
     const auto first = view.grab().toImage();
@@ -1282,7 +1332,7 @@ void checkGloveTransitionOverlays(const std::function<void(const QString &, bool
 
     const auto &bounds = glove.fingerBounds[int(Finger::Middle)];
     const TactileProjection close(view.size(), (bounds.minimum + bounds.maximum) * .5f, view.cameraDistance(), 0, 0);
-    const auto peer = close.project(glove.regions[3].points[12].position).toPointF();
+    const auto peer = close.project(glove.regions[3].points[3].position).toPointF();
     clickGlove(view, peer, true);
     settle(150);
     check("GLOVE_RETARGET_HIDES_SENSOR_OVERLAYS", sensorsHidden());
@@ -1306,7 +1356,7 @@ void checkGloveTransitionOverlays(const std::function<void(const QString &, bool
     };
     check("GLOVE_MANUAL_WHEEL_KEEPS_SENSORS_VISIBLE", wheel());
     const TactileProjection zoomed(view.size(), {}, view.cameraDistance(), 0, 0);
-    clickGlove(view, zoomed.project(glove.regions[7].points[12].position).toPointF(), true);
+    clickGlove(view, zoomed.project(glove.regions[7].footprint[12].position).toPointF(), true);
     settle(100);
     check("GLOVE_WHEEL_INTERRUPT_IMMEDIATELY_RESTORES_SENSORS", sensorsHidden() && wheel());
 }
@@ -1315,7 +1365,7 @@ bool gloveUsesMagneticGlyphStyle(const QString &path)
 {
     using namespace tactileGlove;
     constexpr int regionIndex = 6;
-    constexpr int inspectedPoint = 24;
+    constexpr int inspectedPoint = 7;
     TactileGloveCanvas view;
     view.resize(700, 760);
     view.setHands(DisplayHands::Right);
@@ -1325,7 +1375,7 @@ bool gloveUsesMagneticGlyphStyle(const QString &path)
     Readings readings{};
     const int array = arrayIndex(Hand::Right, regionIndex);
     readings[array][0] = {9000, 0, 0};
-    readings[array][12] = {0, 9000, 0};
+    readings[array][3] = {0, 9000, 0};
     readings[array][inspectedPoint] = {0, 0, 9000};
     view.setReadings(readings, {}, 0);
 
@@ -1386,7 +1436,7 @@ bool gloveUsesMagneticGlyphStyle(const QString &path)
 bool gloveUsesMagneticArrowScale()
 {
     using namespace tactileGlove;
-    constexpr int region = 6, point = PointsPerRegion / 2;
+    constexpr int region=6, point=2;
     constexpr double force = 9000;
     TactileGloveCanvas view;
     view.resize(700, 760);
@@ -1605,35 +1655,41 @@ int runPortSmokeTests(SensorMainWindow &window,LanguageManager &language,const Q
 #ifndef DCTS_CUSTOMER_BUILD
     {
         using namespace tactileGlove;
-        bool patchLayout = true;
+        checkTactileGloveSdk(check,path);
+        bool layoutValid = true;
+        bool compactRows = true;
         for (const auto hand : {Hand::Left, Hand::Right}) {
             const auto &glove = model(hand);
             std::array<int, 5> segments{};
             int pointCount = 0;
-            patchLayout &= glove.valid && !glove.indices.isEmpty();
+            layoutValid &= glove.valid && !glove.indices.isEmpty();
             for (const auto &region : glove.regions) {
-                segments[static_cast<int>(region.finger)] |= 1 << static_cast<int>(region.segment);
-                for (const auto &point : region.points) {
-                    patchLayout &= point.position.z() > 0 && std::abs(point.normal.lengthSquared() - 1) < 1e-4f;
-                    ++pointCount;
-                }
-                const auto start = region.points[0].position.toVector2D();
-                const auto across = (region.points[4].position.toVector2D() - start) / 8;
-                const auto along = (region.points[20].position.toVector2D() - start) / 8;
-                for (int r = 0; r < 9; ++r)
-                    for (int c = 0; c < 9; ++c) {
-                        const auto xy = start + r * along + c * across;
-                        patchLayout &= std::count_if(region.points.cbegin(), region.points.cend(), [&](const auto &p) {
-                            return (p.position.toVector2D() - xy).lengthSquared() < 1e-6f;
-                        }) == 1;
+                const auto &layout=tactileGlove::patchLayout(region.index);
+                segments[int(region.finger)] |= 1 << int(region.segment);
+                pointCount+=layout.nativeCount;
+                layoutValid &= region.points.size()==layout.sites.size()
+                    && layout.nativeCount==(region.segment==Segment::Tip ? region.finger==Finger::Thumb ? 26 : 18 : 8);
+                if (layout.nativeCount == 8 && region.points.size() >= 8) {
+                    const auto root = region.footprint.front().position.toVector2D();
+                    const auto across = region.footprint[FootprintSide - 1].position.toVector2D() - root;
+                    const auto along = region.footprint[FootprintNodes - FootprintSide].position.toVector2D() - root;
+                    for (int col = 0; col < 4; ++col) {
+                        const auto base = root + across * (col / 3.f);
+                        compactRows &= (region.points[col].position.toVector2D() - (base + .8f * along)).length() < .001f;
+                        compactRows &= (region.points[4 + col].position.toVector2D() - (base + .2f * along)).length() < .001f;
                     }
+                }
+                for (const auto &point : region.points)
+                    layoutValid &= point.position.z()>0 && std::abs(point.normal.lengthSquared()-1)<1e-4f;
             }
-            patchLayout &= segments == std::array<int, 5>{5, 7, 7, 7, 5} && pointCount == 13 * 81;
+            layoutValid &= segments==std::array<int,5>{5,7,7,7,5} && pointCount==162;
         }
-        check("GLOVE_PALM_POINT_LAYOUT", patchLayout);
+        check("GLOVE_PALM_POINT_LAYOUT", layoutValid);
+        check("GLOVE_EIGHT_POINT_PHYSICAL_ROWS_CENTERED_AT_60_PERCENT_ON_BOTH_HANDS", layoutValid && compactRows);
         check("GLOVE_INTERPOLATES_XYZ_FROM_NATIVE_POINTS_AND_BASELINE", gloveInterpolatesOriginalReadings());
+        check("GLOVE_STANDARD_4_BY_7_SITES_AND_CONTINUOUS_TIP_SHOULDERS", gloveStandardRowsAndTipShoulders());
         check("GLOVE_SHEAR_AXES_FOLLOW_MIRRORED_GRIDS_AND_OPPOSING_FORCES_CANCEL", gloveUsesLocalShearAxes());
-        check("GLOVE_NATIVE_5_6_AND_STANDARD_9_11_COLUMNS_WITH_NEAR_HALF_CIRCUMFERENCE_HEAT",
+        check("GLOVE_COVERAGE_DOTS_ONLY_IN_PHYSICAL_GAPS_WITH_INDEPENDENT_HEAT_CAP",
               gloveCoversPalmarSurfaces(out));
         checkGloveContactSpread(check, out);
         check("GLOVE_NATIVE_STANDARD_AND_HEATMAP_AT_SAME_CAMERA_BOTH_HANDS", captureGlovePads(path));
@@ -1647,7 +1703,7 @@ int runPortSmokeTests(SensorMainWindow &window,LanguageManager &language,const Q
                 const auto *scene = restored.findChild<TactileGloveCanvas *>();
                 const auto *density = restored.findChild<QComboBox *>("gloveDensity");
                 check(QStringLiteral("GLOVE_RESTORES_DENSITY_%1").arg(saved), scene && scene->options().interpolated == (saved != 25)
-                      && density && density->currentData().toInt() == (saved == 25 ? 25 : 81));
+                      && density && density->currentIndex() == (saved == 25 ? 0 : 1));
             }
             if (previous.isValid()) prefs.setValue(key, previous); else prefs.remove(key);
         }
@@ -1672,7 +1728,7 @@ int runPortSmokeTests(SensorMainWindow &window,LanguageManager &language,const Q
         check("GLOVE_100HZ_PRESERVES_TEN_SECONDS_OF_ORIGINAL_HISTORY", playable.history().size() == 1001
               && playable.history().back().timeNs - playable.history().front().timeNs == 10'000'000'000);
         playable.setPreset(Preset::Grip, 0);
-        const int gripArray = arrayIndex(Hand::Left, 3), gridCenter = PointsPerRegion / 2;
+        const int gripArray = arrayIndex(Hand::Left, 3), gridCenter = patchLayout(3).referencePoint;
         playable.tick(40'000'000, 5000);
         const auto first = playable.latest()[gripArray][gridCenter];
         playable.tick(340'000'000, 5000);
@@ -1707,13 +1763,13 @@ int runPortSmokeTests(SensorMainWindow &window,LanguageManager &language,const Q
             auto *curve = gloveDock->findChild<QWidget *>("gloveForceCurves");
             auto *curveTotal = gloveDock->findChild<QPushButton *>("glovePlotResultant");
             check("GLOVE_OPENS_FROM_VIEW_MENU", gloveDock->isVisible() && scene && scene->isVisible());
-            check("GLOVE_SETTINGS_DEFAULT_AND_CONNECTION_PLACEHOLDER", display && !display->isChecked()
+            check("GLOVE_DEFAULT_SIMULATION_NEEDS_NO_LISTENER", display && !display->isChecked()
                 && connection && connection->isChecked() && connectButton && !connectButton->isEnabled());
             check("GLOVE_HAND_CARDS_AND_PRESET_CONTROLS", hands && hands->buttons().size() == 3 && hands->checkedId() == int(DisplayHands::Both)
                 && fold && preset && preset->count() == 4 && preset->currentIndex() == int(Preset::FingertipContact));
-            check("GLOVE_BOTH_HANDS_HAVE_26_ARRAYS_WITH_25_POINTS_EACH", arrays && arrays->count() == 26
+            check("GLOVE_DEFAULT_INDEX_TIP_HAS_18_PHYSICAL_POINTS", arrays && arrays->count() == 26
                 && arrays->itemData(0) == arrayIndex(Hand::Left, 0) && arrays->itemData(13) == arrayIndex(Hand::Right, 0)
-                && table && table->rowCount() == 25 && table->item(24, 0)->text() == QStringLiteral("P25") && curve && curveTotal);
+                && table && table->rowCount() == 18 && table->item(17, 0)->text() == QStringLiteral("P18") && curve && curveTotal);
             if (gloveWidget && scene && display && connection && hands && fold && preset && arrays && table && curve && curveTotal) {
                 const auto previousLanguage = language.language();
                 language.setLanguage(LanguageManager::Language::SimplifiedChinese, false);
@@ -1746,7 +1802,7 @@ int runPortSmokeTests(SensorMainWindow &window,LanguageManager &language,const Q
                     && active != scene->grab().toImage() && std::abs(scene->cameraDistance() - pairDistance) < 1.);
                 settle(1700);
                 curveTotal->click();
-                check("GLOVE_CURVE_SWITCHES_TO_SELECTED_ARRAY_RESULTANT", curveTotal->isChecked() && table->rowCount() == 25);
+                check("GLOVE_CURVE_SWITCHES_TO_SELECTED_ARRAY_RESULTANT", curveTotal->isChecked() && table->rowCount() == 8);
                 curveTotal->click();
                 check("GLOVE_BOTH_HANDS_SCREENSHOT", gloveDock->grab().save(path + ".glove-both.png"));
 
@@ -1810,12 +1866,12 @@ int runPortSmokeTests(SensorMainWindow &window,LanguageManager &language,const Q
                     preset->setCurrentIndex(int(Preset::Grip));
                     coverage->setChecked(true);
                     settle(120);
-                    check("GLOVE_100HZ_SAMPLE_SCENE_AND_CURVE_WITH_25_POINT_COVERAGE", measureGloveRefresh(frameTimer, scene, curve, 25, out));
+                    check("GLOVE_100HZ_SAMPLE_SCENE_AND_CURVE_WITH_NATIVE_COVERAGE", measureGloveRefresh(frameTimer, scene, curve, 8, out));
                     density->setCurrentIndex(1);
                     settle(120);
-                    check("GLOVE_100HZ_SAMPLE_SCENE_AND_CURVE_WITH_STANDARD_COVERAGE", measureGloveRefresh(frameTimer, scene, curve, StandardPointsPerRegion, out));
+                    check("GLOVE_100HZ_SAMPLE_SCENE_AND_CURVE_WITH_STANDARD_COVERAGE", measureGloveRefresh(frameTimer, scene, curve, int(patchLayout(5).sites.size()), out));
                     mode->setCurrentIndex(mode->findData(QStringLiteral("normalHeatmapShear")));
-                    check("GLOVE_HEATMAP_LIVE_BOTH_HANDS", measureGloveRefresh(frameTimer, scene, curve, StandardPointsPerRegion, out));
+                    check("GLOVE_HEATMAP_LIVE_BOTH_HANDS", measureGloveRefresh(frameTimer, scene, curve, int(patchLayout(5).sites.size()), out));
                     mode->setCurrentIndex(0);
                     density->setCurrentIndex(0);
                     coverage->setChecked(false);
@@ -1835,33 +1891,33 @@ int runPortSmokeTests(SensorMainWindow &window,LanguageManager &language,const Q
                     const auto nativeScene = scene->grab().toImage();
                     density->setCurrentIndex(1);
                     check("GLOVE_STANDARD_SCENE_AND_TABLE_PRESERVE_NATIVE_RESULTANT", scene->options().interpolated
-                        && table->rowCount() == StandardPointsPerRegion && table->item(25, 0)->text() == QStringLiteral("I1")
-                        && table->item(StandardPointsPerRegion - 1, 0)->text() == QStringLiteral("I56") && nativeScene != scene->grab().toImage()
+                        && table->rowCount() == int(patchLayout(5).sites.size()) && table->item(8, 0)->text() == QStringLiteral("I1")
+                        && table->item(int(patchLayout(5).sites.size()) - 1, 0)->text() == QStringLiteral("I20") && nativeScene != scene->grab().toImage()
                         && nativeResultant.size() == 3 && nativeResultant == chartValues()
-                        && QSettings().value("tactileGlove/display/pointsPerArray").toInt() == StandardPointsPerRegion);
+                        && QSettings().value("tactileGlove/display/density").toString() == "standard");
                     const auto arrayOnly = scene->grab().toImage();
                     coverage->setChecked(true);
                     const auto fullStandard = scene->grab().toImage();
                     check("GLOVE_COVERAGE_ONLY_ADDS_DISPLAY_POINTS", scene->options().fullFingerCoverage && fullStandard != arrayOnly
-                          && table->rowCount() == StandardPointsPerRegion && arrays->count() == 26 && nativeResultant == chartValues()
+                          && table->rowCount() == int(patchLayout(5).sites.size()) && arrays->count() == 26 && nativeResultant == chartValues()
                           && QSettings().value("tactileGlove/display/gloveFullFingerCoverage").toBool());
                     fullStandard.save(path + ".glove-full-standard.png");
                     density->setCurrentIndex(0);
                     const auto full25 = scene->grab().toImage();
                     check("GLOVE_COVERAGE_DENSITY_SWITCH_PRESERVES_NATIVE_READINGS", full25 != nativeScene && full25 != fullStandard
-                          && scene->options().fullFingerCoverage && table->rowCount() == 25 && nativeResultant == chartValues());
+                          && scene->options().fullFingerCoverage && table->rowCount() == 8 && nativeResultant == chartValues());
                     full25.save(path + ".glove-full-25.png");
                     coverage->setChecked(false);
                     check("GLOVE_DISABLING_COVERAGE_RESTORES_ARRAYS_ONLY", scene->grab().toImage() == nativeScene);
                     density->setCurrentIndex(1);
                     curveTotal->setChecked(false);
-                    table->selectRow(StandardPointsPerRegion - 1);
+                    table->selectRow(int(patchLayout(5).sites.size()) - 1);
                     const auto denseCurve = curve->grab().toImage();
-                    table->selectRow(25);
+                    table->selectRow(8);
                     check("GLOVE_INTERPOLATED_POINTS_SELECT_DISTINCT_CURVES", denseCurve != curve->grab().toImage());
-                    table->selectRow(StandardPointsPerRegion - 1);
+                    table->selectRow(int(patchLayout(5).sites.size()) - 1);
                     density->setCurrentIndex(0);
-                    check("GLOVE_COLLAPSES_SELECTION_TO_NATIVE_POINT", table->rowCount() == 25 && table->currentRow() == 24
+                    check("GLOVE_COLLAPSES_SELECTION_TO_NATIVE_POINT", table->rowCount() == 8 && table->currentRow() == 7
                         && !scene->options().interpolated);
                     const auto sameGainControl = [](const QDoubleSpinBox *a, const QDoubleSpinBox *b) {
                         return a->minimum() == b->minimum() && a->maximum() == b->maximum()
