@@ -45,6 +45,11 @@
     <ClCompile Include="sensors\TactileGloveCanvas.cpp"/>
     <ClCompile Include="sensors\TactileGloveCoverage.cpp"/>
     <ClCompile Include="sensors\TactileGloveHeatmap.cpp"/>
+    <ClCompile Include="sensors\TactileGloveLayout.cpp"/>
+    <ClCompile Include="tests\TactileGloveSdkTests.cpp"/>
+    <ClCompile Include="sensors\TactileGloveMapping.cpp"/>
+    <ClCompile Include="sensors\TactileGloveInput.cpp"/>
+    <ClCompile Include="sensors\TactileGloveStream.cpp"/>
     <ClCompile Include="sensors\TactileGloveModel.cpp"/>
     <ClCompile Include="sensors\TactileGloveWidget.cpp"/>
     <ClCompile Include="sensors\TactileSerialSource.cpp"/>
@@ -111,6 +116,10 @@
     <ClInclude Include="sensors\TactileViewControls.h"/>
     <ClInclude Include="sensors\TactileProjection.h"/>
     <ClInclude Include="sensors\TactileGlyphs.h"/>
+    <ClInclude Include="sensors\TactileGloveLayout.h"/>
+    <ClInclude Include="tests\TactileGloveSdkTests.h"/>
+    <ClInclude Include="sensors\TactileGloveMapping.h"/>
+    <ClInclude Include="sensors\TactileGloveStream.h"/>
     <ClInclude Include="sensors\TactileGloveModel.h"/>
     <QtMoc Include="sensors\TactileGloveCanvas.h"/>
     <QtMoc Include="sensors\TactileGloveWidget.h"/>

@@ -1,0 +1,54 @@
+#pragma once
+#include "TactileGloveLayout.h"
+#include <QByteArray>
+#include <deque>
+#include <optional>
+
+namespace tactileGlove {
+inline constexpr int GloveRegions = 13, PacketBytes = 2776;
+inline constexpr qint64 StreamTimeoutUs = 1000000, PositionTimeoutUs = 300000;
+inline constexpr std::array<int, GloveRegions> SdkToRegion{1, 0, 4, 3, 2, 7, 6, 5, 10, 9, 8, 12, 11};
+
+struct WirePosition {
+    quint8 status = 1, count = 0;
+    quint32 seq = 0;
+    quint64 receivedUs = 0;
+    ArrayReadings raw{};
+};
+struct WireFrame {
+    quint32 seq = 0;
+    quint64 publishedUs = 0;
+    std::array<WirePosition, GloveRegions> positions; // Indexed by anatomical model region.
+};
+bool decodeGloveFrame(const QByteArray &packet, WireFrame &frame);
+struct GloveSample {
+    quint64 timeUs;
+    ArrayReadings readings;
+    bool startsSegment;
+};
+struct PositionState {
+    WirePosition last;
+    std::optional<ArrayReadings> zero;
+    std::deque<GloveSample> history;
+    std::deque<quint64> intervalsUs; // Observed consecutive replies only.
+    quint64 reused = 0, skipped = 0, rejected = 0, advances = 0, firstUs = 0;
+    quint32 zeroSeq = 0;
+    bool breakNext = true, currentValid = false, orderingError = false;
+    quint64 intervalPercentile(double quantile) const;
+};
+class GloveStream {
+  public:
+    bool accept(const QByteArray &packet, qint64 localUs);
+    void expire(qint64 localUs);
+    bool available(qint64 localUs) const;
+    quint64 ageUs(int region, qint64 localUs) const;
+    bool fresh(int region, qint64 localUs) const;
+    bool canTare(int region, qint64 localUs) const;
+    bool tare(int region, qint64 localUs);
+    std::optional<quint64> spanUs(qint64 localUs) const;
+    std::array<PositionState, GloveRegions> regions;
+    quint32 frameSeq = 0;
+    quint64 publishedUs = 0, packets = 0, gaps = 0, duplicates = 0, unordered = 0, malformed = 0, restarts = 0;
+    qint64 arrivalUs = -1;
+};
+} // namespace tactileGlove

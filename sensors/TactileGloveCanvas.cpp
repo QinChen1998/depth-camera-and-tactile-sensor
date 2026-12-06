@@ -198,6 +198,7 @@ void TactileGloveCanvas::rasterize(const tactileGlove::Model &glove, const QVect
 
 TactileGloveCanvas::TactileGloveCanvas(QWidget *parent) : QWidget(parent)
 {
+    m_receivedUs.fill(1);
     setObjectName("tactileGloveScene");
     setAttribute(Qt::WA_OpaquePaintEvent);
     setMinimumSize(260, 260);
@@ -272,17 +273,29 @@ void TactileGloveCanvas::setOptions(const Options &options)
 }
 
 void TactileGloveCanvas::setReadings(const tactileGlove::Readings &raw, const tactileGlove::Readings &baseline,
-                                    double noiseThreshold)
+                                    double noiseThreshold, const std::array<quint64,tactileGlove::ArrayCount> *receivedUs)
 {
+    if (receivedUs) m_receivedUs=*receivedUs; else m_receivedUs.fill(1);
     for (int array = 0; array < tactileGlove::ArrayCount; ++array) {
         tactile::Force sum;
-        for (int point = 0; point < tactileGlove::PointsPerRegion; ++point) {
+        if (!m_receivedUs[array]) { m_values[array]={}; m_resultants[array]={}; continue; }
+        for (int point = 0; point < tactileGlove::patchLayout(array % tactileGlove::RegionsPerHand).nativeCount; ++point) {
             m_values[array][point] = tactileGlove::displayForce(raw[array][point], baseline[array][point], noiseThreshold);
             sum += m_values[array][point];
         }
-        m_resultants[array] = sum;
+        m_resultants[array] = m_options.measuredCounts
+            ? tactileGlove::surfaceResultant(model(Hand(array/tactileGlove::RegionsPerHand)).regions[array%tactileGlove::RegionsPerHand],m_values[array])
+            : sum;
     }
     update();
+}
+
+bool TactileGloveCanvas::coverageAvailable(Hand hand,const tactileGlove::PressureSample &s,bool heat) const
+{
+    const auto a=m_receivedUs[tactileGlove::arrayIndex(hand,s.nearRegion)];
+    if (!a) return false;
+    if (s.nearRegion==s.farRegion || (heat ? s.heatFarWeight : s.between)==0) return true;
+    return tactileGlove::replyTimesCompatible(a,m_receivedUs[tactileGlove::arrayIndex(hand,s.farRegion)],m_options.crossRegionWindowUs);
 }
 
 void TactileGloveCanvas::setSelection(int array, int point, const QString &regionLabel)
@@ -478,16 +491,16 @@ void TactileGloveCanvas::paintEvent(QPaintEvent *)
         drawForces(painter, projection, true, inspected);
     }
     if (inspected) {
-        const auto id = m_selectedRegionLabel + QStringLiteral(" / ") + tactileGlove::pointLabel(m_selectedPoint);
-        tactileGlyphs::drawInspection(painter, rect(), id, m_selectedPoint < tactileGlove::PointsPerRegion
-                                      ? tr("Simulated counts") : tr("Interpolated counts"), *inspected);
+        const auto id = m_selectedRegionLabel + QStringLiteral(" / ") + tactileGlove::patchLayout(m_selectedArray % tactileGlove::RegionsPerHand).label(m_selectedPoint);
+        tactileGlyphs::drawInspection(painter, rect(), id, m_selectedPoint < tactileGlove::patchLayout(m_selectedArray % tactileGlove::RegionsPerHand).nativeCount
+                                      ? (m_options.measuredCounts ? tr("SDK counts") : tr("Simulated counts")) : tr("Interpolated counts"), *inspected);
     }
 }
 
 void TactileGloveCanvas::drawForces(QPainter &painter, const TactileProjection &projection, bool focusedLayer,
                                    std::optional<tactile::Force> &inspected)
 {
-    if (m_animation.state() == QAbstractAnimation::Running) return;
+    if (!m_options.spatialReadings || m_animation.state() == QAbstractAnimation::Running) return;
     auto &layer = focusedLayer ? m_digit : m_context;
     const double ratio = layer.image.devicePixelRatio();
     const int width = layer.image.width(), height = layer.image.height();
@@ -501,9 +514,7 @@ void TactileGloveCanvas::drawForces(QPainter &painter, const TactileProjection &
 
     using namespace tactileGlyphs;
     const Painter glyphs(painter, projection, resultantColor(palette()), m_options.arrowWidth);
-    const int pointCount = m_options.interpolated ? tactileGlove::StandardPointsPerRegion : tactileGlove::PointsPerRegion;
     QVector<Dot> dots;
-    dots.reserve((focusedLayer ? 3 : tactileGlove::ArrayCount) * pointCount);
     bool visibleVirtualDots = false;
     struct Resultant { QVector3D anchor; Arrow arrow; };
     QVector<Resultant> resultants;
@@ -530,7 +541,8 @@ void TactileGloveCanvas::drawForces(QPainter &painter, const TactileProjection &
             const auto position = surface + point.normal * (.45f + lift);
             const auto screen = projection.project(position);
             if (!visible(screen)) return;
-            const double units = array >= 0 && index < tactileGlove::PointsPerRegion ? MeasuredRadius : InterpolatedRadius;
+            const auto &layout = tactileGlove::patchLayout(array >= 0 ? array % tactileGlove::RegionsPerHand : 0);
+            const double units = array >= 0 && index < layout.nativeCount ? MeasuredRadius : InterpolatedRadius;
             double radius = screenDotRadius(projection, dotMatrix ? DotMatrixRadius : units, screen.z());
             // Keep adjacent virtual dots distinguishable when the overview fits both hands.
             if (array < 0) radius = std::min(radius, std::max(.75, projection.pixels(.7, screen.z())));
@@ -538,7 +550,7 @@ void TactileGloveCanvas::drawForces(QPainter &painter, const TactileProjection &
             if (array >= 0) {
                 m_hits.append({screen, radius, array, index});
                 if (m_inspecting && array == m_selectedArray && index == m_selectedPoint) inspected = value;
-                if (showShear && index < tactileGlove::PointsPerRegion && (focusedLayer || index == tactileGlove::PointsPerRegion / 2)
+                if (showShear && index < layout.nativeCount && (focusedLayer || index == layout.referencePoint)
                     && (normalForceMode || projection.facesCamera(surface, point.normal))) {
                     const auto &region = glove.regions[array % tactileGlove::RegionsPerHand];
                     const auto force = focusedLayer ? value : tactileGlove::surfaceResultant(region, m_values[array]);
@@ -547,11 +559,16 @@ void TactileGloveCanvas::drawForces(QPainter &painter, const TactileProjection &
             } else {
                 visibleVirtualDots = true;
             }
-            if (!pointVectors) return;
+            if (!pointVectors || (m_options.measuredCounts && array<0)) return;
             if (array < 0 && m_options.arrowWidth <= 1 && maxReachMm < screen.z() - 1
                 && projection.pixels(maxReachMm, screen.z() - float(maxReachMm)) * perspectiveBound <= radius + .5)
                 return; // The virtual arrow cannot project a discernible direction beyond its dot.
-            const auto axes = forceAxes(point.normal, m_options.reverseZ);
+            auto axes = forceAxes(point.normal, m_options.reverseZ);
+            if (m_options.measuredCounts && array>=0) {
+                const auto &region=glove.regions[array%tactileGlove::RegionsPerHand];
+                const auto &basis=region.tangents[index];
+                axes[0]=basis.x; axes[1]=basis.y;
+            }
             const Dot *cover = focusedLayer || m_contextOpacity == 1 ? &dots.back() : nullptr;
             if (m_options.pointArrows)
                 glyphs.drawPointArrow(position, surfaceArrow(value, axes, PointScale, gain), units, cover);
@@ -565,11 +582,11 @@ void TactileGloveCanvas::drawForces(QPainter &painter, const TactileProjection &
             }
         };
         if (m_options.fullFingerCoverage && !heatmap) {
-            const auto &coverage = tactileGlove::fingerCoverage(hand);
+            const auto &coverage = tactileGlove::fingerCoverage(hand, m_options.interpolated);
             for (int finger = 0; finger < tactileGlove::FingersPerHand; ++finger) {
                 if ((m_focusId == tactileGlove::fingerId(hand, tactileGlove::Finger(finger))) != focusedLayer) continue;
                 for (const auto &point : coverage[finger]) {
-                    if (point.denseOnly && !m_options.interpolated) continue;
+                    if (!coverageAvailable(hand,point.sample,false)) continue;
                     const auto value = point.sample.force(hand, m_values);
                     const auto color = forceColor(value.z).toRgb();
                     double reach = 0;
@@ -589,16 +606,20 @@ void TactileGloveCanvas::drawForces(QPainter &painter, const TactileProjection &
             const auto &region = glove.regions[regionIndex];
             if ((m_focusId == tactileGlove::fingerId(hand, region.finger)) != focusedLayer) continue;
             const int array = tactileGlove::arrayIndex(hand, regionIndex);
+            if (!m_receivedUs[array]) continue;
+            const auto &layout = tactileGlove::patchLayout(regionIndex);
+            const int pointCount = m_options.interpolated ? int(layout.sites.size()) : layout.nativeCount;
             for (int i = 0; i < pointCount; ++i) {
-                const auto value = tactileGlove::samplePoint(m_values[array], i);
+                const auto value = tactileGlove::samplePoint(regionIndex, m_values[array], i);
                 drawPoint(region.points[i], value, heatmap ? QColor() : forceColor(value.z), array, i);
             }
             if (arrayVectors) {
-                const auto &middle = region.points[tactileGlove::PointsPerRegion / 2];
+                const auto &middle = region.points[layout.referencePoint];
                 const auto anchor = middle.position + offset + middle.normal * .45f;
                 const auto screen = projection.project(anchor);
                 if (!visible(screen)) continue;
-                const auto axes = forceAxes(middle.normal, m_options.reverseZ);
+                auto axes = forceAxes(middle.normal,m_options.reverseZ);
+                if (m_options.measuredCounts) { axes[0]=region.tangents[layout.referencePoint].x; axes[1]=region.tangents[layout.referencePoint].y; }
                 resultants.append({anchor, surfaceArrow(m_resultants[array], axes, ResultantScale, gain)});
             }
         }

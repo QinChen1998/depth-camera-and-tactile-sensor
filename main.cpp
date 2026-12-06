@@ -1,6 +1,9 @@
 #include "SensorMainWindow.h"
 #include "AppEdition.h"
 #include "TactileDockWidget.h"
+#ifndef DCTS_CUSTOMER_BUILD
+#include "sensors/TactileGloveWidget.h"
+#endif
 #include "LanguageManager.h"
 #include "RuntimeDiscovery.h"
 #include "UiStyle.h"
@@ -142,6 +145,20 @@ int main(int argc,char **argv)
     app.setApplicationVersion(AppEdition::version());
     app.setWindowIcon(QIcon(QStringLiteral(":/branding/cx.ico")));
     const auto arguments=app.arguments();const QString flag=arguments.value(1),report=arguments.value(2);
+#ifndef DCTS_CUSTOMER_BUILD
+    if ((flag=="--glove-offline" || flag=="--glove-only") && arguments.size()==2) {
+        qputenv("RV_TEST_OFFLINE_ONLY","1");
+        configureSettings(configurationDirectory(),true);
+        LanguageManager language;
+        TactileGloveWidget glove(nullptr,flag=="--glove-offline");
+        glove.setWindowTitle(QCoreApplication::translate("SensorMainWindow","Tactile Glove"));
+        glove.resize(1160,820);
+        app.setQuitOnLastWindowClosed(true);
+        glove.show();
+        glove.setRenderingActive(true);
+        return app.exec();
+    }
+#endif
     const bool hostAssistLive=flag=="--host-assist-live-validation";
     const bool hostThermalLive=flag=="--host-thermal-live-validation";
     const bool usbEnrollmentLive=flag=="--usb-enrollment-live-validation";

@@ -3892,6 +3892,242 @@ SSH 指纹：%2
 </context>
   <context>
     <name>TactileGloveWidget</name>
+    <message>
+      <source>Invalid region sequence or time</source>
+      <translation>区域样本序号、时间或载荷不一致</translation>
+    </message>
+    <message>
+      <source>Cross-region reply window</source>
+      <translation>跨区回包时间窗</translation>
+    </message>
+    <message>
+      <source> (outside reply window)</source>
+      <translation>（超过回包时间窗）</translation>
+    </message>
+    <message>
+      <source>Published %1 µs · last reply %2 µs</source>
+      <translation>发布时间 %1 µs · 最近回包 %2 µs</translation>
+    </message>
+    <message>
+      <source>ms</source>
+      <translation>ms</translation>
+    </message>
+    <message>
+      <source>Load verified installation map</source>
+      <translation>载入已核准的安装映射</translation>
+    </message>
+    <message>
+      <source>Installation maps (*.json)</source>
+      <translation>安装映射 (*.json)</translation>
+    </message>
+    <message>
+      <source>SDK Fz / counts</source>
+      <translation>SDK Fz／counts</translation>
+    </message>
+    <message>
+      <source>Mapped SDK readings · counts</source>
+      <translation>映射后的 SDK 读数 · counts</translation>
+    </message>
+    <message>
+      <source>Map: %1</source>
+      <translation>安装映射：%1</translation>
+    </message>
+    <message>
+      <source>Invalid map or wrong hand. Check the layout, slot IDs and axes.</source>
+      <translation>安装映射无效或手别不匹配，请核对布局、槽号和轴方向。</translation>
+    </message>
+    <message>
+      <source>Simulation</source>
+      <translation>模拟</translation>
+    </message>
+    <message>
+      <source>Measured snapshot</source>
+      <translation>实测快照</translation>
+    </message>
+    <message>
+      <source>Recording file</source>
+      <translation>离线录制文件</translation>
+    </message>
+    <message>
+      <source>SDK UDP (localhost)</source>
+      <translation>SDK UDP（本机）</translation>
+    </message>
+    <message>
+      <source>Data source</source>
+      <translation>数据来源</translation>
+    </message>
+    <message>
+      <source>Select a hand</source>
+      <translation>请选择手别</translation>
+    </message>
+    <message>
+      <source>Stream hand</source>
+      <translation>绑定手别</translation>
+    </message>
+    <message>
+      <source>UDP port</source>
+      <translation>UDP 端口</translation>
+    </message>
+    <message>
+      <source>Protocol slots</source>
+      <translation>协议槽位</translation>
+    </message>
+    <message>
+      <source>Physical layout</source>
+      <translation>物理点阵</translation>
+    </message>
+    <message>
+      <source>Readings</source>
+      <translation>读数类型</translation>
+    </message>
+    <message>
+      <source>Physical points (26 / 18 / 8)</source>
+      <translation>物理测点（26／18／8）</translation>
+    </message>
+    <message>
+      <source>delta counts</source>
+      <translation>差值 counts</translation>
+    </message>
+    <message>
+      <source>raw counts</source>
+      <translation>原始 counts</translation>
+    </message>
+    <message>
+      <source>Unbound hand · offline</source>
+      <translation>该手未绑定 · 离线</translation>
+    </message>
+    <message>
+      <source>Physical layout · slot mapping unverified</source>
+      <translation>物理点阵 · 槽位与点号对应关系待核准</translation>
+    </message>
+    <message>
+      <source>Waiting for the first valid sample</source>
+      <translation>等待首次有效回包</translation>
+    </message>
+    <message>
+      <source>Software zero · selected region</source>
+      <translation>软件置零差值 · 仅当前区域</translation>
+    </message>
+    <message>
+      <source>Raw SDK slots · counts</source>
+      <translation>SDK 原始槽位读数 · counts</translation>
+    </message>
+    <message>
+      <source>Last valid reading · stale</source>
+      <translation>上次有效读数 · 已过期</translation>
+    </message>
+    <message>
+      <source>Open glove recording</source>
+      <translation>打开手套录制文件</translation>
+    </message>
+    <message>
+      <source>TouchGlove packets (*.tglv)</source>
+      <translation>TouchGlove 数据包 (*.tglv)</translation>
+    </message>
+    <message>
+      <source>Cannot listen on 127.0.0.1:%1 · %2</source>
+      <translation>无法监听 127.0.0.1:%1 · %2</translation>
+    </message>
+    <message>
+      <source>Recording is unreadable or contains an incomplete packet.</source>
+      <translation>无法读取录制文件，或文件包含不完整的数据包。</translation>
+    </message>
+    <message>
+      <source>Invalid TGLV recording.</source>
+      <translation>TGLV 录制报文或时间顺序无效。</translation>
+    </message>
+    <message>
+      <source>Bind this stream to one hand.</source>
+      <translation>请为这条数据流选择左手或右手。</translation>
+    </message>
+    <message>
+      <source>Listening on 127.0.0.1:%1 · waiting for UDP · invalid %2</source>
+      <translation>正在监听 127.0.0.1:%1 · 等待 UDP · 无效包 %2</translation>
+    </message>
+    <message>
+      <source>Ready</source>
+      <translation>就绪</translation>
+    </message>
+    <message>
+      <source>Waiting for first sample</source>
+      <translation>等待首次回包</translation>
+    </message>
+    <message>
+      <source>Valid</source>
+      <translation>有效</translation>
+    </message>
+    <message>
+      <source>No response</source>
+      <translation>无响应</translation>
+    </message>
+    <message>
+      <source>Invalid reply</source>
+      <translation>响应校验失败</translation>
+    </message>
+    <message>
+      <source>Serial disconnected</source>
+      <translation>串口断开</translation>
+    </message>
+    <message>
+      <source>frame %1 · gaps %2 · invalid %3 · skew %4 ms</source>
+      <translation>快照 %1 · 缺包 %2 · 无效包 %3 · 跨区时差 %4 ms</translation>
+    </message>
+    <message>
+      <source>%1 · seq %2 · age %3 ms · reused %4 · skipped %5</source>
+      <translation>%1 · 区域序号 %2 · 帧龄 %3 ms · 复用 %4 · 跳样 %5</translation>
+    </message>
+    <message>
+      <source>UDP stream interrupted</source>
+      <translation>UDP 数据流中断</translation>
+    </message>
+    <message>
+      <source>Recorded time · paused</source>
+      <translation>已停在录制时刻</translation>
+    </message>
+    <message>
+      <source>Receiving</source>
+      <translation>正在接收</translation>
+    </message>
+    <message>
+      <source>Stop</source>
+      <translation>停止</translation>
+    </message>
+    <message>
+      <source>Listen</source>
+      <translation>监听</translation>
+    </message>
+    <message>
+      <source>Load snapshot</source>
+      <translation>载入快照</translation>
+    </message>
+    <message>
+      <source>Open recording</source>
+      <translation>打开录制</translation>
+    </message>
+    <message>
+      <source>Reply rate %1 Hz · consecutive intervals P95 / P99 / max %2 / %3 / %4 ms</source>
+      <translation>回包率 %1 Hz · 连续回包间隔 P95／P99／最大 %2／%3／%4 ms</translation>
+    </message>
+    <message>
+      <source>Duplicate %1 · out of order %2 · restarts %3</source>
+      <translation>重复包 %1 · 乱序包 %2 · 发送器重启 %3</translation>
+    </message>
+    <message>
+      <source>Stale</source>
+      <translation>已过期</translation>
+    </message>
+    <message>
+      <source>Spatial mapping unverified</source>
+      <translation>空间映射待核准</translation>
+    </message>
+    <message>
+      <source>Recorded snapshot · %1</source>
+      <translation>实测快照 · %1</translation>
+    </message>
+    <message>
+      <source>Hardware delta zero (selected region)</source>
+      <translation>设区域读数零点</translation>
+    </message>
     <message><source>Connection settings</source><translation>连接设置</translation></message>
     <message><source>Display settings</source><translation>显示设置</translation></message>
     <message><source>Reset view</source><translation>重置视角</translation></message>
@@ -3963,6 +4199,10 @@ SSH 指纹：%2
   </context>
   <context>
     <name>TactileGloveCanvas</name>
+    <message>
+      <source>SDK counts</source>
+      <translation>SDK 原始单位 counts</translation>
+    </message>
     <message><source>Glove surface unavailable.</source><translation>手套表面模型不可用。</translation></message>
     <message><source>Simulated counts</source><translation>模拟计数</translation></message>
     <message><source>Interpolated counts</source><translation>插值计数</translation></message>

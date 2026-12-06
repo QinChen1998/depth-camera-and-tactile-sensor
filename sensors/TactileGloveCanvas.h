@@ -14,16 +14,19 @@ class TactileGloveCanvas final : public QWidget {
 public:
     struct Options {
         tactileGlove::DisplayMode mode = tactileGlove::DisplayMode::Xyz;
+        bool measuredCounts = false, spatialReadings = true; // SDK slots have no verified physical placement yet.
         bool reverseZ = false, interpolated = false, fullFingerCoverage = false;
         bool modelColorAtRest = true;
         bool pointArrows = false, componentArrows = true, resultantArrows = true, shearArrows = false;
         double opacity = .45, gain = 1, arrowWidth = 1, resultantSize = 1;
+        quint64 crossRegionWindowUs = 10000;
     };
 
     explicit TactileGloveCanvas(QWidget *parent = nullptr);
     void setHands(tactileGlove::DisplayHands hands);
     void setOptions(const Options &options);
-    void setReadings(const tactileGlove::Readings &raw, const tactileGlove::Readings &baseline, double noiseThreshold);
+    void setReadings(const tactileGlove::Readings &raw, const tactileGlove::Readings &baseline, double noiseThreshold,
+                     const std::array<quint64,tactileGlove::ArrayCount> *receivedUs = nullptr);
     void setSelection(int array, int point, const QString &regionLabel);
     void resetView();
     void frontView();
@@ -61,6 +64,7 @@ private:
     };
     struct Hit { QVector3D screen; double radius; int array, point; };
     bool includes(tactileGlove::Hand hand) const;
+    bool coverageAvailable(tactileGlove::Hand hand, const tactileGlove::PressureSample &sample, bool heat) const;
     QVector3D sceneSize() const;
     QVector3D handOffset(tactileGlove::Hand hand) const;
     void fitView();
@@ -87,6 +91,7 @@ private:
     QPointF m_previous, m_press;
     tactileGlove::DisplayHands m_hands = tactileGlove::DisplayHands::Both;
     tactileGlove::Readings m_values{};
+    std::array<quint64,tactileGlove::ArrayCount> m_receivedUs;
     std::array<tactile::Force, tactileGlove::ArrayCount> m_resultants{};
     Options m_options;
     int m_selectedArray = -1, m_selectedPoint = -1;
