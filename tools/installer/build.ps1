@@ -31,6 +31,8 @@ if($Edition -eq 'Customer' -and @($imagingSchemes | Where-Object {$_ -cnotlike '
 }
 $editionLabel=if($Edition -eq 'Customer'){'客户版'}else{'内测版'}
 $desktopReceipt=Join-Path $work 'desktop-imaging.json'
+$gloveSource=Join-Path $project 'tools/touchglove'
+$gloveFiles=if($Edition -eq 'Normal'){Get-Content -LiteralPath (Join-Path $gloveSource 'runtime-files.txt')}
 
 function Invoke-Native([string]$Program,[string[]]$Arguments){
     & $Program @Arguments
@@ -105,6 +107,19 @@ function Get-DesktopFiles {
         }
         $files+=$installed
     }
+    $glove=Join-Path $payload 'TouchGloveRuntime'
+    if($Edition -eq 'Normal'){
+        $present=@(Get-ChildItem -LiteralPath $glove -File -Recurse | ForEach-Object {
+            [IO.Path]::GetRelativePath($glove,$_.FullName).Replace('\','/')
+        })
+        if(Compare-Object $gloveFiles $present){throw 'The staged glove capture scripts are incomplete or have unexpected files.'}
+        foreach($name in $gloveFiles){
+            if((Digest (Join-Path $glove $name)) -cne (Digest (Join-Path $gloveSource $name))){
+                throw "The staged glove capture file differs from current source: $name"
+            }
+            $files+='TouchGloveRuntime/'+$name
+        }
+    } elseif(Test-Path -LiteralPath $glove){throw 'The customer edition contains a glove capture runtime.'}
     return $files
 }
 
@@ -155,6 +170,9 @@ if(-not $UseStagedPayload){
         '--release','--no-translations','--no-compiler-runtime',(Join-Path $payload $exe))
     Copy-Relative $desktop $payload 'CxwlDepthSdk.dll'
     Copy-Item -LiteralPath (Join-Path $desktop 'cxwl-depth-sdk') -Destination $payload -Recurse
+    if($Edition -eq 'Normal'){
+        Copy-Item -LiteralPath (Join-Path $desktop 'TouchGloveRuntime') -Destination $payload -Recurse
+    }
     foreach($pluginDirectory in 'networkinformation','tls'){
         foreach($plugin in Get-ChildItem -LiteralPath (Join-Path $desktop $pluginDirectory) -File){
             Copy-Relative $desktop $payload "$pluginDirectory/$($plugin.Name)"
@@ -185,11 +203,14 @@ if(-not $UseStagedPayload){
 # The research model is prepared locally with tools/depthpro2/build.ps1.
 $legacyInference = Get-ChildItem -LiteralPath $payload -Directory | Where-Object { $_.Name -match '^(UniDepthRuntime.*|DepthPro2Runtime)$' }
 if ($legacyInference) { throw 'Build the installer from a fresh payload without local inference assets.' }
+$allowedScripts=@($gloveFiles | Where-Object { $_ -like '*.py' } | ForEach-Object { Join-Path $payload "TouchGloveRuntime/$_" })
 $unexpected=Get-ChildItem -LiteralPath $payload -File -Recurse | Where-Object {
     $_.Name -match '^(README|AGENTS)(\..*)?$|^(PackModelCopy|DctsInferenceWorker|DctsDepthPro2Worker|RvControlWorker|adb)\.exe$|^libssh2\.dll$|model_key_material' -or
     $_.Name -match '^(onnxruntime_providers_cuda|cudnn.*|cublas.*|cufft.*|nvrtc.*|zlibwapi|RvAssistTensorRtRtx)\.(dll|exe)$' -or
     $_.Name -match '^(DctsDepthPro2Runtime|nvinfer.*|cudart64_.*)\.dll$' -or
-    $_.Extension -match '^\.(onnx|ovm|rknn|pt|pth|engine|safetensors|dctsm|pdb|ilk|lib|exp|vcxproj|py)$'
+    $_.Extension -match '^\.(onnx|ovm|rknn|pt|pth|engine|safetensors|dctsm|pdb|ilk|lib|exp|vcxproj)$' -or
+    $_.Name -match '^python(w|3[0-9.]*)?\.(exe|dll|zip|_pth)$' -or $_.Extension -in '.pyd','.pyc' -or
+    ($_.Extension -eq '.py' -and $_.FullName -notin $allowedScripts)
 }
 $retired=@(Get-ChildItem -LiteralPath $payload -Directory -Recurse | Where-Object { $_.Name -in 'rv_control','platform-tools','vlc' })
 if($retired){throw 'An obsolete SSH, ADB or RTSP runtime was staged.'}

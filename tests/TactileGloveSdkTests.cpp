@@ -1,15 +1,20 @@
 #include "TactileGloveSdkTests.h"
 #include "../sensors/TactileGloveWidget.h"
 #include "../sensors/TactileGloveCanvas.h"
-#include "../RuntimeDiscovery.h"
+#include "../sensors/TactilePlot.h"
 #include <QComboBox>
-#include <QDir>
+#include <QCoreApplication>
+#include <QDoubleSpinBox>
 #include <QEventLoop>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QKeyEvent>
 #include <QLabel>
+#include <QLineEdit>
 #include <QPushButton>
+#include <QSettings>
+#include <QSignalBlocker>
 #include <QSpinBox>
 #include <QTableWidget>
 #include <QTemporaryDir>
@@ -28,11 +33,255 @@ bool writeFile(const QString &name, const QByteArray &data)
     QFile f(name);
     return f.open(QIODevice::WriteOnly) && f.write(data) == data.size() && f.flush();
 }
+
+void checkReadoutModes(TactileGloveWidget &w, const QString &path, const QByteArray &fixture,
+                       const std::function<void(const QString &, bool)> &check)
+{
+    quint32 frame = 0;
+    const auto packet = [&](quint32 seq, quint64 reply, quint64 published, int load, char status = 2) {
+        auto data = fixture;
+        qToLittleEndian(++frame, data.data() + 8);
+        qToLittleEndian(published, data.data() + 12);
+        for (int pos = 0; pos < GloveRegions; ++pos) {
+            auto *r = data.data() + 24 + 172 * pos;
+            r[1] = status;
+            qToLittleEndian(seq, r + 4);
+            qToLittleEndian(reply, r + 8);
+            for (int p = 0; p < WireSlots; ++p) {
+                qToLittleEndian(qint16(load / 2), r + 16 + 6*p);
+                qToLittleEndian(qint16(-load / 4), r + 18 + 6*p);
+                qToLittleEndian(quint16(load), r + 20 + 6*p);
+            }
+        }
+        return data;
+    };
+    const auto a = packet(10, 1000000, 1000000, 0), b = packet(12, 1015000, 1015000, 0);
+    const auto c = packet(14, 1030000, 1030000, 1200), reuse = packet(14, 1030000, 1040000, 1200);
+    GloveStream stream;
+    const auto &thumb = stream.regions[SdkToRegion[0]];
+    bool ok = stream.accept(a, 0) && stream.accept(b, 15000) && stream.accept(c, 30000) && stream.accept(reuse, 40000);
+    const auto map = InstallationMap::sequentialDefault().regions[SdkToRegion[0]];
+    check("GLOVE_OPTIMIZED_SHORT_GAPS_USE_DISTINCT_OBSERVATIONS_AND_PRESERVE_RAW_COUNTS",
+          ok && thumb.history.size() == 3 && thumb.history.back().startsSegment && thumb.history.back().smoothCount == 3 &&
+          tactile::sameForce(map.mapSample(thumb.history, 2, 0, true)[0], {200,-100,400}) &&
+          tactile::sameForce(thumb.last.raw[0], {600,-300,1200}) && thumb.skipped == 2 && thumb.reused == 1 && !stream.gaps);
+    ok = stream.accept(packet(14, 1030000, 1042000, 1200, 3), 42000) &&
+         stream.accept(packet(15, 1045000, 1045000, 240), 45000) && thumb.history.back().smoothCount == 1;
+    ok &= stream.accept(packet(16, 1095001, 1095001, 360), 95001) && thumb.history.back().smoothCount == 1;
+    ok &= stream.accept(packet(20, 1100000, 1100000, 720), 100000) && thumb.history.back().smoothCount == 1;
+    ok &= stream.accept(packet(23, 1150000, 1150000, 120), 150000) && thumb.history.back().smoothCount == 2 &&
+          stream.accept(packet(24, 1150000, 1151000, 240), 151000) && thumb.history.back().smoothCount == 3;
+    ok &= stream.tareHand(151000) && stream.accept(packet(25, 1160000, 1160000, 300), 160000);
+    check("GLOVE_OPTIMIZED_RESETS_AT_FAULT_LONG_GAP_LARGE_SKIP_AND_TARE", ok &&
+          thumb.history.size() == 1 && thumb.history.back().smoothCount == 1 && (*thumb.zero)[0].z == 240);
+
+    auto *toggle = w.findChild<QPushButton *>("gloveReadoutMode");
+    auto *view = w.findChild<QComboBox *>("gloveDataView");
+    auto *table = w.findChild<QTableWidget *>("gloveArrayValues");
+    auto *curve = w.findChild<QWidget *>("gloveForceCurves");
+    auto *canvas = w.findChild<TactileGloveCanvas *>();
+    auto *status = w.findChild<QLabel *>("gloveInputStatus");
+    w.findChild<QComboBox *>("gloveDevice")->setCurrentIndex(2);
+    w.findChild<QComboBox *>("gloveStreamHand")->setCurrentIndex(1);
+    w.findChild<QComboBox *>("gloveDisplayMode")->setCurrentIndex(int(DisplayMode::NormalHeatmapShear));
+    w.findChild<QPushButton *>("gloveShearResultant")->setChecked(false);
+    w.findChild<QComboBox *>("gloveArraySelection")->setCurrentIndex(SdkToRegion[0]);
+    ok = toggle && w.findChild<QWidget *>("gloveConnectionPanel")->isAncestorOf(toggle) && !toggle->isChecked() &&
+         writeFile(path, a+b+c+reuse);
+    if (!ok) { check("GLOVE_OPTIMIZED_REPLAY_SETUP", false); return; }
+    w.playRecording(path);
+    settle(90);
+    const auto rawScene = canvas->grab().toImage(), rawCurve = curve->grab().toImage();
+    const auto diagnostics = status->text();
+    ok = table->item(0,3)->text() == "1200";
+    toggle->click();
+    check("GLOVE_OPTIMIZED_TOGGLE_UPDATES_MODEL_CHART_AND_XYZ_WITHOUT_RESTART",
+          ok && table->item(0,1)->text() == "200" && table->item(0,2)->text() == "-100" && table->item(0,3)->text() == "400" &&
+          canvas->grab().toImage() != rawScene && curve->grab().toImage() != rawCurve && status->text() == diagnostics);
+    view->setCurrentIndex(0);
+    ok = toggle->parentWidget()->isHidden() && table->item(0,3)->text() == "1200";
+    view->setCurrentIndex(1);
+    TactileGloveWidget reopened;
+    ok &= reopened.findChild<QPushButton *>("gloveReadoutMode")->isChecked() && table->item(0,3)->text() == "400";
+    toggle->click();
+    check("GLOVE_OPTIMIZED_PREFERENCE_PROTOCOL_REFERENCE_AND_EXACT_NORMAL_RESTORE",
+          ok && table->item(0,3)->text() == "1200" && status->text() == diagnostics &&
+          curve->grab().toImage() == rawCurve && canvas->grab().toImage() == rawScene);
+}
+
+void checkReadoutMarkers(const std::function<void(const QString &, bool)> &check, const QString &report)
+{
+    class Curve : public QWidget {
+    public:
+        QVector<TactilePlotSample> samples;
+        void paintEvent(QPaintEvent *) override { paintTactileCurve(*this, samples, 10000000000LL, 10000000000LL, true); }
+    } curve;
+    curve.resize(600, 240);
+    for (qint64 t : {2000000000LL, 5000000000LL, 8000000000LL})
+        curve.samples.append({t, {100, 0, -100}, true, false});
+    const auto raw = curve.grab().toImage();
+    curve.samples[1].bridgeFromPrevious = true;
+    curve.update();
+    const auto bridged = curve.grab().toImage();
+    const int left = curve.fontMetrics().horizontalAdvance("-200") + 12;
+    const auto xAt = [&](double fraction) { return qRound((left + fraction * (curve.width() - left - 12)) * raw.devicePixelRatio()); };
+    const auto redPixels = [](const QImage &plot, int x) {
+        int count = 0;
+        // Stay inside the data area. Windows subpixel antialiasing also colors tick labels.
+        for (int y = plot.height() / 5; y < plot.height() / 2; ++y) {
+            const auto c = plot.pixelColor(x, y);
+            if (c.red() > c.green() + 50 && c.red() > c.blue() + 50) ++count;
+        }
+        return count;
+    };
+    int firstGap = 0, secondGap = 0;
+    for (int x = xAt(.28); x < xAt(.42); ++x) firstGap += redPixels(bridged, x);
+    for (int x = xAt(.58); x < xAt(.72); ++x) secondGap += redPixels(bridged, x);
+    const bool correct = firstGap > 0 && secondGap == 0 && redPixels(raw, xAt(.5)) > redPixels(bridged, xAt(.5)) &&
+                         redPixels(bridged, xAt(.8)) == redPixels(raw, xAt(.8)) && redPixels(raw, xAt(.8)) >= 4;
+    if (!correct) {
+        raw.save(report + ".glove-markers-normal.png");
+        bridged.save(report + ".glove-markers-optimized.png");
+    }
+    check("GLOVE_OPTIMIZED_DASH_JOINS_SHORT_GAP_AND_DOTS_MARK_ONLY_TRUE_SINGLETONS", correct);
+}
+
+void checkShearWindow(const std::function<void(const QString &, bool)> &check)
+{
+    bool motion = true, noise = true, opposed = true, distributed = true;
+    for (const auto hand : {Hand::Left, Hand::Right}) {
+        for (const auto &region : model(hand).regions) {
+            const auto &layout = patchLayout(region.index);
+            const int p = layout.referencePoint;
+            const auto confirm = [&](std::initializer_list<tactile::Force> newestFirst) {
+                ShearWindow window;
+                for (const auto &v : newestFirst) {
+                    ArrayReadings raw{};
+                    raw[p] = v;
+                    window.add(region, raw, {}, 0);
+                }
+                return window.confirmed(layout.nativeCount, ShearWindow::DefaultThreshold);
+            };
+            const tactile::Force push{1200, 0, 0}, turn{-1200, 0, 0}, normal{0, 0, 6500};
+            motion &= confirm({push, push}).resultant.x == 0 &&
+                      confirm({push, push, push}).resultant.x > 1199 &&
+                      confirm({turn, push, push, push, push}).resultant.x > 1199 &&
+                      confirm({turn, turn, turn, push, push}).resultant.x < -1199 &&
+                      confirm({normal, normal, push, push, push}).resultant.x == 0;
+            const auto scatter = confirm({push, {0,1200,0}, turn, {0,-1200,0}, push});
+            noise &= tactile::sameForce(scatter.resultant, {}) && tactile::sameForce(scatter.points[p], {}) &&
+                     tactile::sameForce(confirm({normal, normal, normal}).resultant, {});
+            ArrayReadings counter{};
+            counter[p] = push;
+            counter[(p + 1) % layout.nativeCount] = {-1100, 0, 0};
+            ShearWindow balanced;
+            for (int i = 0; i < 3; ++i) balanced.add(region, counter, {}, 0);
+            const auto arrows = balanced.confirmed(layout.nativeCount, 1);
+            opposed &= tactile::sameForce(arrows.resultant, {}) && tactile::sameForce(arrows.points[p], push);
+            ArrayReadings light{};
+            light.fill({60, 0, 0});
+            ShearWindow shared;
+            for (int i = 0; i < 3; ++i) shared.add(region, light, {}, 0);
+            const auto together = shared.confirmed(layout.nativeCount, ShearWindow::DefaultThreshold);
+            distributed &= together.resultant.x > 0 && tactile::sameForce(together.points[p], {});
+        }
+    }
+    check("GLOVE_STABLE_SHEAR_LOCAL_PUSH_SINGLE_OUTLIER_REVERSAL_AND_RELEASE", motion);
+    check("GLOVE_STABLE_SHEAR_SCATTERED_XY_AND_NORMAL_ONLY_ARE_QUIET", noise);
+    check("GLOVE_STABLE_SHEAR_OPPOSING_POINTS_CANCEL_ONLY_THE_OVERVIEW_ARROW", opposed);
+    check("GLOVE_STABLE_SHEAR_WEAK_BUT_COHERENT_PATCH_FORCE_IS_VISIBLE", distributed);
+}
+
+void checkShearReplay(TactileGloveWidget &widget, const QString &path, const QByteArray &fixture,
+                      const std::function<void(const QString &, bool)> &check)
+{
+    auto *source = widget.findChild<QComboBox *>("gloveDevice");
+    auto *hand = widget.findChild<QComboBox *>("gloveStreamHand");
+    auto *mode = widget.findChild<QComboBox *>("gloveDisplayMode");
+    auto *shear = widget.findChild<QPushButton *>("gloveShearResultant");
+    auto *direction = widget.findChild<QComboBox *>("gloveShearDirection");
+    auto *threshold = widget.findChild<QSpinBox *>("gloveShearThreshold");
+    auto *canvas = widget.findChild<TactileGloveCanvas *>();
+    auto *curves = widget.findChild<QWidget *>("gloveForceCurves");
+    auto *table = widget.findChild<QTableWidget *>("gloveArrayValues");
+    hand->setCurrentIndex(1);
+    source->setCurrentIndex(2);
+    mode->setCurrentIndex(int(DisplayMode::NormalHeatmapShear));
+    shear->setChecked(true);
+    direction->setCurrentIndex(1);
+    threshold->setValue(ShearWindow::DefaultThreshold);
+    widget.findChild<QComboBox *>("gloveArraySelection")->setCurrentIndex(1); // Left thumb tip.
+    widget.findChild<QDoubleSpinBox *>("gloveArrowGain")->setValue(50);
+    canvas->frontView();
+    const auto scene = [&] { return canvas->grab().toImage(); };
+    const auto replay = [&](int distinct, bool fault, quint64 lateUs = 0) {
+        QByteArray recording;
+        for (int i = 0; i < 5; ++i) {
+            auto packet = fixture;
+            const quint64 published = 1000000 + 1000 * i + (i == 4 ? lateUs : 0);
+            qToLittleEndian(quint32(i), packet.data() + 8);
+            qToLittleEndian(published, packet.data() + 12);
+            for (int pos = 0; pos < GloveRegions; ++pos) {
+                auto *r = packet.data() + 24 + 172 * pos;
+                r[1] = (fault && pos == 0 && i == 2) ? 3 : 2;
+                // Genuine replies may share one SDK clock tick. Reused replies also keep their sequence.
+                qToLittleEndian(quint32(std::min(i + 1, distinct)), r + 4);
+                qToLittleEndian(quint64(1000000), r + 8);
+                for (int p = 0; p < WireSlots; ++p) {
+                    qToLittleEndian(qint16(pos == 0 && p == 25 ? 1600 : 0), r + 16 + 6*p);
+                    qToLittleEndian(qint16(0), r + 18 + 6*p);
+                    qToLittleEndian(quint16(500), r + 20 + 6*p);
+                }
+            }
+            recording += packet;
+        }
+        if (!writeFile(path, recording)) return false;
+        widget.playRecording(path);
+        settle(int(lateUs / 1000) + 40);
+        return true;
+    };
+    bool ok = replay(1, false);
+    const auto quiet = scene(), curve = curves->grab().toImage();
+    direction->setCurrentIndex(0);
+    const bool thresholdHidden = threshold->parentWidget()->isHidden();
+    const auto instant = scene();
+    const bool independent = table->item(25,1)->text() == "1600" && curves->grab().toImage() == curve;
+    direction->setCurrentIndex(1);
+    check("GLOVE_STABLE_SHEAR_REUSED_REPLY_AND_REPAINT_KEEP_QUIET_AT_50X",
+          ok && instant != quiet && scene() == quiet && independent);
+    ok = replay(5, false) && scene() == instant;
+    auto *editor = threshold->findChild<QLineEdit *>();
+    bool typed = editor && thresholdHidden && !threshold->parentWidget()->isHidden();
+    if (editor) {
+        editor->selectAll();
+        for (const QChar digit : QStringLiteral("2000")) {
+            QKeyEvent key(QEvent::KeyPress, Qt::Key_0 + digit.digitValue(), Qt::NoModifier, QString(digit));
+            QCoreApplication::sendEvent(editor, &key);
+        }
+        typed &= threshold->value() == ShearWindow::DefaultThreshold && scene() == instant;
+        QKeyEvent enter(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier);
+        QCoreApplication::sendEvent(threshold, &enter);
+    }
+    check("GLOVE_STABLE_SHEAR_ACCEPTS_TYPED_THRESHOLD_ON_CONFIRMATION", typed && threshold->value() == 2000);
+    ok &= scene() == quiet && table->item(25,1)->text() == "1600";
+    TactileGloveWidget reopened;
+    check("GLOVE_STABLE_SHEAR_SAME_TICK_REPLIES_AND_REMEMBERED_THRESHOLD",
+          ok && reopened.findChild<QSpinBox *>("gloveShearThreshold")->value() == 2000 &&
+          reopened.findChild<QComboBox *>("gloveShearDirection")->currentIndex() == 1);
+    threshold->setValue(ShearWindow::DefaultThreshold);
+    ok = replay(5, true) && scene() == quiet && replay(5, false, 130000) && scene() == quiet;
+    ok &= replay(5, false) && scene() == instant;
+    widget.findChild<QPushButton *>("gloveTareHand")->click();
+    const auto tared = scene();
+    shear->setChecked(false);
+    check("GLOVE_STABLE_SHEAR_FAULT_AGE_AND_TARE_CLEAR_CONFIRMATION",
+          ok && scene() == tared && table->item(25,1)->text() == "0");
+}
 } // namespace
 void checkTactileGloveSdk(const std::function<void(const QString &, bool)> &check, const QString &report)
 {
     QFile file(":/tactile-glove-data/measured-snapshot.tglv");
-    QFile oracle(QDir(RuntimeDiscovery::applicationRoot()).filePath("tests/fixtures/touchglove/one-real-frame.json"));
+    QFile oracle(":/tactile-glove-data/one-real-frame.json");
     const bool opened = file.open(QIODevice::ReadOnly) && oracle.open(QIODevice::ReadOnly);
     const QByteArray bytes = file.readAll();
     const auto records = QJsonDocument::fromJson(oracle.readAll()).object()["positions"].toArray();
@@ -40,6 +289,7 @@ void checkTactileGloveSdk(const std::function<void(const QString &, bool)> &chec
     check("GLOVE_SDK_REAL_FIXTURE_AVAILABLE", opened && records.size() == 16 && decodeGloveFrame(bytes, decoded));
     if (!opened || records.size() != 16 || !decodeGloveFrame(bytes, decoded))
         return;
+    checkShearWindow(check);
     const std::array<int, 13> byAnatomy{1, 0, 4, 3, 2, 7, 6, 5, 10, 9, 8, 12, 11};
     bool same = decoded.seq == 1998 && decoded.publishedUs == 283283894316ULL;
     for (int i = 0; i < 13; ++i) {
@@ -92,6 +342,28 @@ void checkTactileGloveSdk(const std::function<void(const QString &, bool)> &chec
     ok &= live.accept(repeated, 10100) && live.regions[1].reused == 1 && live.regions[1].history.empty() &&
           !live.accept(repeated, 10200) && live.duplicates == 1 && !live.accept(bytes, 10300) && live.unordered == 1;
     check("GLOVE_SDK_REGION_CLOCK_REUSE_DUPLICATE_REORDER", ok);
+
+    auto sameTick = package(decoded.seq + 1, 0);
+    qToLittleEndian(decoded.positions[1].seq + 1, sameTick.data() + 28);
+    qToLittleEndian(qint16(42), sameTick.data() + 40);
+    GloveStream coarseClock;
+    const auto &coarsePosition = coarseClock.regions[1];
+    bool coarse = coarseClock.accept(bytes, 0) && coarseClock.accept(sameTick, 10000)
+        && coarseClock.frameSeq == decoded.seq + 1 && coarseClock.gaps == 0 && coarseClock.unordered == 0
+        && coarseClock.fresh(1, 10000) && coarsePosition.last.raw[0].x == 42
+        && coarsePosition.history.size() == 2 && coarsePosition.intervalsUs.empty();
+    auto laterTick = package(decoded.seq + 2, 16000);
+    qToLittleEndian(decoded.positions[1].seq + 2, laterTick.data() + 28);
+    qToLittleEndian(decoded.positions[1].receivedUs + 16000, laterTick.data() + 32);
+    coarse &= coarseClock.accept(laterTick, 20000) && coarsePosition.intervalPercentile(.99) == 16000;
+    coarse &= !coarseClock.accept(package(decoded.seq + 3, 15000), 30000) && coarseClock.unordered == 1;
+    auto earlierReply = package(decoded.seq + 3, 20000);
+    qToLittleEndian(decoded.positions[1].seq + 3, earlierReply.data() + 28);
+    qToLittleEndian(decoded.positions[1].receivedUs + 15000, earlierReply.data() + 32);
+    check("GLOVE_SDK_SAME_TICK_ADVANCES_AND_BACKWARD_TIMES_ARE_REJECTED",
+          coarse && coarseClock.accept(earlierReply, 40000) && coarseClock.gaps == 0
+              && coarsePosition.history.size() == 3 && coarsePosition.orderingError);
+
     auto advanced = package(2001, 20000);
     qToLittleEndian(decoded.positions[1].seq + 3, advanced.data() + 28);
     qToLittleEndian(decoded.positions[1].receivedUs + 18000, advanced.data() + 32);
@@ -118,6 +390,44 @@ void checkTactileGloveSdk(const std::function<void(const QString &, bool)> &chec
     check("GLOVE_SDK_RESTART_WITH_UNPOWERED_GLOVE", live.accept(reset, 1400100) && live.restarts == 1 &&
                                                         live.available(1400100) && !live.regions[1].last.count &&
                                                         live.regions[1].history.empty() && !live.spanUs(1400100));
+    {
+        GloveStream handStream;
+        bool all = handStream.accept(fault, 0) && !handStream.tareHand(0) && !handStream.handTared();
+        for (const auto &p : handStream.regions) all &= !p.zero.has_value();
+        handStream = {};
+        all &= handStream.accept(bytes, 0) && handStream.tareHand(0) && !handStream.canTareHand(0);
+        for (int r = 0; r < GloveRegions; ++r) {
+            const auto &p = handStream.regions[r];
+            all &= p.zero && p.history.empty();
+            if (p.zero) for (int i = 0; i < WireSlots; ++i)
+                all &= tactile::sameForce((*p.zero)[i], decoded.positions[r].raw[i]);
+        }
+        all &= handStream.accept(sameTick, 10000) && handStream.canTareHand(10000);
+        const auto &p = handStream.regions[1];
+        all &= p.zero && tactile::sameForce(displayForce(p.last.raw[0], (*p.zero)[0], 0), {34, 0, 0});
+        all &= handStream.accept(fault, 30000) && !handStream.tareHand(30000);
+        handStream.expire(1300000);
+        all &= handStream.handTared() && p.zero && tactile::sameForce((*p.zero)[0], {8, 33, 0});
+        check("GLOVE_SDK_WHOLE_HAND_ZERO_ATOMIC_PER_POINT_PERSISTS_UNTIL_SESSION_RESET",
+              all && handStream.accept(reset, 1400000) && !handStream.handTared() && !p.zero);
+    }
+    {
+        GloveStream stream;
+        bool aligned = stream.accept(bytes, 0);
+        const auto first = stream.pairedSamples(0, 1, 0, 10000);
+        aligned &= first && (*first)[0] == stream.regions[0].history.size() && (*first)[1] == stream.regions[1].history.size();
+        aligned &= stream.accept(advanced, 20000);
+        const auto pair = stream.pairedSamples(0, 1, 20000, 10000);
+        aligned &= pair && (*pair)[0] == stream.regions[0].history.size() && (*pair)[1] == 0 &&
+                   !stream.pairedSamples(0, 1, PositionTimeoutUs + 20000, 10000);
+        aligned &= stream.accept(fault, 30000) && !stream.pairedSamples(0, 1, 30000, 10000);
+        auto recovered = package(2003, 40000);
+        qToLittleEndian(decoded.positions[1].seq + 4, recovered.data() + 28);
+        qToLittleEndian(decoded.positions[1].receivedUs + 40000, recovered.data() + 32);
+        check("GLOVE_SDK_COVERAGE_PAIRS_FRESH_REPLIES_WITHOUT_CROSSING_FAULTS",
+              aligned && stream.accept(recovered, 40000) && stream.fresh(1, 40000) &&
+                  !stream.pairedSamples(0, 1, 40000, 10000));
+    }
     GloveStream faultStates;
     bool statuses=faultStates.accept(bytes,0);
     for (quint8 status : {4,5}) {
@@ -175,18 +485,54 @@ void checkTactileGloveSdk(const std::function<void(const QString &, bool)> &chec
               mapping.mapped(1) && !mapping.mapped(0) &&
               tactile::sameForce(mapping.regions[1].map(decoded.positions[1].raw)[0], {28, -4, 0}));
 
+    const auto defaultMapping = InstallationMap::sequentialDefault();
+    const auto &thumbMapping = defaultMapping.regions[byAnatomy[0]];
+    const auto resting = decoded.positions[byAnatomy[0]].raw;
+    auto pressing = resting;
+    pressing[25] = {900, -300, 2500};
+    std::deque<GloveSample> samples{{1, resting, true}, {2, resting, false}, {3, pressing, false}, {4, resting, false}};
+    bool filtersSpike = tactile::sameForce(thumbMapping.mapSample(samples, 2, 100)[25], resting[25])
+        && tactile::sameForce(thumbMapping.mapSample(samples, 3, 100)[25], resting[25]);
+    samples[3].readings = pressing;
+    filtersSpike &= tactile::sameForce(thumbMapping.mapSample(samples, 3, 100)[25], pressing[25]);
+    samples[2].startsSegment = true;
+    check("GLOVE_SDK_DISPLAY_JUMP_FILTER_HANDLES_SPIKES_STEPS_AND_GAPS",
+          filtersSpike && tactile::sameForce(thumbMapping.mapSample(samples, 2, 100)[25], pressing[25]));
+
+    QSettings displayPreferences;
+    displayPreferences.beginGroup("tactileGlove/display");
+    QVariantMap savedDisplayPreferences;
+    for (const auto &key : displayPreferences.allKeys())
+        savedDisplayPreferences.insert(key, displayPreferences.value(key));
+
     TactileGloveWidget w;
     auto *sources = w.findChild<QComboBox *>("gloveDevice"), *hand = w.findChild<QComboBox *>("gloveStreamHand");
     auto *arrays = w.findChild<QComboBox *>("gloveArraySelection"), *view = w.findChild<QComboBox *>("gloveDataView");
     auto *button = w.findChild<QPushButton *>("gloveConnect"), *tare = w.findChild<QPushButton *>("gloveTare");
+    auto *tareHand = w.findChild<QPushButton *>("gloveTareHand");
     auto *table = w.findChild<QTableWidget *>("gloveArrayValues");
     auto *canvas = w.findChild<TactileGloveCanvas *>();
     auto *port = w.findChild<QSpinBox *>("gloveUdpPort");
     auto *state = w.findChild<QLabel *>("gloveInputStatus");
+    auto *density = w.findChild<QComboBox *>("gloveDensity");
+    auto *jump = w.findChild<QSpinBox *>("gloveJumpThreshold");
+    auto *noise = w.findChild<QPushButton *>("gloveNoiseEnabled");
+    auto *noiseThreshold = w.findChild<QSpinBox *>("gloveNoiseThreshold");
+    const auto defaultStatus = QCoreApplication::translate("TactileGloveWidget", "Default point mapping");
     sources->setCurrentIndex(1);
-    ok = !button->isEnabled();
+    ok = !button->isEnabled() && !canvas->options().spatialReadings && !tareHand->isEnabled();
     hand->setCurrentIndex(1);
+    view->setCurrentIndex(0);
     button->click();
+    check("GLOVE_UI_SNAPSHOT_OPENS_PHYSICAL_VIEW_AND_OFFERS_WHOLE_HAND_ZERO",
+          view->currentIndex() == 1 && table->item(0,0)->text() == "P1" && tareHand->isEnabled());
+    view->setCurrentIndex(0);
+    density->setCurrentIndex(1);
+    check("GLOVE_UI_SDK_DISPLAY_CONTROLS_AND_DENSITY_WITH_PROTOCOL_VIEW",
+          density->isEnabled() && canvas->options().interpolated && table->rowCount() == 26 &&
+              jump->isEnabled() && jump->value() == 0 && noise->isEnabled() && !noise->isChecked() &&
+              !noiseThreshold->isEnabled());
+    density->setCurrentIndex(0);
     for (int r = 0; r < 13; ++r) {
         arrays->setCurrentIndex(arrays->findData(r));
         ok &= table->rowCount() == 26;
@@ -217,9 +563,36 @@ void checkTactileGloveSdk(const std::function<void(const QString &, bool)> &chec
     }
     check("GLOVE_UI_SINGLE_SNAPSHOT_HAS_ISOLATED_CURVE_POINT",hasMeasuredPoint);
     view->setCurrentIndex(1);
-    check("GLOVE_UI_UNVERIFIED_PHYSICAL_P26_IS_UNAVAILABLE",
-          table->rowCount() == 26 && table->item(25, 0)->text() == "P26" &&
-              table->item(25, 1)->text() == QStringLiteral("—") && !canvas->options().spatialReadings);
+    constexpr std::array<int, 13> slotCounts{26, 8, 18, 8, 8, 18, 8, 8, 18, 8, 8, 18, 8};
+    bool sequential = canvas->options().spatialReadings && state->text().contains(defaultStatus);
+    for (int pos = 0; pos < int(slotCounts.size()); ++pos) {
+        const int r = byAnatomy[pos];
+        arrays->setCurrentIndex(arrays->findData(r));
+        sequential &= table->rowCount() == slotCounts[pos];
+        for (int j = 0; j < slotCounts[pos] && j < table->rowCount(); ++j) {
+            const auto &f = decoded.positions[r].raw[j];
+            sequential &= table->item(j, 0)->text() == QStringLiteral("P%1").arg(j + 1) &&
+                          table->item(j, 1)->text().toInt() == f.x && table->item(j, 2)->text().toInt() == f.y &&
+                          table->item(j, 3)->text().toInt() == f.z;
+        }
+    }
+    arrays->setCurrentIndex(arrays->findData(arrayIndex(Hand::Right, byAnatomy[0])));
+    sequential &= table->item(25, 1)->text() == QStringLiteral("—");
+    check("GLOVE_UI_DEFAULT_MAPS_ALL_162_POINTS_ON_BOUND_HAND", sequential);
+    tareHand->click();
+    bool zeroed = !tareHand->isEnabled() && state->text().contains(QCoreApplication::translate("TactileGloveWidget", "Whole-hand zero set"));
+    int zeroPoints = 0;
+    for (int r = 0; r < GloveRegions; ++r) {
+        arrays->setCurrentIndex(arrays->findData(r));
+        for (int p = 0; p < table->rowCount(); ++p) {
+            for (int axis = 1; axis <= 3; ++axis) zeroed &= table->item(p,axis)->text() == "0";
+            ++zeroPoints;
+        }
+    }
+    check("GLOVE_UI_WHOLE_HAND_TARE_ZEROS_XYZ_ON_ALL_162_BOUND_POINTS", zeroed && zeroPoints == 162);
+    button->click();
+    arrays->setCurrentIndex(arrays->findData(byAnatomy[0]));
+
     QTemporaryDir temp;
     const auto path = temp.filePath("offline-test-map.json");
     ok = writeFile(path, profileBytes) && w.loadInstallationMap(path) && canvas->options().spatialReadings &&
@@ -231,14 +604,184 @@ void checkTactileGloveSdk(const std::function<void(const QString &, bool)> &chec
     tare->click();
     check("GLOVE_UI_VERIFIED_MAP_AND_PER_REGION_TARE",
           ok && table->item(0, 1)->text() == "0" && table->item(0, 2)->text() == "0");
+    arrays->setCurrentIndex(arrays->findData(byAnatomy[1]));
+    check("GLOVE_UI_VERIFIED_MAP_LIMITS_SPATIAL_OUTPUT_TO_MAPPED_REGIONS",
+          !state->text().contains(defaultStatus) && table->item(0, 1)->text() == QStringLiteral("—"));
+    arrays->setCurrentIndex(arrays->findData(byAnatomy[0]));
     view->setCurrentIndex(0);
     sources->setCurrentIndex(2);
     const auto rec = temp.filePath("replay.tglv");
-    ok = writeFile(rec, bytes + repeated) && !canvas->options().spatialReadings;
+    ok = writeFile(rec, bytes + repeated) && canvas->options().spatialReadings && state->text().contains(defaultStatus);
     w.playRecording(rec);
     settle(45);
     check("GLOVE_UI_FILE_REPLAY_RECORDED_TIMING_AND_EOF",
-          ok && state->text().contains("1999") && table->item(25, 1)->text() == "4");
+          ok && view->currentIndex() == 1 && state->text().contains("1999") && table->item(25, 1)->text() == "4");
+
+    hand->setCurrentIndex(2);
+    const int rightThumb = arrayIndex(Hand::Right, byAnatomy[0]);
+    arrays->setCurrentIndex(arrays->findData(rightThumb));
+    auto *mode = w.findChild<QComboBox *>("gloveDisplayMode");
+    const int originalMode = mode->currentIndex();
+    {
+        const QSignalBlocker block(mode);
+        mode->setCurrentIndex(int(DisplayMode::NormalHeatmapShear));
+    }
+    view->setCurrentIndex(1);
+    canvas->frontView();
+    auto contact = bytes;
+    // The last thumb slot is P26 in the default map. All other normal readings stay at zero.
+    qToLittleEndian(quint16(2500), contact.data() + 24 + 16 + 6 * 25 + 4);
+    const auto contactRecording = temp.filePath("synthetic-thumb-contact.tglv");
+    ok = writeFile(contactRecording, contact);
+    w.playRecording(contactRecording);
+    const auto heatmap = canvas->grab().toImage();
+    bool contactVisible = false;
+    for (int y = 0; y < heatmap.height() && !contactVisible; ++y) {
+        for (int x = heatmap.width() / 2; x < heatmap.width(); ++x) {
+            const auto color = heatmap.pixelColor(x, y);
+            if (color.red() > color.green() + 45 && color.red() > color.blue() + 45) {
+                contactVisible = true;
+                break;
+            }
+        }
+    }
+    check("GLOVE_UI_DEFAULT_REPLAY_CONTACT_DRAWS_ON_RIGHT_HAND",
+          ok && table->item(25, 3)->text() == "2500" && contactVisible &&
+              w.grab().save(report + ".glove-sdk-contact.png"));
+
+    noise->click();
+    bool smallReadings = noiseThreshold->isEnabled() && table->item(25, 1)->text() == "0" &&
+                         table->item(25, 2)->text() == "0" && table->item(25, 3)->text() == "2500";
+    view->setCurrentIndex(0);
+    check("GLOVE_UI_SDK_SMALL_READING_FILTER_PRESERVES_Z_AND_PROTOCOL_VALUES",
+          smallReadings && table->item(25, 1)->text() == "4" && table->item(25, 2)->text() == "28" &&
+              table->item(25, 3)->text() == "2500");
+    noise->click();
+
+    tareHand->click();
+    view->setCurrentIndex(1);
+    check("GLOVE_UI_WHOLE_HAND_ZERO_CLEARS_LOADED_HEATMAP_IMMEDIATELY",
+          table->item(25, 3)->text() == "0" && heatmap != canvas->grab().toImage());
+
+    auto *sensitivity = w.findChild<QDoubleSpinBox *>("gloveHeatmapSensitivity");
+    auto *gainEditor = sensitivity ? sensitivity->findChild<QLineEdit *>() : nullptr;
+    auto *legend = w.findChild<QWidget *>("gloveForceScale");
+    auto light = contact;
+    qToLittleEndian(quint16(125), light.data() + 24 + 16 + 6 * 25 + 4);
+    const auto lightFile = temp.filePath("light-contact.tglv");
+    bool typed = gainEditor && legend && writeFile(lightFile, light);
+    bool restoredGain = false, isolatedMode = false, rangeValid = false;
+    if (typed) {
+        w.playRecording(lightFile);
+        mode->setCurrentIndex(int(DisplayMode::NormalShear));
+        const auto normalScene = canvas->grab().toImage(), normalLegend = legend->grab().toImage();
+        mode->setCurrentIndex(int(DisplayMode::NormalHeatmapShear));
+        const auto standard = canvas->grab().toImage(), standardLegend = legend->grab().toImage();
+        auto *curves = w.findChild<QWidget *>("gloveForceCurves");
+        const auto standardCurve = curves->grab().toImage();
+        typed &= !sensitivity->parentWidget()->isHidden() && sensitivity->value() == 1.0;
+        constexpr double gain = 2.35;
+        gainEditor->selectAll();
+        for (QChar ch : sensitivity->locale().toString(gain, 'f', 2)) {
+            QKeyEvent key(QEvent::KeyPress, ch.isDigit() ? Qt::Key_0 + ch.digitValue() : Qt::Key_Period, Qt::NoModifier, QString(ch));
+            QCoreApplication::sendEvent(gainEditor, &key);
+        }
+        QKeyEvent enter(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier);
+        QCoreApplication::sendEvent(sensitivity, &enter);
+        typed &= qFuzzyCompare(sensitivity->value(), gain) && qAbs(canvas->pressureScaleMaximum() - 2500. / gain) < .001 &&
+            canvas->grab().toImage() != standard && legend->grab().toImage() != standardLegend &&
+            table->item(25, 3)->text() == "125" && curves->grab().toImage() == standardCurve;
+        TactileGloveWidget reopened;
+        const auto *saved = reopened.findChild<QDoubleSpinBox *>("gloveHeatmapSensitivity");
+        restoredGain = saved && qFuzzyCompare(saved->value(), gain);
+        mode->setCurrentIndex(int(DisplayMode::NormalShear));
+        isolatedMode = sensitivity->parentWidget()->isHidden() && canvas->pressureScaleMaximum() == 2500.f &&
+            normalScene == canvas->grab().toImage() && normalLegend == legend->grab().toImage();
+        mode->setCurrentIndex(int(DisplayMode::NormalHeatmapShear));
+        restoredGain &= qAbs(canvas->pressureScaleMaximum() - 2500. / gain) < .001;
+        sensitivity->stepUp();
+        rangeValid = qFuzzyCompare(sensitivity->value(), 2.45);
+        sensitivity->setValue(sensitivity->maximum());
+        rangeValid &= canvas->pressureScaleMaximum() == 25.f;
+        sensitivity->setValue(sensitivity->minimum());
+        rangeValid &= canvas->pressureScaleMaximum() == 25000.f;
+        sensitivity->setValue(1.);
+        rangeValid &= canvas->grab().toImage() == standard && legend->grab().toImage() == standardLegend;
+    }
+    check("GLOVE_UI_TYPED_HEATMAP_SENSITIVITY_SYNCS_LEGEND_WITH_SAME_SDK_COUNTS_AND_CURVE", typed);
+    check("GLOVE_UI_HEATMAP_SENSITIVITY_STEP_RANGE_AND_RETURN_TO_DEFAULT", rangeValid);
+    check("GLOVE_UI_HEATMAP_SENSITIVITY_PERSISTS_ACROSS_REOPEN_AND_MODE_SWITCH", restoredGain && isolatedMode);
+
+    auto spike = package(decoded.seq + 1, 20000);
+    auto *thumbRecord = spike.data() + 24;
+    qToLittleEndian(decoded.positions[byAnatomy[0]].seq + 1, thumbRecord + 4);
+    qToLittleEndian(decoded.positions[byAnatomy[0]].receivedUs + 20000, thumbRecord + 8);
+    qToLittleEndian(qint16(900), thumbRecord + 16 + 6 * 25);
+    qToLittleEndian(quint16(2500), thumbRecord + 16 + 6 * 25 + 4);
+    const auto spikeRecording = temp.filePath("synthetic-thumb-spike.tglv");
+    ok = writeFile(spikeRecording, bytes + spike);
+    jump->setValue(100);
+    view->setCurrentIndex(1);
+    w.playRecording(spikeRecording);
+    settle(55);
+    const auto heldScene = canvas->grab().toImage();
+    ok &= table->item(25, 1)->text() == "4" && table->item(25, 3)->text() == "0";
+    view->setCurrentIndex(0);
+    ok &= table->item(25, 1)->text() == "900" && table->item(25, 3)->text() == "2500";
+    view->setCurrentIndex(1);
+    jump->setValue(0);
+    check("GLOVE_UI_SDK_JUMP_FILTER_APPLIES_TO_MODEL_AND_PHYSICAL_VIEW_ONLY",
+          ok && table->item(25, 1)->text() == "900" && table->item(25, 3)->text() == "2500" &&
+              heldScene != canvas->grab().toImage());
+    {
+        auto together = bytes;
+        for (int pos = 0; pos < GloveRegions; ++pos) {
+            char *patch = together.data() + 24 + 172 * pos;
+            qToLittleEndian(decoded.publishedUs, patch + 8);
+            for (int p = 0; p < WireSlots; ++p)
+                qToLittleEndian(quint16(1200 + 60*pos + p), patch + 16 + 6*p + 4);
+        }
+        auto staggered = together;
+        qToLittleEndian(decoded.seq + 1, staggered.data() + 8);
+        qToLittleEndian(decoded.publishedUs + 20000, staggered.data() + 12);
+        for (int pos = 0; pos < GloveRegions; ++pos) {
+            const int region = byAnatomy[pos];
+            if (region % 2 == 0) continue;
+            char *patch = staggered.data() + 24 + 172 * pos;
+            qToLittleEndian(decoded.positions[region].seq + 1, patch + 4);
+            qToLittleEndian(decoded.publishedUs + 20000, patch + 8);
+        }
+        const auto alignedFile = temp.filePath("aligned.tglv"), skewFile = temp.filePath("staggered.tglv");
+        const auto historyFile = temp.filePath("aligned-then-staggered.tglv");
+        const bool saved = writeFile(alignedFile, together) && writeFile(skewFile, staggered) &&
+            writeFile(historyFile, together + staggered);
+        auto *coverage = w.findChild<QPushButton *>("gloveFullFingerCoverage");
+        const bool previous = coverage->isChecked();
+        for (auto display : {DisplayMode::Xyz, DisplayMode::DotMatrix, DisplayMode::NormalHeatmapShear}) {
+            mode->setCurrentIndex(int(display));
+            coverage->setChecked(false);
+            w.playRecording(alignedFile);
+            const auto patches = canvas->grab().toImage();
+            coverage->setChecked(true);
+            const auto aligned = canvas->grab().toImage();
+            w.playRecording(historyFile);
+            settle(40);
+            const auto paired = canvas->grab().toImage();
+            w.playRecording(skewFile);
+            const auto singleSided = canvas->grab().toImage();
+            const auto label = display == DisplayMode::Xyz ? "XYZ" : display == DisplayMode::DotMatrix ? "DOT" : "HEAT";
+            check(QStringLiteral("GLOVE_UI_%1_COVERAGE_STABLE_ACROSS_20MS_SKEW").arg(label),
+                  saved && patches != aligned && paired == aligned && singleSided != patches && singleSided != aligned);
+        }
+        coverage->setChecked(previous);
+    }
+    {
+        const QSignalBlocker block(mode);
+        mode->setCurrentIndex(originalMode);
+    }
+    view->setCurrentIndex(0);
+    hand->setCurrentIndex(1);
+    arrays->setCurrentIndex(arrays->findData(byAnatomy[0]));
     sources->setCurrentIndex(3);
     QUdpSocket holder, sender;
     ok = holder.bind(QHostAddress::LocalHost, 0, QUdpSocket::DontShareAddress);
@@ -248,17 +791,48 @@ void checkTactileGloveSdk(const std::function<void(const QString &, bool)> &chec
     ok &= state->text().contains(QString::number(testPort)) && port->isEnabled();
     holder.close();
     button->click();
-    ok &= !port->isEnabled() && sender.writeDatagram(bytes, QHostAddress::LocalHost, testPort) == PacketBytes;
+    auto loaded = sameTick;
+    qToLittleEndian(quint16(20), loaded.data() + 44);
+    check("GLOVE_UI_UDP_CONNECT_DEFAULTS_TO_PHYSICAL_LAYOUT", !port->isEnabled() && view->currentIndex() == 1);
+    view->setCurrentIndex(0);
+    ok &= sender.writeDatagram(bytes, QHostAddress::LocalHost, testPort) == PacketBytes
+        && sender.writeDatagram(loaded, QHostAddress::LocalHost, testPort) == PacketBytes;
     w.setRenderingActive(false);
     settle(40);
     w.setRenderingActive(true);
-    ok &= table->item(25, 1)->text() == "4";
+    ok &= view->currentIndex() == 0 && table->item(0,0)->text() == "S1" &&
+          table->item(25, 1)->text() == "4" && table->item(0, 1)->text() == "42";
+    bool delta = tareHand->isEnabled();
+    tareHand->click();
+    auto released = laterTick;
+    qToLittleEndian(qint16(39), released.data() + 40);
+    qToLittleEndian(qint16(35), released.data() + 42);
+    qToLittleEndian(quint16(12), released.data() + 44);
+    delta &= sender.writeDatagram(released, QHostAddress::LocalHost, testPort) == PacketBytes;
+    settle(55);
+    delta &= view->currentIndex() == 0 && table->item(0, 1)->text() == "-3";
+    view->setCurrentIndex(1);
+    check("GLOVE_UI_LIVE_WHOLE_HAND_TARE_SHOWS_SIGNED_XYZ_DELTAS_IN_BOTH_VIEWS",
+          delta && table->item(0, 1)->text() == "-3" && table->item(0, 2)->text() == "2" &&
+              table->item(0, 3)->text() == "-8" && table->item(25, 1)->text() == "0" && tareHand->isEnabled());
     sender.writeDatagram(bad, QHostAddress::LocalHost, testPort);
     settle(1050);
     check("GLOVE_UI_LOOPBACK_BIND_CONFLICT_RETRY_HIDDEN_RECEIVE_TIMEOUT",
-          ok && !tare->isEnabled() && table->item(25, 1)->text() == "4");
+          ok && !tare->isEnabled() && !tareHand->isEnabled() && table->item(25, 1)->text() == "0");
     button->click();
     check("GLOVE_UI_LISTENER_RELEASES_PORT_AND_CLEARS_DATA",
           port->isEnabled() && table->item(25, 1)->text() == QStringLiteral("—") &&
               holder.bind(QHostAddress::LocalHost, testPort, QUdpSocket::DontShareAddress));
+
+    checkShearReplay(w, temp.filePath("shear-direction.tglv"), bytes, check);
+    checkReadoutModes(w, temp.filePath("readout-modes.tglv"), bytes, check);
+    checkReadoutMarkers(check, report);
+    for (const auto &key : displayPreferences.allKeys()) {
+        if (!savedDisplayPreferences.contains(key))
+            displayPreferences.remove(key);
+    }
+    for (auto it = savedDisplayPreferences.cbegin(); it != savedDisplayPreferences.cend(); ++it) {
+        if (displayPreferences.value(it.key()) != it.value())
+            displayPreferences.setValue(it.key(), it.value());
+    }
 }

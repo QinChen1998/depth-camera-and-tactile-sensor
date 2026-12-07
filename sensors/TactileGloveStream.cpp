@@ -1,4 +1,6 @@
 #include "TactileGloveStream.h"
+#include "TactileGloveModel.h"
+#include "TactileGloveReadout.h"
 #include <QtEndian>
 #include <algorithm>
 #include <cmath>
@@ -67,7 +69,7 @@ void GloveStream::expire(qint64 now)
     for (int i = 0; i < GloveRegions; ++i) {
         if (!fresh(i, now)) {
             regions[i].currentValid=false;
-            regions[i].zero.reset();
+            if (!m_handTared) regions[i].zero.reset();
             regions[i].breakNext = true;
         }
     }
@@ -86,13 +88,15 @@ bool GloveStream::accept(const QByteArray &packet, qint64 now)
                              (step >= 0x80000000u || (!step && !frame.seq)) && (frame.seq < 1024 || !available(now));
         if (restart) {
             regions = {};
+            m_handTared = false;
             ++restarts;
         } else {
             if (step == 0 && frame.publishedUs == publishedUs) {
                 ++duplicates;
                 return false;
             }
-            if (step == 0 || step >= 0x80000000u || frame.publishedUs <= publishedUs) {
+            // Advancing sequences can share a tick on a coarse host clock.
+            if (step == 0 || step >= 0x80000000u || frame.publishedUs < publishedUs) {
                 ++unordered;
                 return false;
             }
@@ -109,12 +113,12 @@ bool GloveStream::accept(const QByteArray &packet, qint64 now)
         const auto &v = frame.positions[i];
         const auto &last = state.last;
         const quint32 step = v.seq - last.seq;
-        if (last.count && (!v.count || (step && (step >= 0x80000000u || v.receivedUs <= last.receivedUs)) ||
+        if (last.count && (!v.count || (step && (step >= 0x80000000u || v.receivedUs < last.receivedUs)) ||
                            (!step && (v.receivedUs != last.receivedUs || !std::equal(v.raw.begin(),v.raw.end(),last.raw.begin(),
                                [](const auto &a,const auto &b) {return a.x==b.x && a.y==b.y && a.z==b.z;}))))) {
             ++state.rejected;
             state.breakNext = true;
-            state.zero.reset();
+            if (!m_handTared) state.zero.reset();
             state.currentValid=false;
             state.orderingError=true;
             continue;
@@ -126,22 +130,26 @@ bool GloveStream::accept(const QByteArray &packet, qint64 now)
             } else {
                 state.advances += step;
                 state.skipped += step-1;
-                if (step==1) {
+                if (step==1 && v.receivedUs > last.receivedUs) {
                     state.intervalsUs.push_back(v.receivedUs-last.receivedUs);
                     if (state.intervalsUs.size()>1024) state.intervalsUs.pop_front();
                 }
             }
         }
         if (v.status==2 && (!last.count || step)) {
+            const bool startsValidRun = !state.currentValid;
+            // At most two skipped serial replies may be bridged in the optimized display.
+            const int count = readoutSampleCount(state.history, v.receivedUs, !state.breakNext && step <= 3,
+                                                 [](const GloveSample &sample) { return sample.timeUs; });
             state.currentValid=true;
-            state.history.push_back({v.receivedUs, v.raw, state.breakNext || step > 1});
+            state.history.push_back({v.receivedUs, v.raw, state.breakNext || step > 1, startsValidRun, count});
             state.breakNext = false;
         } else if (v.status == 2)
             ++state.reused;
         if (v.status != 2) {
             state.currentValid=false;
             state.breakNext = true;
-            state.zero.reset();
+            if (!m_handTared) state.zero.reset();
         }
         state.last = v;
         while (!state.history.empty() &&
@@ -172,12 +180,60 @@ bool GloveStream::tare(int i, qint64 now)
 {
     if (!canTare(i, now))
         return false;
-    auto &p = regions[i];
-    p.zero = p.last.raw;
-    p.zeroSeq=p.last.seq;
-    p.history.clear();
-    p.breakNext = true;
+    regions[i].setZero();
     return true;
+}
+
+void PositionState::setZero()
+{
+    zero = last.raw;
+    zeroSeq = last.seq;
+    history.clear();
+    breakNext = true;
+}
+
+bool GloveStream::canTareHand(qint64 now) const
+{
+    return spanUs(now).has_value() && (!m_handTared || std::any_of(regions.cbegin(), regions.cend(), [](const auto &p) {
+        return !p.zero || p.zeroSeq != p.last.seq;
+    }));
+}
+
+bool GloveStream::tareHand(qint64 now)
+{
+    if (!canTareHand(now))
+        return false;
+    for (auto &position : regions)
+        position.setZero();
+    m_handTared = true;
+    return true;
+}
+
+std::optional<std::array<size_t, 2>> GloveStream::pairedSamples(int first, int second, qint64 now,
+                                                               quint64 windowUs) const
+{
+    if (!fresh(first, now) || !fresh(second, now))
+        return std::nullopt;
+    const auto &a = regions[first], &b = regions[second];
+    const std::deque<GloveSample> *histories[]{&a.history, &b.history};
+    std::array<size_t, 2> indices{a.history.size(), b.history.size()};
+    quint64 times[]{a.last.receivedUs, b.last.receivedUs};
+    const auto elapsed = std::max<qint64>(0, now - arrivalUs);
+    if (elapsed > PositionTimeoutUs)
+        return std::nullopt;
+    const quint64 ageBudget = PositionTimeoutUs - elapsed;
+    while (!replyTimesCompatible(times[0], times[1], windowUs)) {
+        // Walk back from the newer reply to find the freshest pair within the reply window.
+        const int newer = times[0] > times[1] ? 0 : 1;
+        auto &index = indices[newer];
+        const auto &history = *histories[newer];
+        if (index == 0 || (index < history.size() && history[index].startsValidRun))
+            return std::nullopt;
+        times[newer] = history[--index].timeUs;
+        if (publishedUs - times[newer] > ageBudget)
+            return std::nullopt;
+    }
+    return indices;
 }
 
 std::optional<quint64> GloveStream::spanUs(qint64 now) const

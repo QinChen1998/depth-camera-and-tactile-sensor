@@ -12,6 +12,7 @@ This project retains the provenance and license material belonging to its sensor
 | CXWL Depth Camera SDK for Windows x64, 3.1.0 | The app dynamically links `CxwlDepthSdk.dll`. The Windows runtime, product license and third-party notices come from the official SDK package. |
 | Adapted CXWL SDK Qt Viewer examples | The MIT notice in `third_party/cxwl-depth-sdk-example/LICENSE` applies to the adapted capture client, device manager and point-cloud canvas. |
 | Orbbec SDK v2 (Gemini 335 measurement) | Uses the separately installed Windows SDK and its own license materials |
+| TouchGlove 1.0.0 acquisition (Normal edition) | The installer ships the acquisition script, the SDK's `touchglove_udp.py` protocol module, and the Windows serial and port enumeration modules from pySerial 3.5 (BSD-3-Clause). The pySerial notice is in `TouchGloveRuntime/LICENSE-pyserial.txt`. Acquisition uses the computer's installed Python 3.7 or later. |
 
 Retired UniDepth model, ONNX Runtime, DirectML and OpenVINO notices remain with their historical runtime copies. The desktop installer stages SDK capture components. The local Depth Pro 2-S engine is subject to the Apple research model license.
 

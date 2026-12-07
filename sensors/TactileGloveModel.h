@@ -7,6 +7,7 @@
 #include <array>
 #include <deque>
 #include <memory>
+#include <optional>
 
 namespace tactileGlove {
 
@@ -36,6 +37,7 @@ struct TangentBasis {
     QVector3D x, y;
     QVector3D vector(const tactile::Force &value) const { return x * float(value.x) + y * float(value.y); }
 };
+TangentBasis surfaceTangents(Hand hand, const QVector2D &columnDirection, const QVector3D &normal);
 
 struct Region {
     Finger finger = Finger::Thumb;
@@ -68,6 +70,8 @@ const Model &model(Hand hand);
 constexpr int arrayIndex(Hand hand, int region) { return static_cast<int>(hand) * RegionsPerHand + region; }
 constexpr int fingerId(Hand hand, Finger finger) { return 1 + int(hand) * FingersPerHand + int(finger); }
 using Readings = std::array<ArrayReadings, ArrayCount>;
+// Each entry holds the lower and upper patch of one same-finger gap, in model order.
+using AlignedGapReadings = std::array<std::optional<std::array<ArrayReadings, 2>>, ArrayCount>;
 using HandNormalReadings = std::array<float, RegionsPerHand * WireSlots>;
 
 constexpr bool replyTimesCompatible(quint64 a, quint64 b, quint64 windowUs)
@@ -82,13 +86,18 @@ struct PressureSample {
     float heatNearWeight = 1, heatFarWeight = 0;
     quint8 opacity = 255;
     float heatValue(const HandNormalReadings &z) const;
+    float heatValue(const ArrayReadings &nearValues, const ArrayReadings *farValues) const;
     tactile::Force force(Hand hand, const Readings &readings) const;
+    tactile::Force force(const ArrayReadings &nearValues, const ArrayReadings *farValues) const;
 };
 bool locatePressureSample(Hand hand, Finger finger, const QVector3D &surface, bool fullCoverage, PressureSample &sample);
 
 struct CoveragePoint {
     SensorPoint surface;
     PressureSample sample;
+    TangentBasis tangents;
+    float farWeight = 0; // Spatial contribution of the opposite measured edge when its reply is time-aligned.
+    tactile::Force measuredForce(const ArrayReadings &nearValues, const ArrayReadings *farValues) const;
 };
 using FingerCoverage = std::array<QVector<CoveragePoint>, FingersPerHand>;
 const FingerCoverage &fingerCoverage(Hand hand, bool interpolated = false);
@@ -100,6 +109,7 @@ struct SimulationSample {
     qint64 timeNs;
     Readings readings;
     bool startsSegment;
+    int smoothCount = 1;
 };
 
 class Simulation {
@@ -116,6 +126,7 @@ public:
     const Readings &displayed() const { return m_buffers->displayed; }
     const Readings &baseline() const { return m_buffers->baseline; }
     const std::deque<SimulationSample> &history() const { return m_history; }
+    ArrayReadings smoothedArray(size_t index, int array) const;
 
 private:
     struct Buffers { Readings latest{}, displayed{}, baseline{}; };

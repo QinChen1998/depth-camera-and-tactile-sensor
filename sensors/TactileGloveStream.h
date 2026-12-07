@@ -25,6 +25,8 @@ struct GloveSample {
     quint64 timeUs;
     ArrayReadings readings;
     bool startsSegment;
+    bool startsValidRun = false;
+    int smoothCount = 1;
 };
 struct PositionState {
     WirePosition last;
@@ -35,6 +37,7 @@ struct PositionState {
     quint32 zeroSeq = 0;
     bool breakNext = true, currentValid = false, orderingError = false;
     quint64 intervalPercentile(double quantile) const;
+    void setZero();
 };
 class GloveStream {
   public:
@@ -45,10 +48,18 @@ class GloveStream {
     bool fresh(int region, qint64 localUs) const;
     bool canTare(int region, qint64 localUs) const;
     bool tare(int region, qint64 localUs);
+    bool canTareHand(qint64 localUs) const;
+    bool tareHand(qint64 localUs);
+    bool handTared() const { return m_handTared; }
+    // An index equal to that region's history size refers to its current reply.
+    std::optional<std::array<size_t, 2>> pairedSamples(int first, int second, qint64 localUs,
+                                                       quint64 windowUs) const;
     std::optional<quint64> spanUs(qint64 localUs) const;
     std::array<PositionState, GloveRegions> regions;
     quint32 frameSeq = 0;
     quint64 publishedUs = 0, packets = 0, gaps = 0, duplicates = 0, unordered = 0, malformed = 0, restarts = 0;
     qint64 arrivalUs = -1;
+  private:
+    bool m_handTared = false;
 };
 } // namespace tactileGlove

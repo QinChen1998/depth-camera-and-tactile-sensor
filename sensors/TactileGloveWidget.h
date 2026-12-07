@@ -3,9 +3,11 @@
 #include "TactileGloveModel.h"
 #include "TactileGloveMapping.h"
 #include <QFile>
+#include <QFutureWatcher>
 #include <QUdpSocket>
 #include <QElapsedTimer>
 #include <QList>
+#include <QProcess>
 #include <QTimer>
 #include <QWidget>
 
@@ -28,6 +30,9 @@ class TactileGloveWidget final : public QWidget {
     Q_OBJECT
 public:
     explicit TactileGloveWidget(QWidget *parent = nullptr, bool offlineOnly = false);
+    ~TactileGloveWidget() override;
+    void enableLiveCapture();
+    void closeLivePanel();
     void setRenderingActive(bool active);
     bool loadInstallationMap(const QString &path);
     void playRecording(const QString &path);
@@ -40,13 +45,18 @@ private:
     enum class Source { Simulation, Snapshot, Recording, Udp };
     Source source() const;
     bool wireView() const;
+    bool optimizedReadings() const;
     int &selectedIndex(int array);
     bool boundArray() const;
+    tactileGlove::ArrayReadings mappedCurrentReadings(int region) const;
     void publishHardwareScene();
+    void publishSimulationScene();
     qint64 streamNow() const;
     void stopInput();
     void changeSource();
     void activateInput();
+    void startCapture();
+    void readCaptureStatus();
     void drainUdp();
     void advanceReplay();
     void inputControls();
@@ -62,7 +72,9 @@ private:
     void updatePanelLayout();
     void applySettings();
     void restoreSettings();
+    void restoreFilterSettings();
     void restoreShearResultant();
+    bool stableShearEnabled() const;
     void saveSettings() const;
     void selectPoint(int point);
     void updatePointRows();
@@ -71,7 +83,7 @@ private:
     void updateStatus();
     void publish();
     double noiseThreshold() const;
-    tactile::Force plotForce(const tactileGlove::Readings &readings, int point, double noise) const;
+    tactile::Force plotForce(const tactileGlove::ArrayReadings &raw, int point, double noise) const;
 
     TactileGloveCanvas *m_canvas;
     QButtonGroup *m_handButtons;
@@ -82,14 +94,15 @@ private:
     QScrollArea *m_scroll;
     std::array<QList<int>, 2> m_splitSizes{QList<int>{440, 440}, QList<int>{440, 440}};
 
-    QPushButton *m_connectionButton, *m_displayButton, *m_connect, *m_tare, *m_reset, *m_front;
+    QPushButton *m_connectionButton, *m_displayButton, *m_connect, *m_tare, *m_tareHand, *m_reset, *m_front;
     QComboBox *m_binding, *m_dataView;
     QSpinBox *m_port, *m_alignmentWindow;
     QLabel *m_inputStatus;
-    QPushButton *m_loadMap;
+    QPushButton *m_loadMap, *m_readoutMode;
     QComboBox *m_device, *m_preset, *m_mode, *m_density;
-    QSpinBox *m_jumpLimit, *m_noiseThreshold;
-    QDoubleSpinBox *m_gain, *m_arrowWidth, *m_resultantSize;
+    QComboBox *m_shearDirection;
+    QSpinBox *m_jumpLimit, *m_noiseThreshold, *m_shearThreshold;
+    QDoubleSpinBox *m_gain, *m_arrowWidth, *m_resultantSize, *m_heatmapSensitivity;
     QPushButton *m_reverseZ, *m_noise, *m_points, *m_resultant, *m_components, *m_showStatus, *m_hideReadings;
     QPushButton *m_fullFingerCoverage, *m_modelColorAtRest, *m_shearResultant;
     QSlider *m_opacity;
@@ -109,6 +122,11 @@ private:
     QElapsedTimer m_clock;
     QTimer m_frameTimer, m_replayTimer;
     QUdpSocket m_socket;
+    QProcess m_capture;
+    QFutureWatcher<QString> m_pythonLookup;
+    QTimer m_captureRetry;
+    QString m_captureStatus;
+    bool m_manageCapture = false, m_autoListen = false, m_stoppingCapture = false;
     QFile m_recording;
     QByteArray m_nextPacket;
     tactileGlove::GloveStream m_stream;

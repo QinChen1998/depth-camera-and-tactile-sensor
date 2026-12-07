@@ -64,7 +64,10 @@ inline void paintTactileCurve(QWidget &widget, const QVector<TactilePlotSample> 
             if(!first&&sample.startsSegment&&sample.bridgeFromPrevious){bridges.moveTo(previous);bridges.lineTo(point);}
             if(first || sample.startsSegment) {
                 path.moveTo(point);
-                if(showIsolatedSamples && (i+1==plot.size() || plot[i+1].timeNs<0 || plot[i+1].startsSegment)) {
+                const bool joinedBefore = !first && sample.bridgeFromPrevious;
+                const bool joinedAfter = i+1 < plot.size() && plot[i+1].timeNs >= 0 &&
+                                         (!plot[i+1].startsSegment || plot[i+1].bridgeFromPrevious);
+                if(showIsolatedSamples && !joinedBefore && !joinedAfter) {
                     p.setBrush(colors[axis]);
                     p.drawEllipse(point,2.5,2.5);
                     p.setBrush(Qt::NoBrush);

@@ -1,4 +1,5 @@
 #include "TactileGloveModel.h"
+#include "TactileGloveReadout.h"
 #include "TactileGlyphs.h"
 #include "TactileHistory.h"
 #include "TactileMesh.h"
@@ -48,12 +49,15 @@ bool placeRegion(const Model &model, int index, Hand hand, Region &region)
     region.segment = patch.segment;
     const auto along = patch.along.normalized();
     const QVector2D across(along.y(), -along.x());
+    // Move both thumb pads towards the palm-facing surface in the right mesh's XY frame (mm).
+    // The anatomical axes used for mesh ownership and finger focus stay in the original frame.
+    const auto center = patch.finger == Finger::Thumb ? patch.center + QVector2D(3.5f, .4f) : patch.center;
     const float mirror = hand == Hand::Left ? -1.f : 1.f;
-    const float centerX = mirror * patch.center.x();
-    const float centerY = patch.center.y();
+    const float centerX = mirror * center.x();
+    const float centerY = center.y();
     const float radius = .5f * std::hypot(patch.width, patch.length);
     const auto site = [&](QVector2D uv) {
-        const auto p = patch.center + along * (patch.length * (uv.y() - .5f))
+        const auto p = center + along * (patch.length * (uv.y() - .5f))
             + across * (patch.width * (uv.x() - .5f));
         return SensorPoint{{mirror*p.x(),p.y(),-std::numeric_limits<float>::infinity()},{}};
     };
@@ -90,15 +94,10 @@ bool placeRegion(const Model &model, int index, Hand hand, Region &region)
             return !std::isfinite(p.position.z());
         })) return false;
 
-    // The intersection of the row's vertical plane and the local surface points toward the fingertip.
-    // Increasing columns on the left hand run in the mirrored direction.
-    const QVector3D acrossRows(along.y(), -mirror * along.x(), 0);
+    const QVector2D columnDirection(mirror * across.x(), across.y());
     region.tangents.resize(region.points.size());
-    for (int i = 0; i < region.points.size(); ++i) {
-        const auto &normal = region.points[i].normal;
-        const auto y = QVector3D::crossProduct(normal, acrossRows).normalized();
-        region.tangents[i] = {mirror * QVector3D::crossProduct(y, normal), y};
-    }
+    for (int i = 0; i < region.points.size(); ++i)
+        region.tangents[i] = surfaceTangents(hand, columnDirection, region.points[i].normal);
     return true;
 }
 
@@ -222,6 +221,14 @@ Model load(Hand hand)
 
 }
 
+TangentBasis surfaceTangents(Hand hand, const QVector2D &columnDirection, const QVector3D &normal)
+{
+    // X follows increasing columns on each hand. Y points toward the fingertip in the tangent plane.
+    const float mirror = hand == Hand::Left ? -1.f : 1.f;
+    const auto y = mirror * QVector3D::crossProduct(normal, QVector3D(columnDirection, 0)).normalized();
+    return {mirror * QVector3D::crossProduct(y, normal), y};
+}
+
 const Model &model(Hand hand)
 {
     static const std::array<Model, 2> hands{load(Hand::Left), load(Hand::Right)};
@@ -312,7 +319,9 @@ void Simulation::tick(qint64 timeNs, double jumpLimit)
         m_break = true;
     } else {
         m_buffers->displayed = m_buffers->latest;
-        m_history.push_back({timeNs, m_buffers->latest, m_break});
+        const int count = readoutSampleCount(m_history, quint64(timeNs / 1000), !m_break,
+                                             [](const SimulationSample &s) { return quint64(s.timeNs / 1000); });
+        m_history.push_back({timeNs, m_buffers->latest, m_break, count});
         m_fresh = m_break = false;
     }
     constexpr size_t historyCapacity = 1 + tactile::TactileHistory::WindowNs * MaximumSimulationHz / 1'000'000'000;
@@ -327,6 +336,12 @@ void Simulation::tare()
     m_tared = true;
     m_history.clear();
     restartSegment();
+}
+
+ArrayReadings Simulation::smoothedArray(size_t index, int array) const
+{
+    return averageReadings(index, m_history[index].smoothCount,
+                           [&](size_t i) -> const ArrayReadings & { return m_history[i].readings[array]; });
 }
 
 tactile::Force displayForce(const tactile::Force &raw, const tactile::Force &baseline, double noiseThreshold)

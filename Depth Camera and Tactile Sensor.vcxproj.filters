@@ -49,8 +49,13 @@
     <ClCompile Include="tests\TactileGloveSdkTests.cpp"/>
     <ClCompile Include="sensors\TactileGloveMapping.cpp"/>
     <ClCompile Include="sensors\TactileGloveInput.cpp"/>
+    <ClCompile Include="sensors\TactileGloveCapture.cpp"/>
+    <None Include="tools\touchglove\capture.py"><Filter>Source Files</Filter></None>
+    <None Include="tools\touchglove\touchglove_udp.py"><Filter>Source Files</Filter></None>
+    <None Include="tools\touchglove\runtime-files.txt"/>
     <ClCompile Include="sensors\TactileGloveStream.cpp"/>
     <ClCompile Include="sensors\TactileGloveModel.cpp"/>
+    <ClCompile Include="sensors\TactileGloveShear.cpp"/>
     <ClCompile Include="sensors\TactileGloveWidget.cpp"/>
     <ClCompile Include="sensors\TactileSerialSource.cpp"/>
     <ClCompile Include="sensors\TactileAutoZero.cpp"/>
@@ -119,8 +124,10 @@
     <ClInclude Include="sensors\TactileGloveLayout.h"/>
     <ClInclude Include="tests\TactileGloveSdkTests.h"/>
     <ClInclude Include="sensors\TactileGloveMapping.h"/>
+    <ClInclude Include="sensors\TactileGloveReadout.h"/>
     <ClInclude Include="sensors\TactileGloveStream.h"/>
     <ClInclude Include="sensors\TactileGloveModel.h"/>
+    <ClInclude Include="sensors\TactileGloveShear.h"/>
     <QtMoc Include="sensors\TactileGloveCanvas.h"/>
     <QtMoc Include="sensors\TactileGloveWidget.h"/>
     <QtMoc Include="sensors\TactileSerialSource.h"/>

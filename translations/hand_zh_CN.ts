@@ -3892,6 +3892,15 @@ SSH 指纹：%2
 </context>
   <context>
     <name>TactileGloveWidget</name>
+    <message><source>Starting glove capture…</source><translation>正在启动手套采集…</translation></message>
+    <message><source>Cannot start glove capture: %1</source><translation>无法启动手套采集：%1</translation></message>
+    <message><source>Glove capture exited (%1). Retrying…</source><translation>手套采集已退出（%1），正在重试…</translation></message>
+    <message><source>Glove capture scripts are missing from %1.</source><translation>缺少手套采集脚本，请检查 %1。</translation></message>
+    <message><source>Python 3.7 or later was not found. Install Python 3, then click Listen.</source><translation>缺少 Python 3.7 或更高版本的环境。请安装 Python 3 后点击「监听」。</translation></message>
+    <message><source>Waiting for glove USB channels %1.</source><translation>正在等待手套 USB 通道 %1。</translation></message>
+    <message><source>More than one glove reports USB channel %1.</source><translation>检测到多个手套 USB 通道 %1，请核对连接。</translation></message>
+    <message><source>Waiting for glove serial ports: %1</source><translation>正在等待手套串口：%1</translation></message>
+    <message><source>Glove disconnected. Waiting for reconnection…</source><translation>手套已断开，正在等待重新接入…</translation></message>
     <message>
       <source>Invalid region sequence or time</source>
       <translation>区域样本序号、时间或载荷不一致</translation>
@@ -3979,6 +3988,13 @@ SSH 指纹：%2
     <message>
       <source>Readings</source>
       <translation>读数类型</translation>
+    </message>
+    <message><source>Readout mode</source><translation>读数模式</translation></message>
+    <message><source>Normal readings</source><translation>正常读数</translation></message>
+    <message><source>Optimized readings</source><translation>优化读数</translation></message>
+    <message>
+      <source>Click to switch. Optimized readings average up to three samples within 50 ms. Dashed lines mark short gaps.</source>
+      <translation>点击切换。优化读数取 50 毫秒内最近最多三次有效采样的平均值，短时跳样用虚线连接。</translation>
     </message>
     <message>
       <source>Physical points (26 / 18 / 8)</source>
@@ -4117,8 +4133,8 @@ SSH 指纹：%2
       <translation>已过期</translation>
     </message>
     <message>
-      <source>Spatial mapping unverified</source>
-      <translation>空间映射待核准</translation>
+      <source>Default point mapping</source>
+      <translation>默认点位映射</translation>
     </message>
     <message>
       <source>Recorded snapshot · %1</source>
@@ -4128,6 +4144,8 @@ SSH 指纹：%2
       <source>Hardware delta zero (selected region)</source>
       <translation>设区域读数零点</translation>
     </message>
+    <message><source>Tare whole hand</source><translation>整手置零</translation></message>
+    <message><source>Whole-hand zero set</source><translation>已整手置零</translation></message>
     <message><source>Connection settings</source><translation>连接设置</translation></message>
     <message><source>Display settings</source><translation>显示设置</translation></message>
     <message><source>Reset view</source><translation>重置视角</translation></message>
@@ -4153,10 +4171,16 @@ SSH 指纹：%2
     <message><source>Dot matrix</source><translation>点阵</translation></message>
     <message><source>Normal and shear forces</source><translation>法向力与切向力</translation></message>
     <message><source>Normal force heatmap and shear</source><translation>法向力热图与切向力</translation></message>
+    <message><source>Heatmap sensitivity</source><translation>热图灵敏度</translation></message>
     <message><source>Shear force resultant</source><translation>切向力合力</translation></message>
+    <message><source>Shear arrow direction</source><translation>切向箭头显示方案</translation></message>
+    <message><source>Instantaneous direction</source><translation>实时指向</translation></message>
+    <message><source>Stable direction</source><translation>稳定指向</translation></message>
+    <message><source>Shear arrow threshold per point</source><translation>切向箭头起显阈值（单点）</translation></message>
     <message><source>Use model color at zero pressure</source><translation>零受力显示模型原色</translation></message>
     <message><source>Reverse Z arrow direction</source><translation>翻转 Z 轴箭头方向</translation></message>
     <message><source>Display jump limit</source><translation>显示突变阈值</translation></message>
+    <message><source>Off</source><translation>关闭</translation></message>
     <message><source>counts/frame</source><translation>counts/帧</translation></message>
     <message><source>Suppress small readings</source><translation>抑制轻微读数</translation></message>
     <message><source>Noise threshold</source><translation>噪声阈值</translation></message>
