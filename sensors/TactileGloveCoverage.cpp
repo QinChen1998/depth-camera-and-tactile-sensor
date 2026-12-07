@@ -15,7 +15,7 @@ constexpr float RadiansPerDegree = .01745329252f;
 constexpr float HeatHalfAngle = 87.f * RadiansPerDegree;
 constexpr float HeatRim = 12.f * RadiansPerDegree;
 constexpr float HeatEndFade = .65f; // Original row pitches.
-// Virtual measurement dots retain their count-based attenuation.
+// The simulated contact profile loses this many counts per native pitch.
 constexpr float LossPerPitch = float(tactileGlyphs::PressureColorMaximum) / 4.f;
 
 float smoothStep(float t)
@@ -319,7 +319,7 @@ PatchEdgeRow patchEdgeRow(const Region &region, bool distal, bool interpolated)
     return edge;
 }
 
-void appendGapDots(QVector<CoveragePoint> &dots, const FingerPad &pad, const Model &mesh,
+void appendGapDots(QVector<CoveragePoint> &dots, const FingerPad &pad, Hand hand, const Model &mesh,
                    const QVector<qsizetype> &faces, const Region &lower, const Region &upper, bool interpolated)
 {
     const auto a = patchEdgeRow(lower, true, interpolated), b = patchEdgeRow(upper, false, interpolated);
@@ -330,6 +330,7 @@ void appendGapDots(QVector<CoveragePoint> &dots, const FingerPad &pad, const Mod
         const float f = float(row) / intervals;
         // Grade the row spacing between the two display pitches, keeping both endpoints on the patches.
         const float t = f * (a.rowPitch + .5f * f * (b.rowPitch - a.rowPitch)) / meanPitch;
+        const float upperWeight = smoothStep(t);
         const auto first = (1-t)*a.first + t*b.first;
         const auto last = (1-t)*a.last + t*b.last;
         const float pitch = (1-t)*a.columnPitch() + t*b.columnPitch();
@@ -345,8 +346,10 @@ void appendGapDots(QVector<CoveragePoint> &dots, const FingerPad &pad, const Mod
             PressureSample sample;
             if (point->normal.z() >= .5f && samplePadSurface(pad, mesh, lower.finger, point->position, true, sample)
                 && std::min(sample.nearRegion, sample.farRegion) == lower.index
-                && std::max(sample.nearRegion, sample.farRegion) == upper.index)
-                dots.append({*point, sample});
+                && std::max(sample.nearRegion, sample.farRegion) == upper.index) {
+                const auto basis = surfaceTangents(hand, section.columnStep, point->normal);
+                dots.append({*point, sample, basis, sample.farRegion == upper.index ? upperWeight : 1.f - upperWeight});
+            }
         }
     }
 }
@@ -404,8 +407,8 @@ HandLayout buildLayout(Hand hand)
         for (qsizetype i = 1; i < patches.size(); ++i) {
             const auto &lower = mesh.regions[patches[i - 1].region];
             const auto &upper = mesh.regions[patches[i].region];
-            appendGapDots(layout.nativeCoverage[finger], pad, mesh, faces, lower, upper, false);
-            appendGapDots(layout.standardCoverage[finger], pad, mesh, faces, lower, upper, true);
+            appendGapDots(layout.nativeCoverage[finger], pad, hand, mesh, faces, lower, upper, false);
+            appendGapDots(layout.standardCoverage[finger], pad, hand, mesh, faces, lower, upper, true);
         }
     }
     return layout;
@@ -421,12 +424,30 @@ const HandLayout &handLayout(Hand hand)
     return right;
 }
 
+template<typename ReadZ>
+float weightedNormal(const PointWeights &points, ReadZ readZ)
+{
+    float sum = 0;
+    for (int i = 0; i < 4; ++i)
+        sum += points.weights[i] * readZ(points.nodes[i]);
+    return sum;
+}
+
 }
 
 const FingerCoverage &fingerCoverage(Hand hand, bool interpolated)
 {
     const auto &layout = handLayout(hand);
     return interpolated ? layout.standardCoverage : layout.nativeCoverage;
+}
+
+tactile::Force CoveragePoint::measuredForce(const ArrayReadings &nearValues, const ArrayReadings *farValues) const
+{
+    const auto a = sample.nearPoints.apply(nearValues);
+    const auto b = farValues ? sample.farPoints.apply(*farValues) : tactile::Force{};
+    // Without a matched reply, fade from the available edge to zero at the middle of the gap.
+    const double weight = farValues ? farWeight : sample.between;
+    return {a.x + weight * (b.x - a.x), a.y + weight * (b.y - a.y), a.z + weight * (b.z - a.z)};
 }
 
 bool locatePressureSample(Hand hand, Finger finger, const QVector3D &surface, bool fullCoverage, PressureSample &sample)
@@ -436,19 +457,28 @@ bool locatePressureSample(Hand hand, Finger finger, const QVector3D &surface, bo
 
 float PressureSample::heatValue(const HandNormalReadings &z) const
 {
-    const auto weighted = [&](int region, const PointWeights &p) {
-        float sum = 0;
-        for (int i=0; i<4; ++i) sum += p.weights[i]*z[region*WireSlots+p.nodes[i]];
-        return sum;
-    };
-    return heatNearWeight*weighted(nearRegion,nearPoints) + heatFarWeight*weighted(farRegion,farPoints);
+    return heatNearWeight * weightedNormal(nearPoints, [&](int i) { return z[nearRegion * WireSlots + i]; })
+         + heatFarWeight * weightedNormal(farPoints, [&](int i) { return z[farRegion * WireSlots + i]; });
+}
+
+float PressureSample::heatValue(const ArrayReadings &nearValues, const ArrayReadings *farValues) const
+{
+    const float local = heatNearWeight * weightedNormal(nearPoints, [&](int i) { return float(nearValues[i].z); });
+    if (!farValues) return local * (1.f - between);
+    if (heatFarWeight == 0) return local;
+    return local + heatFarWeight * weightedNormal(farPoints, [&](int i) { return float((*farValues)[i].z); });
 }
 
 tactile::Force PressureSample::force(Hand hand, const Readings &readings) const
 {
-    const auto a = nearPoints.apply(readings[arrayIndex(hand,nearRegion)]);
+    return force(readings[arrayIndex(hand,nearRegion)], &readings[arrayIndex(hand,farRegion)]);
+}
+
+tactile::Force PressureSample::force(const ArrayReadings &nearValues, const ArrayReadings *farValues) const
+{
+    const auto a = nearPoints.apply(nearValues);
     if (distanceLoss < .001f) return a;
-    const auto b = farPoints.apply(readings[arrayIndex(hand,farRegion)]);
+    const auto b = farValues ? farPoints.apply(*farValues) : tactile::Force{};
     const auto extend = [&](double nearValue, double farValue) {
         const double shared = std::clamp(farValue,std::min(0.,nearValue),std::max(0.,nearValue));
         const double value = nearValue + between*(shared-nearValue);

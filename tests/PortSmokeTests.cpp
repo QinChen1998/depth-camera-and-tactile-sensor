@@ -539,6 +539,149 @@ void checkGloveContactSpread(const std::function<void(const QString &, bool)> &c
     check("GLOVE_LIGHT_EDGE_HEAT_EXTENDS_AND_FADES_IN_BOTH_COVERAGE_MODES", softHeat);
 }
 
+bool gloveInterpolatesMeasuredGaps()
+{
+    using namespace tactileGlove;
+    ArrayReadings proximal{}, middle{};
+    proximal.fill({32, -24, 16});
+    middle.fill({-16, 24, 80});
+    for (const auto hand : {Hand::Left, Hand::Right}) {
+        const auto &regions = model(hand).regions;
+        // The two index phalanx patches have parallel rows, so their projected distance gives the gap fraction.
+        const auto &lower = regions[2], &upper = regions[3];
+        const auto along = (lower.points[0].position - lower.points[4].position).toVector2D().normalized();
+        const auto start = lower.points[0].position.toVector2D();
+        const float span = QVector2D::dotProduct(upper.points[4].position.toVector2D() - start, along);
+        for (bool dense : {false, true}) {
+            int count = 0;
+            for (const auto &dot : fingerCoverage(hand, dense)[int(Finger::Index)]) {
+                const auto &s = dot.sample;
+                if (std::min(s.nearRegion, s.farRegion) != 2) continue;
+                const bool nearLower = s.nearRegion == 2;
+                const auto &nearEdge = nearLower ? proximal : middle;
+                const auto &farEdge = nearLower ? middle : proximal;
+                const auto force = dot.measuredForce(nearEdge, &farEdge);
+                const double t = QVector2D::dotProduct(dot.surface.position.toVector2D() - start, along) / span;
+                const double w = t * t * (3 - 2*t);
+                const auto single = dot.measuredForce(nearEdge, nullptr);
+                const auto alongColumns = (lower.points[3].position - lower.points[0].position).toVector2D();
+                if (std::abs(force.x - (32 - 48*w)) > .02 || std::abs(force.y - (-24 + 48*w)) > .02 ||
+                    std::abs(force.z - (16 + 64*w)) > .02 || std::abs(single.x) > std::abs(nearEdge[0].x) ||
+                    (std::abs(t - .5) < .1 && std::abs(single.x) > .2 * std::abs(nearEdge[0].x)) ||
+                    QVector2D::dotProduct(dot.tangents.x.toVector2D(), alongColumns) <= 0 ||
+                    QVector2D::dotProduct(dot.tangents.y.toVector2D(), along) <= 0 ||
+                    std::abs(QVector3D::dotProduct(dot.surface.normal, dot.tangents.x)) > .001f) return false;
+                ++count;
+            }
+            if (!count) return false;
+        }
+    }
+    return true;
+}
+
+bool gloveDrawsMeasuredGapArrows(const QString &path)
+{
+    using namespace tactileGlove;
+    TactileGloveCanvas view;
+    view.resize(760, 740);
+    view.setHands(DisplayHands::Left);
+    view.frontView();
+    TactileGloveCanvas::Options options;
+    options.measuredCounts = options.fullFingerCoverage = true;
+    options.resultantArrows = false;
+    options.gain = 75;
+    options.arrowWidth = 2.1;
+    Readings readings{};
+    readings[arrayIndex(Hand::Left, 2)].fill({30, 12, 0});
+    readings[arrayIndex(Hand::Left, 3)].fill({130, 80, 0});
+    readings[arrayIndex(Hand::Left, 4)].fill({-75, 30, 0});
+    view.setOptions(options);
+    view.setReadings(readings, {}, 0);
+    view.grab();
+    const auto &glove = model(Hand::Left);
+    const TactileProjection wide(view.size(), {}, view.cameraDistance(), 0, 0);
+    clickGlove(view, wide.project(glove.regions[3].footprint[12].position).toPointF(), true);
+    settle(600);
+    const auto &bounds = glove.fingerBounds[int(Finger::Index)];
+    const TactileProjection close(view.size(), .5f * (bounds.minimum + bounds.maximum), view.cameraDistance(), 0, 0);
+    const auto middle = .25f * (glove.regions[2].points[1].position + glove.regions[2].points[2].position +
+                                glove.regions[3].points[5].position + glove.regions[3].points[6].position);
+    for (bool dense : {false, true}) {
+        options.interpolated = dense;
+        options.pointArrows = options.componentArrows = false;
+        view.setOptions(options);
+        const auto dots = view.grab().toImage();
+        const auto &gap = fingerCoverage(Hand::Left, dense)[int(Finger::Index)];
+        const auto nearest = std::min_element(gap.cbegin(), gap.cend(), [&](const CoveragePoint &a, const CoveragePoint &b) {
+            return (a.surface.position - middle).lengthSquared() < (b.surface.position - middle).lengthSquared();
+        });
+        if (nearest == gap.cend()) return false;
+        const auto site = close.project(nearest->surface.position + .45f * nearest->surface.normal).toPointF();
+        const auto pixel = (site * dots.devicePixelRatio()).toPoint();
+        const QRect sample(pixel - QPoint(10, 10), QSize(21, 21));
+        const auto idle = dots.copy(sample);
+        for (bool components : {false, true}) {
+            options.pointArrows = !components;
+            options.componentArrows = components;
+            view.setOptions(options);
+            const auto image = view.grab().toImage();
+            if (image.copy(sample) == idle) return false;
+            if (dense && components && !image.save(path + ".glove-measured-gap-xyz.png")) return false;
+        }
+        view.setReadings({}, {}, 0);
+        if (view.grab().toImage().copy(sample) != idle) return false;
+        view.setReadings(readings, {}, 0);
+    }
+    return true;
+}
+
+bool gloveThumbPadsVisibleOnReset(QTextStream &out)
+{
+    using namespace tactileGlove;
+    TactileGloveCanvas view;
+    view.resize(980, 860);
+    TactileGloveCanvas::Options options;
+    options.mode = DisplayMode::NormalShear;
+    options.opacity = 1;
+    options.interpolated = options.fullFingerCoverage = true;
+    for (auto hand : {Hand::Left, Hand::Right}) {
+        view.setHands(hand == Hand::Left ? DisplayHands::Left : DisplayHands::Right);
+        view.resetView();
+        options.spatialReadings = false;
+        view.setOptions(options);
+        const auto housing = view.grab().toImage();
+        options.spatialReadings = true;
+        view.setOptions(options);
+        const auto dots = view.grab().toImage();
+        const TactileProjection camera(view.size(), {}, view.cameraDistance(), -9, 0);
+        const auto visible = [&](const SensorPoint &site) {
+            const auto p = camera.project(site.position + .45f * site.normal);
+            const auto pixel = (p.toPointF() * dots.devicePixelRatio()).toPoint();
+            if (!dots.rect().contains(pixel) || dots.pixel(pixel) == housing.pixel(pixel)) return false;
+            // Leave enough palm surface around each glyph to distinguish it from the silhouette.
+            const int radius = qCeil(camera.pixels(1.5, p.z()) * dots.devicePixelRatio());
+            for (int y = -radius; y <= radius; ++y) {
+                for (int x = -radius; x <= radius; ++x) {
+                    if (x*x + y*y > radius*radius) continue;
+                    const auto near = pixel + QPoint(x, y);
+                    if (!housing.rect().contains(near) || housing.pixel(near) == tactileGlyphs::Background.rgb()) return false;
+                }
+            }
+            return true;
+        };
+        for (const auto &region : model(hand).regions) {
+            if (region.finger != Finger::Thumb) continue;
+            if (!std::all_of(region.footprint.begin(), region.footprint.end(),
+                [](const SensorPoint &p) { return std::isfinite(p.position.z()); })) return false;
+            const auto count = std::count_if(region.points.cbegin(), region.points.cend(), visible);
+            out << "Thumb reset view " << int(hand) << '/' << region.index << ", visible with clearance "
+                << count << '/' << region.points.size() << Qt::endl;
+            if (count != region.points.size()) return false;
+        }
+    }
+    return true;
+}
+
 bool captureGlovePads(const QString &path)
 {
     using namespace tactileGlove;
@@ -968,6 +1111,7 @@ void checkGloveShearMode(const std::function<void(const QString &, bool)> &check
     const auto marks = [&] { return gloveShearMarks(view.grab().toImage()); };
     const auto checkEachMode = [&](const QString &pose) {
         const QColor arrowColor(237, 244, 248);
+        const ShearOverlay quiet{};
         for (auto mode : {DisplayMode::Xyz, DisplayMode::DotMatrix, DisplayMode::NormalShear, DisplayMode::NormalHeatmapShear}) {
             auto settings = options;
             settings.mode = mode;
@@ -978,6 +1122,10 @@ void checkGloveShearMode(const std::function<void(const QString &, bool)> &check
             view.setOptions(settings);
             check(QStringLiteral("GLOVE_SHEAR_%1_MODE_%2_ON_AND_OFF").arg(pose).arg(int(mode)),
                   !hasSolidColor(off, arrowColor) && hasSolidColor(view.grab().toImage(), arrowColor));
+            view.setReadings(load, {}, 0, nullptr, nullptr, &quiet);
+            check(QStringLiteral("GLOVE_STABLE_SHEAR_%1_MODE_%2_PRESERVES_OTHER_LAYERS").arg(pose).arg(int(mode)),
+                  view.grab().toImage() == off);
+            view.setReadings(load, {}, 0);
         }
         view.setOptions(options);
     };
@@ -1147,6 +1295,27 @@ void checkGlovePressureSurface(const std::function<void(const QString &, bool)> 
     check("GLOVE_HEATMAP_LIGHT_TOUCH_FADES_IN_AND_RELEASE_CLEARS_ONLY_THE_OLD_PATCH",
           channelChange(weak) > 0 && channelChange(weak) < channelChange(stronger) && channelChange(moved) == 0
           && nearPressure(colorAt(moved, next.footprint[12].position), 700));
+    options.heatmapGain = 4.f;
+    view.setOptions(options);
+    const bool weakVisible = channelChange(loadPatch(2, 65)) > channelChange(weak);
+    options.heatmapGain = 100.f;
+    view.setOptions(options);
+    const auto highGainStops = view.heatmapScaleStops();
+    check("GLOVE_HEATMAP_HIGH_SENSITIVITY_REVEALS_LIGHT_CONTACT_AND_PRESERVES_SIMULATED_IDLE",
+          weakVisible && loadPatch(2, SimulatedNormalBias + SimulatedNormalRipple) == bare &&
+          nearPressure(colorAt(loadPatch(2, 65), center), tactileGlyphs::PressureColorMaximum) &&
+          !highGainStops.isEmpty() && highGainStops.back().first <= 1. &&
+          std::is_sorted(highGainStops.begin(), highGainStops.end(), [](const auto &a, const auto &b) { return a.first < b.first; }));
+    options.measuredCounts = true;
+    options.heatmapGain = 4.f;
+    view.setOptions(options);
+    const auto quarterLoad = loadPatch(2, 125);
+    const bool saturated = nearPressure(colorAt(loadPatch(2, 900), center), tactileGlyphs::PressureColorMaximum);
+    options.heatmapGain = 1.f;
+    view.setOptions(options);
+    check("GLOVE_HEATMAP_MEASURED_GAIN_SCALES_COLOR_AND_OPACITY_AND_CLAMPS_AT_FULL_SCALE",
+          saturated && quarterLoad == loadPatch(2, 500));
+    options.measuredCounts = false;
 
     // Follow a light patch from the middle array into the unpressed proximal gap.
     options.fullFingerCoverage = false;
@@ -1203,6 +1372,12 @@ void checkGlovePressureSurface(const std::function<void(const QString &, bool)> 
     const auto moving = view.grab().toImage();
     view.setReadings({}, {}, 0);
     check("GLOVE_HEATMAP_HIDES_THE_FORCE_LAYER_DURING_FOCUS", moving == view.grab().toImage());
+    options.measuredCounts = true;
+    const auto unloaded = render(DisplayMode::NormalHeatmapShear);
+    view.setReadings(readings, {}, 0);
+    check("GLOVE_MEASURED_FULL_COVERAGE_STAYS_VISIBLE_DURING_FOCUS", unloaded != view.grab().toImage());
+    options.measuredCounts = false;
+    view.setOptions(options);
     settle(600);
     view.setReadings(readings, {}, 0);
     check("GLOVE_HEATMAP_USES_THE_SAME_34_FOCUSED_INDEX_ARROWS", sameArrows(34));
@@ -1445,6 +1620,48 @@ bool gloveUsesMagneticGlyphStyle(const QString &path)
     return plainDots && inspectionOnly && bothResultants && hasSolidColor(point, magnetic.textColor()) && hasSolidColor(resultant, magnetic.accent())
         && std::all_of(std::begin(tactileGlyphs::AxisColors), std::end(tactileGlyphs::AxisColors),
                        [&](const QColor &axis) { return hasSolidColor(components.copy(arrowArea), axis); }) && captured;
+}
+
+bool gloveResultantsStartAtPatchCenters()
+{
+    using namespace tactileGlove;
+    TactileGloveCanvas view;
+    view.resize(1000, 960);
+    TactileGloveCanvas::Options options;
+    options.measuredCounts = true;
+    options.componentArrows = false;
+    options.arrowWidth = 3;
+    const auto render = [&](const Readings &readings) {
+        view.setReadings(readings, {}, 0);
+        return view.grab().toImage();
+    };
+    for (const auto hand : {Hand::Left, Hand::Right}) {
+        view.setHands(hand == Hand::Left ? DisplayHands::Left : DisplayHands::Right);
+        view.frontView();
+        Readings forward{}, backward{};
+        for (const auto &region : model(hand).regions) {
+            const auto array = arrayIndex(hand, region.index);
+            const auto point = patchLayout(region.index).referencePoint;
+            forward[array][point].x = 9000;
+            backward[array][point].x = -9000;
+        }
+        for (bool dense : {false, true}) {
+            options.interpolated = dense;
+            view.setOptions(options);
+            const auto idle = render({}), positive = render(forward), negative = render(backward);
+            const TactileProjection projection(view.size(), {}, view.cameraDistance(), 0, 0);
+            for (const auto &region : model(hand).regions) {
+                const auto &center = region.footprint[FootprintNodes / 2];
+                const auto screen = projection.project(center.position + center.normal * .45f).toPointF();
+                const auto pixel = (screen * idle.devicePixelRatio()).toPoint();
+                const QRect tail(pixel - QPoint(1, 1), QSize(3, 3));
+                // Reversing the arrow leaves only its tail common to both directions.
+                const auto baseline = idle.copy(tail);
+                if (positive.copy(tail) == baseline || negative.copy(tail) == baseline) return false;
+            }
+        }
+    }
+    return true;
 }
 
 bool gloveUsesMagneticArrowScale()
@@ -1706,6 +1923,9 @@ int runPortSmokeTests(SensorMainWindow &window,LanguageManager &language,const Q
         check("GLOVE_COVERAGE_GAP_SPACING_AND_BOUNDS_MATCH_BOTH_DENSITIES",
               gloveCoversPalmarSurfaces(out));
         checkGloveContactSpread(check, out);
+        check("GLOVE_MEASURED_GAP_INTERPOLATES_WEAK_SIGNED_XYZ_ON_BOTH_HANDS_AND_DENSITIES", gloveInterpolatesMeasuredGaps());
+        check("GLOVE_MEASURED_GAP_DRAWS_XYZ_AND_POINT_ARROWS_WITH_ZERO_FZ_AND_CLEARS_ON_RELEASE", gloveDrawsMeasuredGapArrows(path));
+        check("GLOVE_THUMB_PHYSICAL_AND_INTERPOLATED_DOTS_CLEAR_SILHOUETTE_IN_DEFAULT_VIEW", gloveThumbPadsVisibleOnReset(out));
         check("GLOVE_NATIVE_STANDARD_AND_HEATMAP_AT_SAME_CAMERA_BOTH_HANDS", captureGlovePads(path));
         {
             QSettings prefs;
@@ -1728,6 +1948,7 @@ int runPortSmokeTests(SensorMainWindow &window,LanguageManager &language,const Q
         check("LEFT_GLOVE_HAS_OPEN_RIM_AND_BLIND_POCKET", gloveHasBlindCuffPocket(model(Hand::Left)));
         check("RIGHT_GLOVE_HAS_OPEN_RIM_AND_BLIND_POCKET", gloveHasBlindCuffPocket(model(Hand::Right)));
         check("GLOVE_SHARES_MAGNETIC_DOTS_ARROWS_AND_POINT_INSPECTION", gloveUsesMagneticGlyphStyle(path));
+        check("GLOVE_XYZ_RESULTANT_TAILS_AT_PATCH_CENTERS_ON_BOTH_HANDS_AND_DENSITIES", gloveResultantsStartAtPatchCenters());
         check("GLOVE_ARROW_PROJECTION_MATCHES_MAGNETIC_GAIN_AND_CAP", gloveUsesMagneticArrowScale());
         measureGloveRendering(out, false);
         measureGloveRendering(out, true);

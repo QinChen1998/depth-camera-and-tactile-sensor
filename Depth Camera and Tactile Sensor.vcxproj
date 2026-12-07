@@ -205,14 +205,21 @@
     <ClCompile Include="tests\TactileGloveSdkTests.cpp"/>
     <ClCompile Include="sensors\TactileGloveMapping.cpp"/>
     <ClCompile Include="sensors\TactileGloveInput.cpp"/>
+    <ClCompile Include="sensors\TactileGloveCapture.cpp"/>
+    <None Include="tools\touchglove\capture.py"/>
+    <None Include="tools\touchglove\touchglove_udp.py"/>
+    <None Include="tools\touchglove\runtime-files.txt"/>
     <ClCompile Include="sensors\TactileGloveStream.cpp"/>
     <ClCompile Include="sensors\TactileGloveModel.cpp"/>
+    <ClCompile Include="sensors\TactileGloveShear.cpp"/>
     <ClCompile Include="sensors\TactileGloveWidget.cpp"/>
     <ClInclude Include="sensors\TactileGloveLayout.h"/>
     <ClInclude Include="tests\TactileGloveSdkTests.h"/>
     <ClInclude Include="sensors\TactileGloveMapping.h"/>
+    <ClInclude Include="sensors\TactileGloveReadout.h"/>
     <ClInclude Include="sensors\TactileGloveStream.h"/>
     <ClInclude Include="sensors\TactileGloveModel.h"/>
+    <ClInclude Include="sensors\TactileGloveShear.h"/>
     <QtMoc Include="sensors\TactileGloveCanvas.h"/>
     <QtMoc Include="sensors\TactileGloveWidget.h"/>
     <QtRcc Include="Component_tactile_glove.qrc"/>
@@ -227,6 +234,12 @@
   </Target>
   <Target Name="DeployCxwlDepthSdk" AfterTargets="Build" Condition="'$(DesignTimeBuild)' != 'true'">
     <Exec Command="&quot;$(MSBuildProjectDirectory)\tools\prepare_depth_sdk.cmd&quot; -SdkRoot &quot;$(CxwlDepthSdkRoot)&quot; -DeployDirectory &quot;$(TargetDir).&quot;" />
+  </Target>
+  <Target Name="DeployTouchGloveRuntime" AfterTargets="Build" Condition="'$(DctsEdition)' == 'Normal' and '$(DesignTimeBuild)' != 'true'">
+    <ReadLinesFromFile File="$(MSBuildProjectDirectory)\tools\touchglove\runtime-files.txt">
+      <Output TaskParameter="Lines" ItemName="GloveDependency"/>
+    </ReadLinesFromFile>
+    <Copy SourceFiles="@(GloveDependency->'$(MSBuildProjectDirectory)\tools\touchglove\%(Identity)')" DestinationFiles="@(GloveDependency->'$(TargetDir)TouchGloveRuntime\%(Identity)')" SkipUnchangedFiles="true"/>
   </Target>
   <ItemGroup>
     <ClCompile Include="tests\LiveValidation.cpp"/>

@@ -147,10 +147,11 @@ int main(int argc,char **argv)
     const auto arguments=app.arguments();const QString flag=arguments.value(1),report=arguments.value(2);
 #ifndef DCTS_CUSTOMER_BUILD
     if ((flag=="--glove-offline" || flag=="--glove-only") && arguments.size()==2) {
-        qputenv("RV_TEST_OFFLINE_ONLY","1");
+        if (flag=="--glove-offline") qputenv("RV_TEST_OFFLINE_ONLY","1");
         configureSettings(configurationDirectory(),true);
         LanguageManager language;
         TactileGloveWidget glove(nullptr,flag=="--glove-offline");
+        if (flag=="--glove-only") glove.enableLiveCapture();
         glove.setWindowTitle(QCoreApplication::translate("SensorMainWindow","Tactile Glove"));
         glove.resize(1160,820);
         app.setQuitOnLastWindowClosed(true);

@@ -1,0 +1,11 @@
+capture.py
+touchglove_udp.py
+serial/__init__.py
+serial/serialutil.py
+serial/serialwin32.py
+serial/win32.py
+serial/tools/__init__.py
+serial/tools/list_ports.py
+serial/tools/list_ports_common.py
+serial/tools/list_ports_windows.py
+LICENSE-pyserial.txt

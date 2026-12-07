@@ -125,8 +125,12 @@ SensorMainWindow::SensorMainWindow(LanguageManager *language, QWidget *parent)
     m_gloveDock->setObjectName("tactileGloveDock");
     m_gloveDock->toggleViewAction()->setObjectName("tactileGloveAction");
     auto *glove = new TactileGloveWidget(m_gloveDock);
+    if (QApplication::arguments().size() == 1) glove->enableLiveCapture();
     m_gloveDock->setWidget(glove);
-    connect(m_gloveDock, &QDockWidget::visibilityChanged, glove, &TactileGloveWidget::setRenderingActive);
+    connect(m_gloveDock, &QDockWidget::visibilityChanged, glove, [this, glove](bool visible) {
+        glove->setRenderingActive(visible);
+        if (!visible && m_gloveDock->isHidden()) glove->closeLivePanel();
+    });
     connect(m_gloveDock->toggleViewAction(), &QAction::triggered, m_gloveDock, [this](bool visible) {
         if (visible) m_gloveDock->raise();
     });
