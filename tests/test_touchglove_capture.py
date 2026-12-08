@@ -44,6 +44,8 @@ def fixture(script, phase, port):
             assert request == sdk.request(self.slave)
 
         def read(self, size):
+            while self.port == "A" and phase.read_text() == "hold A":
+                time.sleep(.002)
             region = sdk.CHANNELS[self.port][self.slave - 1]
             payload = bytes((self.slave, 3, 168)) + struct.pack(">hhH", -region, region, self.z) * 26 + bytes(12)
             return payload + sdk.crc(payload)
@@ -102,6 +104,29 @@ def check(script):
                 phase.write_text("connected")
                 expect("READY")
                 complete_frame(123)
+                phase.write_text("hold A")
+                previous = None
+                held = 0
+                other_advanced = False
+                deadline = time.perf_counter() + 2
+                while time.perf_counter() < deadline:
+                    packet = receiver.recv(4000)
+                    _, _, _, _, frame, stamp, hdr, stride = sdk.HEADER.unpack_from(packet)
+                    # Compare both A records including their original sequence, reply time and XYZ.
+                    a = packet[hdr:hdr+2*stride]
+                    b_seq = sdk.META.unpack_from(packet, hdr+2*stride)[4]
+                    if previous and a == previous[2]:
+                        assert frame == (previous[0] + 1) & 0xffffffff and stamp > previous[1]
+                        held += 1
+                        other_advanced |= b_seq != previous[3]
+                        if held >= 6 and other_advanced:
+                            break
+                    else:
+                        held = 0
+                        other_advanced = False
+                    previous = (frame, stamp, a, b_seq)
+                else:
+                    raise AssertionError("A slow channel prevented new whole-hand snapshots or B updates")
                 phase.write_text("unplug")
                 expect("DISCONNECTED")
                 phase.write_text("reconnected")
@@ -109,7 +134,7 @@ def check(script):
                 complete_frame(456)
                 proc.stdin.close()
                 assert proc.wait(2) == 0
-                print("PASS late USB, partial port acquisition, reconnect, 13 regions, parent pipe closed")
+                print("PASS late USB, partial port acquisition, independent latest/held regions, reconnect, 13 regions, parent pipe closed")
             finally:
                 if proc.poll() is None:
                     proc.kill()

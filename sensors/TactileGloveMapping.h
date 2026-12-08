@@ -8,10 +8,7 @@ struct InstallationMap {
         QVector<int> slotsByPoint;
         std::array<std::array<double, 3>, 3> axes{};
         ArrayReadings map(const ArrayReadings &wire) const;
-        ArrayReadings mapSample(const std::deque<GloveSample> &history, size_t index, int jumpLimit,
-                                bool optimized = false) const;
-    private:
-        ArrayReadings jumpFilteredSample(const std::deque<GloveSample> &history, size_t index, int jumpLimit) const;
+        ArrayReadings mapSample(const std::deque<GloveSample> &history, size_t index, int jumpLimit) const;
     };
     std::array<RegionMap, GloveRegions> regions;
     static InstallationMap sequentialDefault();

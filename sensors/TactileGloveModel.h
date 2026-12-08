@@ -109,7 +109,6 @@ struct SimulationSample {
     qint64 timeNs;
     Readings readings;
     bool startsSegment;
-    int smoothCount = 1;
 };
 
 class Simulation {
@@ -126,7 +125,6 @@ public:
     const Readings &displayed() const { return m_buffers->displayed; }
     const Readings &baseline() const { return m_buffers->baseline; }
     const std::deque<SimulationSample> &history() const { return m_history; }
-    ArrayReadings smoothedArray(size_t index, int array) const;
 
 private:
     struct Buffers { Readings latest{}, displayed{}, baseline{}; };

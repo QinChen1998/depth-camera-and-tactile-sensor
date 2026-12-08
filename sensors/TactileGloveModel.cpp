@@ -1,5 +1,4 @@
 #include "TactileGloveModel.h"
-#include "TactileGloveReadout.h"
 #include "TactileGlyphs.h"
 #include "TactileHistory.h"
 #include "TactileMesh.h"
@@ -319,9 +318,7 @@ void Simulation::tick(qint64 timeNs, double jumpLimit)
         m_break = true;
     } else {
         m_buffers->displayed = m_buffers->latest;
-        const int count = readoutSampleCount(m_history, quint64(timeNs / 1000), !m_break,
-                                             [](const SimulationSample &s) { return quint64(s.timeNs / 1000); });
-        m_history.push_back({timeNs, m_buffers->latest, m_break, count});
+        m_history.push_back({timeNs, m_buffers->latest, m_break});
         m_fresh = m_break = false;
     }
     constexpr size_t historyCapacity = 1 + tactile::TactileHistory::WindowNs * MaximumSimulationHz / 1'000'000'000;
@@ -336,12 +333,6 @@ void Simulation::tare()
     m_tared = true;
     m_history.clear();
     restartSegment();
-}
-
-ArrayReadings Simulation::smoothedArray(size_t index, int array) const
-{
-    return averageReadings(index, m_history[index].smoothCount,
-                           [&](size_t i) -> const ArrayReadings & { return m_history[i].readings[array]; });
 }
 
 tactile::Force displayForce(const tactile::Force &raw, const tactile::Force &baseline, double noiseThreshold)

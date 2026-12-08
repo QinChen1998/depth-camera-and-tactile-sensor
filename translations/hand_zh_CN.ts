@@ -3901,8 +3901,9 @@ SSH 指纹：%2
     <message><source>Cannot start glove capture: %1</source><translation>无法启动手套采集：%1</translation></message>
     <message><source>Glove capture exited (%1). Retrying…</source><translation>手套采集已退出（%1），正在重试…</translation></message>
     <message><source>Glove capture scripts are missing from %1.</source><translation>缺少手套采集脚本，请检查 %1。</translation></message>
-    <message><source>Python 3.7 or later was not found. Install Python 3, then click Listen.</source><translation>缺少 Python 3.7 或更高版本的环境。请安装 Python 3 后点击「监听」。</translation></message>
-    <message><source>Waiting for glove USB channels %1.</source><translation>正在等待手套 USB 通道 %1。</translation></message>
+    <message><source>Python 3.7 or later was not found. Install Python 3, then click Connect sensor.</source><translation>缺少 Python 3.7 或更高版本的环境。请安装 Python 3 后点击「连接传感器」。</translation></message>
+    <message><source>Connect sensor</source><translation>连接传感器</translation></message>
+    <message><source>Disconnect sensor</source><translation>断开传感器</translation></message>
     <message><source>More than one glove reports USB channel %1.</source><translation>检测到多个手套 USB 通道 %1，请核对连接。</translation></message>
     <message><source>Waiting for glove serial ports: %1</source><translation>正在等待手套串口：%1</translation></message>
     <message><source>Glove disconnected. Waiting for reconnection…</source><translation>手套已断开，正在等待重新接入…</translation></message>
@@ -3927,14 +3928,6 @@ SSH 指纹：%2
       <translation>ms</translation>
     </message>
     <message>
-      <source>Load verified installation map</source>
-      <translation>载入已核准的安装映射</translation>
-    </message>
-    <message>
-      <source>Installation maps (*.json)</source>
-      <translation>安装映射 (*.json)</translation>
-    </message>
-    <message>
       <source>SDK Fz / counts</source>
       <translation>SDK Fz／counts</translation>
     </message>
@@ -3943,28 +3936,12 @@ SSH 指纹：%2
       <translation>映射后的 SDK 读数 · counts</translation>
     </message>
     <message>
-      <source>Map: %1</source>
-      <translation>安装映射：%1</translation>
-    </message>
-    <message>
       <source>Invalid map or wrong hand. Check the layout, slot IDs and axes.</source>
       <translation>安装映射无效或手别不匹配，请核对布局、槽号和轴方向。</translation>
     </message>
     <message>
       <source>Simulation</source>
       <translation>模拟</translation>
-    </message>
-    <message>
-      <source>Measured snapshot</source>
-      <translation>实测快照</translation>
-    </message>
-    <message>
-      <source>Recording file</source>
-      <translation>离线录制文件</translation>
-    </message>
-    <message>
-      <source>SDK UDP (localhost)</source>
-      <translation>SDK UDP（本机）</translation>
     </message>
     <message>
       <source>Data source</source>
@@ -3983,35 +3960,12 @@ SSH 指纹：%2
       <translation>UDP 端口</translation>
     </message>
     <message>
-      <source>Protocol slots</source>
-      <translation>协议槽位</translation>
-    </message>
-    <message>
-      <source>Physical layout</source>
-      <translation>物理点阵</translation>
-    </message>
-    <message>
-      <source>Readings</source>
-      <translation>读数类型</translation>
-    </message>
-    <message><source>Readout mode</source><translation>读数模式</translation></message>
-    <message><source>Normal readings</source><translation>正常读数</translation></message>
-    <message><source>Optimized readings</source><translation>优化读数</translation></message>
-    <message>
-      <source>Click to switch. Optimized readings average up to three samples within 50 ms. Dashed lines mark short gaps.</source>
-      <translation>点击切换。优化读数取 50 毫秒内最近最多三次有效采样的平均值，短时跳样用虚线连接。</translation>
-    </message>
-    <message>
       <source>Physical points (26 / 18 / 8)</source>
       <translation>物理测点（26／18／8）</translation>
     </message>
     <message>
       <source>delta counts</source>
       <translation>差值 counts</translation>
-    </message>
-    <message>
-      <source>raw counts</source>
-      <translation>原始 counts</translation>
     </message>
     <message>
       <source>Unbound hand · offline</source>
@@ -4030,20 +3984,8 @@ SSH 指纹：%2
       <translation>软件置零差值 · 仅当前区域</translation>
     </message>
     <message>
-      <source>Raw SDK slots · counts</source>
-      <translation>SDK 原始槽位读数 · counts</translation>
-    </message>
-    <message>
       <source>Last valid reading · stale</source>
       <translation>上次有效读数 · 已过期</translation>
-    </message>
-    <message>
-      <source>Open glove recording</source>
-      <translation>打开手套录制文件</translation>
-    </message>
-    <message>
-      <source>TouchGlove packets (*.tglv)</source>
-      <translation>TouchGlove 数据包 (*.tglv)</translation>
     </message>
     <message>
       <source>Cannot listen on 127.0.0.1:%1 · %2</source>
@@ -4110,22 +4052,6 @@ SSH 指纹：%2
       <translation>正在接收</translation>
     </message>
     <message>
-      <source>Stop</source>
-      <translation>停止</translation>
-    </message>
-    <message>
-      <source>Listen</source>
-      <translation>监听</translation>
-    </message>
-    <message>
-      <source>Load snapshot</source>
-      <translation>载入快照</translation>
-    </message>
-    <message>
-      <source>Open recording</source>
-      <translation>打开录制</translation>
-    </message>
-    <message>
       <source>Reply rate %1 Hz · consecutive intervals P95 / P99 / max %2 / %3 / %4 ms</source>
       <translation>回包率 %1 Hz · 连续回包间隔 P95／P99／最大 %2／%3／%4 ms</translation>
     </message>
@@ -4136,10 +4062,6 @@ SSH 指纹：%2
     <message>
       <source>Stale</source>
       <translation>已过期</translation>
-    </message>
-    <message>
-      <source>Default point mapping</source>
-      <translation>默认点位映射</translation>
     </message>
     <message>
       <source>Recorded snapshot · %1</source>
@@ -4157,7 +4079,6 @@ SSH 指纹：%2
     <message><source>Front view</source><translation>正面视角</translation></message>
     <message><source>Device</source><translation>设备</translation></message>
     <message><source>Awaiting glove SDK</source><translation>等待手套 SDK</translation></message>
-    <message><source>Connect</source><translation>连接</translation></message>
     <message><source>Set delta zero point</source><translation>设置 delta 零点</translation></message>
     <message><source>Minimize connection settings</source><translation>最小化连接设置</translation></message>
     <message><source>Minimize display settings</source><translation>最小化显示设置</translation></message>

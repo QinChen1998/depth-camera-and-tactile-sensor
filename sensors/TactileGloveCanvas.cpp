@@ -9,6 +9,7 @@
 #include <QWheelEvent>
 #include <algorithm>
 #include <cmath>
+#include <limits>
 
 namespace {
 
@@ -342,7 +343,7 @@ void TactileGloveCanvas::stopFocus()
 void TactileGloveCanvas::resetView()
 {
     stopFocus();
-    m_firstClickFinger = -1;
+    m_firstClickSelection.reset();
     m_camera.yaw = 0;
     m_camera.pitch = -9;
     m_fit = true;
@@ -353,7 +354,7 @@ void TactileGloveCanvas::resetView()
 void TactileGloveCanvas::frontView()
 {
     stopFocus();
-    m_firstClickFinger = -1;
+    m_firstClickSelection.reset();
     m_camera.yaw = m_camera.pitch = 0;
     m_fit = true;
     fitView();
@@ -436,7 +437,7 @@ void TactileGloveCanvas::restoreOverview()
 void TactileGloveCanvas::beginManualNavigation()
 {
     m_animation.stop();
-    m_firstClickFinger = -1;
+    m_firstClickSelection.reset();
     m_returning = false;
     m_contextOpacity = m_focusId ? FadedOpacity : 1;
     m_fit = false;
@@ -713,31 +714,60 @@ const TactileGloveCanvas::Hit *TactileGloveCanvas::pointAt(const QPointF &positi
     return front ? front : closest;
 }
 
-int TactileGloveCanvas::fingerAt(const QPointF &position)
+TactileGloveCanvas::FingerSelection TactileGloveCanvas::fingerSelectionAt(const QPointF &position)
 {
+    using namespace tactileGlove;
     ensureHousing();
-    if (m_viewDirty || !QRectF(rect()).contains(position)) return 0;
+    if (m_viewDirty || !QRectF(rect()).contains(position)) return {};
     const double ratio = m_context.image.devicePixelRatio();
     const int x = int(position.x() * ratio), y = int(position.y() * ratio);
-    if (!m_context.image.rect().contains(x, y)) return 0;
+    if (!m_context.image.rect().contains(x, y)) return {};
     const auto at = qsizetype(y) * m_context.image.width() + x;
-    if (m_focusId && m_digit.inverseDepth[at] > 0 && m_digit.owners[at] == m_focusId) return m_focusId;
+    const bool onFocusedFinger = m_focusId && m_digit.inverseDepth[at] > 0 && m_digit.owners[at] == m_focusId;
     if (const auto *hit = pointAt(position, 0)) {
-        const auto hand = Hand(hit->array / tactileGlove::RegionsPerHand);
-        return tactileGlove::fingerId(hand, model(hand).regions[hit->array % tactileGlove::RegionsPerHand].finger);
+        const auto hand = Hand(hit->array / RegionsPerHand);
+        const int id = fingerId(hand, model(hand).regions[hit->array % RegionsPerHand].finger);
+        if (!onFocusedFinger || id == m_focusId) return {id, hit->array, hit->point};
     }
-    if (m_focusId && m_digit.inverseDepth[at] > m_context.inverseDepth[at]) return m_digit.owners[at];
-    return m_context.owners[at];
+
+    const bool useFocusedLayer = m_focusId && (onFocusedFinger || m_digit.inverseDepth[at] > m_context.inverseDepth[at]);
+    const auto &layer = useFocusedLayer ? m_digit : m_context;
+    const int id = layer.owners[at];
+    if (!id) return {};
+
+    const auto hand = Hand((id - 1) / FingersPerHand);
+    const auto finger = Finger((id - 1) % FingersPerHand);
+    const TactileProjection projection(size(), m_camera.target, m_camera.distance, m_camera.pitch, m_camera.yaw);
+    const QPointF pixelCenter((x + .5) / ratio, (y + .5) / ratio);
+    const auto surface = projection.unproject(pixelCenter, 1.f / layer.inverseDepth[at]) - handOffset(hand);
+    FingerSelection selection{id};
+    float closestDistance = std::numeric_limits<float>::infinity();
+    for (const auto &region : model(hand).regions) {
+        if (region.finger != finger) continue;
+        const int count = patchLayout(region.index).nativeCount;
+        for (int point = 0; point < count; ++point) {
+            const float distance = (region.points[point].position - surface).lengthSquared();
+            if (distance < closestDistance) {
+                closestDistance = distance;
+                selection = {id, arrayIndex(hand, region.index), point};
+            }
+        }
+    }
+    return selection;
 }
 
 void TactileGloveCanvas::mouseDoubleClickEvent(QMouseEvent *event)
 {
     if (event->button() != Qt::LeftButton) return;
     m_pressed = Qt::NoButton; // Consume the matching release as part of the double-click.
-    const int id = m_firstClickFinger >= 0 ? m_firstClickFinger : fingerAt(event->position());
-    m_firstClickFinger = -1;
-    if (id) focusFinger(id);
-    else restoreOverview();
+    const auto selection = m_firstClickSelection ? *m_firstClickSelection : fingerSelectionAt(event->position());
+    m_firstClickSelection.reset();
+    if (selection.fingerId) {
+        if (selection.array >= 0) emit pointSelected(selection.array, selection.point);
+        focusFinger(selection.fingerId);
+    } else {
+        restoreOverview();
+    }
     event->accept();
 }
 
@@ -748,12 +778,12 @@ void TactileGloveCanvas::mouseReleaseEvent(QMouseEvent *event)
     if (m_dragged) {
         update(); // Restore native resolution after the interaction preview.
     } else if (event->button() == Qt::LeftButton) {
-        m_firstClickFinger = -1;
-        const int finger = m_focusId ? fingerAt(event->position()) : 0;
-        if (m_focusId && finger != m_focusId) {
+        m_firstClickSelection.reset();
+        const auto selection = m_focusId ? fingerSelectionAt(event->position()) : FingerSelection{};
+        if (m_focusId && selection.fingerId != m_focusId) {
             // Start returning on the first release. If Qt recognizes a double-click,
-            // its original digit stays valid while the camera is already moving.
-            m_firstClickFinger = finger;
+            // keep the original selection while the camera is already moving.
+            m_firstClickSelection = selection;
             restoreOverview();
         } else {
             const auto *picked = pointAt(event->position(), 8);

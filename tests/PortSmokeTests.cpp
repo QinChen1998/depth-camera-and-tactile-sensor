@@ -918,11 +918,14 @@ bool gloveFocusesEachFinger(const QString &path, QTextStream &out)
                     return failed("unexpected foreground or context");
                 }
                 const auto focusedDistance = view.cameraDistance();
+                pickedArray = pickedPoint = -1;
                 clickGlove(view, peer);
                 settle(150);
                 if (view.cameraDistance() <= focusedDistance) return failed("outside click waited to restore");
                 sendGloveMouse(view, QEvent::MouseButtonDblClick, peer);
                 sendGloveMouse(view, QEvent::MouseButtonRelease, peer);
+                if (pickedArray != arrayIndex(hand, 3) || pickedPoint != 3)
+                    return failed("double-click lost the original region during the camera transition");
                 settle(550);
                 const auto &indexBounds = glove.fingerBounds[int(Finger::Index)];
                 const TactileProjection retargeted(view.size(), (indexBounds.minimum + indexBounds.maximum) * .5f + offset,
@@ -2024,6 +2027,30 @@ int runPortSmokeTests(SensorMainWindow &window,LanguageManager &language,const Q
                 check("GLOVE_CARD_RAIL_FOLDS_WITHOUT_CHANGING_SELECTION", bothButton->isHidden()
                     && leftButton->isHidden() && rightButton->isHidden() && hands->checkedId() == int(DisplayHands::Both));
                 fold->click();
+                const auto previousOptions = scene->options();
+                auto surfaceOnly = previousOptions;
+                surfaceOnly.spatialReadings = false;
+                scene->setOptions(surfaceOnly);
+                bool selectedEachRegion = true;
+                for (const auto hand : {Hand::Left, Hand::Right}) {
+                    const auto other = hand == Hand::Right ? Hand::Left : Hand::Right;
+                    const QVector3D offset((model(other).boundsSize.x() + 24) * (hand == Hand::Right ? .5f : -.5f), 0, 0);
+                    for (const auto &region : model(hand).regions) {
+                        if (region.finger != Finger::Index) continue;
+                        scene->frontView();
+                        const TactileProjection front(scene->size(), {}, scene->cameraDistance(), 0, 0);
+                        clickGlove(*scene, front.project(region.footprint[FootprintNodes / 2].position + offset).toPointF(), true);
+                        selectedEachRegion &= arrays->currentData().toInt() == arrayIndex(hand, region.index)
+                            && table->rowCount() == patchLayout(region.index).nativeCount;
+                    }
+                }
+                check("GLOVE_DOUBLE_CLICK_SELECTS_EACH_INDEX_REGION_WITHOUT_VISIBLE_POINTS", selectedEachRegion);
+                const auto selectedArray = arrays->currentData();
+                scene->frontView();
+                clickGlove(*scene, {2, 2}, true);
+                check("GLOVE_DOUBLE_CLICK_BACKGROUND_PRESERVES_THE_SELECTED_REGION", arrays->currentData() == selectedArray);
+                scene->setOptions(previousOptions);
+                scene->resetView();
                 const double pairDistance = scene->cameraDistance();
                 preset->setCurrentIndex(int(Preset::Grip));
                 arrays->setCurrentIndex(arrays->findData(arrayIndex(Hand::Right, 5)));
