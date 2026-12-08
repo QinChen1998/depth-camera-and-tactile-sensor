@@ -96,14 +96,15 @@ TactileGloveWidget::~TactileGloveWidget()
 
 void TactileGloveWidget::enableLiveCapture()
 {
-    if (m_manageCapture || m_device->count() <= int(Source::Udp) || qEnvironmentVariable("RV_TEST_OFFLINE_ONLY") == "1")
+    const int sdkIndex = m_device->findData(int(Source::Sdk));
+    if (m_manageCapture || sdkIndex < 0 || qEnvironmentVariable("RV_TEST_OFFLINE_ONLY") == "1")
         return;
     m_manageCapture = true;
     m_autoListen = true;
     QSettings settings;
     m_port->setValue(settings.value("tactileGlove/live/port", 45454).toInt());
     m_binding->setCurrentIndex(settings.value("tactileGlove/live/hand", 1).toInt() == 2 ? 2 : 1);
-    m_device->setCurrentIndex(int(Source::Udp));
+    m_device->setCurrentIndex(sdkIndex);
     m_capture.setProcessChannelMode(QProcess::MergedChannels);
     m_captureRetry.setSingleShot(true);
     connect(&m_pythonLookup, &QFutureWatcher<QString>::finished, this, [this] {
@@ -112,7 +113,7 @@ void TactileGloveWidget::enableLiveCapture()
         const auto python = m_pythonLookup.result();
         if (python.isEmpty()) {
             stopInput();
-            displayInputError(tr("Python 3.7 or later was not found. Install Python 3, then click Listen."));
+            displayInputError(tr("Python 3.7 or later was not found. Install Python 3, then click Connect sensor."));
             return;
         }
         const QDir scripts(QCoreApplication::applicationDirPath() + "/TouchGloveRuntime");
@@ -147,7 +148,7 @@ void TactileGloveWidget::closeLivePanel()
 {
     if (!m_manageCapture) return;
     m_autoListen = true;
-    if (source() == Source::Udp) stopInput();
+    if (source() == Source::Sdk) stopInput();
 }
 
 void TactileGloveWidget::startCapture()
@@ -171,7 +172,7 @@ void TactileGloveWidget::readCaptureStatus()
         const auto line = QString::fromUtf8(m_capture.readLine()).trimmed();
         if (m_stoppingCapture || m_socket.state() != QAbstractSocket::BoundState) continue;
         if (line.startsWith("MISSING "))
-            m_captureStatus = tr("Waiting for glove USB channels %1.").arg(line.mid(8));
+            m_captureStatus.clear();
         else if (line.startsWith("DUPLICATE "))
             m_captureStatus = tr("More than one glove reports USB channel %1.").arg(line.mid(10));
         else if (line.startsWith("SERIAL "))

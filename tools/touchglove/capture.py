@@ -13,6 +13,46 @@ import serial
 from serial.tools.list_ports import comports
 import touchglove_udp as sdk
 
+PUBLISH_PERIOD_NS = 10_000_000
+
+
+def publish_waiter(resources):
+    def sleep(delay_ns):
+        time.sleep(delay_ns / 1_000_000_000)
+
+    if sys.platform != "win32":
+        return sleep
+
+    import ctypes
+    from ctypes import wintypes
+    from serial.win32 import CloseHandle, INFINITE, WaitForSingleObject
+
+    # Use a high-resolution timer even with Python versions that use a coarse sleep on Windows.
+    kernel = ctypes.WinDLL("kernel32")
+    create_timer = kernel.CreateWaitableTimerExW
+    create_timer.argtypes = (ctypes.c_void_p, wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD)
+    create_timer.restype = wintypes.HANDLE
+    set_timer = kernel.SetWaitableTimer
+    set_timer.argtypes = (wintypes.HANDLE, ctypes.POINTER(ctypes.c_longlong), wintypes.LONG,
+                          ctypes.c_void_p, ctypes.c_void_p, wintypes.BOOL)
+    set_timer.restype = wintypes.BOOL
+
+    high_resolution = 0x00000002  # CREATE_WAITABLE_TIMER_HIGH_RESOLUTION
+    timer_access = 0x00100000 | 0x00000002  # SYNCHRONIZE | TIMER_MODIFY_STATE
+    timer = create_timer(None, None, high_resolution, timer_access)
+    if not timer:
+        return sleep
+    resources.callback(CloseHandle, timer)
+
+    def wait(delay_ns):
+        # Windows expresses relative due times as negative counts of 100 ns.
+        due_time = ctypes.c_longlong(-((delay_ns + 99) // 100))
+        armed = set_timer(timer, ctypes.byref(due_time), 0, None, None, False)
+        if not armed or WaitForSingleObject(timer, INFINITE) != 0:
+            sleep(delay_ns)
+
+    return wait
+
 
 def channels():
     ports = {}
@@ -44,6 +84,7 @@ def send(port_number, ports, closing):
         udp = resources.enter_context(socket.socket(socket.AF_INET, socket.SOCK_DGRAM))
         opened = {ch: resources.enter_context(serial.Serial(ports[ch], 921600, timeout=.3,
                                                              write_timeout=.5)) for ch in sdk.CHANNELS}
+        wait_to_publish = publish_waiter(resources)
         # Join the readers before ExitStack closes their serial handles.
         readers = []
         try:
@@ -53,7 +94,7 @@ def send(port_number, ports, closing):
                 readers.append(reader)
             print("READY", flush=True)
             seq = 0
-            deadline = time.monotonic()
+            deadline_ns = time.perf_counter_ns()
             while not closing.is_set() and not disconnected.is_set():
                 with lock:
                     header = sdk.HEADER.pack(b"TGLV", 1, len(records), sdk.SIZE, seq, sdk.micros(),
@@ -61,11 +102,12 @@ def send(port_number, ports, closing):
                     packet = header + b"".join(records)
                 udp.sendto(packet, ("127.0.0.1", port_number))
                 seq = (seq + 1) & 0xffffffff
-                deadline += .01
-                now = time.monotonic()
-                if deadline <= now:
-                    deadline += (int((now - deadline) / .01) + 1) * .01
-                closing.wait(deadline - now)
+                deadline_ns += PUBLISH_PERIOD_NS
+                now_ns = time.perf_counter_ns()
+                if deadline_ns <= now_ns:
+                    deadline_ns += ((now_ns - deadline_ns) // PUBLISH_PERIOD_NS + 1) * PUBLISH_PERIOD_NS
+                # A publish wait is at most one period before the next stop check.
+                wait_to_publish(deadline_ns - now_ns)
         finally:
             disconnected.set()
             for reader in readers:

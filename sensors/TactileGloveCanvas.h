@@ -67,6 +67,7 @@ private:
         void prepare(QSize size, double ratio, bool heatmap);
     };
     struct Hit { QVector3D screen; double radius; int array, point; };
+    struct FingerSelection { int fingerId = 0, array = -1, point = -1; };
     bool includes(tactileGlove::Hand hand) const;
     bool forceLayerVisible() const;
     struct CoverageReadings { const tactileGlove::ArrayReadings *nearValues, *farValues; };
@@ -88,7 +89,7 @@ private:
     void drawForces(QPainter &painter, const TactileProjection &projection, bool focusedLayer,
                     std::optional<tactile::Force> &inspected);
     const Hit *pointAt(const QPointF &position, double tolerance) const;
-    int fingerAt(const QPointF &position);
+    FingerSelection fingerSelectionAt(const QPointF &position);
 
     HousingLayer m_context, m_digit;
     QImage m_dotImage;
@@ -108,7 +109,8 @@ private:
     std::optional<Camera> m_overview;
     QVariantAnimation m_animation;
     double m_contextOpacity = 1, m_fromOpacity = 1, m_toOpacity = 1;
-    int m_focusId = 0, m_firstClickFinger = -1;
+    int m_focusId = 0;
+    std::optional<FingerSelection> m_firstClickSelection;
     Qt::MouseButton m_pressed = Qt::NoButton;
     bool m_fit = true, m_dragged = false, m_inspecting = false;
     bool m_overviewFit = false, m_returning = false, m_viewDirty = true;

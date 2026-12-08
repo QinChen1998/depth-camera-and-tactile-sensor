@@ -217,7 +217,6 @@
     <ClInclude Include="sensors\TactileGloveLayout.h"/>
     <ClInclude Include="tests\TactileGloveSdkTests.h"/>
     <ClInclude Include="sensors\TactileGloveMapping.h"/>
-    <ClInclude Include="sensors\TactileGloveReadout.h"/>
     <ClInclude Include="sensors\TactileGloveStream.h"/>
     <ClInclude Include="sensors\TactileGloveModel.h"/>
     <ClInclude Include="sensors\TactileGloveShear.h"/>

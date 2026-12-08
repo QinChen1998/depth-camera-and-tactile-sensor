@@ -42,18 +42,15 @@ protected:
     void resizeEvent(QResizeEvent *) override;
 
 private:
-    enum class Source { Simulation, Snapshot, Recording, Udp };
+    enum class Source { Sdk, Simulation };
     Source source() const;
-    bool wireView() const;
-    bool optimizedReadings() const;
-    int &selectedIndex(int array);
     bool boundArray() const;
     tactileGlove::ArrayReadings mappedCurrentReadings(int region) const;
     void publishHardwareScene();
     void publishSimulationScene();
     qint64 streamNow() const;
     void stopInput();
-    void changeSource();
+    void changeSource(bool listen);
     void activateInput();
     void startCapture();
     void readCaptureStatus();
@@ -63,7 +60,7 @@ private:
     void updateHardwarePlots();
     QString inputStatus() const;
     void displayInputError(const QString &text);
-    QWidget *createConnectionPanel();
+    QWidget *createConnectionPanel(bool offlineOnly);
     QWidget *createDisplayPanel();
     QWidget *createReadings();
     void retranslate();
@@ -94,11 +91,9 @@ private:
     QScrollArea *m_scroll;
     std::array<QList<int>, 2> m_splitSizes{QList<int>{440, 440}, QList<int>{440, 440}};
 
-    QPushButton *m_connectionButton, *m_displayButton, *m_connect, *m_tare, *m_tareHand, *m_reset, *m_front;
-    QComboBox *m_binding, *m_dataView;
+    QPushButton *m_connectionButton, *m_displayButton, *m_connect, *m_disconnect, *m_tare, *m_tareHand, *m_reset, *m_front;
+    QComboBox *m_binding;
     QSpinBox *m_port, *m_alignmentWindow;
-    QLabel *m_inputStatus;
-    QPushButton *m_loadMap, *m_readoutMode;
     QComboBox *m_device, *m_preset, *m_mode, *m_density;
     QComboBox *m_shearDirection;
     QSpinBox *m_jumpLimit, *m_noiseThreshold, *m_shearThreshold;
@@ -117,7 +112,7 @@ private:
 
     tactileGlove::Simulation m_simulation;
     tactileGlove::DisplayHands m_hands = tactileGlove::DisplayHands::Both;
-    std::array<int, tactileGlove::ArrayCount> m_selectedPoints{}, m_selectedSlots{};
+    std::array<int, tactileGlove::ArrayCount> m_selectedPoints{};
     int m_selectedArray = 0;
     QElapsedTimer m_clock;
     QTimer m_frameTimer, m_replayTimer;
@@ -131,7 +126,6 @@ private:
     QByteArray m_nextPacket;
     tactileGlove::GloveStream m_stream;
     tactileGlove::InstallationMap m_mapping;
-    QString m_mappingName;
     qint64 m_replayStart = 0;
     quint64 m_firstPublished = 0, m_nextPublished = 0;
     quint16 m_peerPort = 0;

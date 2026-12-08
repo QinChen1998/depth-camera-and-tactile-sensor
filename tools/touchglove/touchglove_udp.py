@@ -17,9 +17,13 @@ CHANNELS = {"A": (0, 1), "B": (2, 3), "C": (5, 6), "D": (7, 4),
             "E": (8, 9), "F": (10,), "G": (11, 12)}
 NAMES = "拇指尖 拇指根 食指尖 食指中 食指根 中指尖 中指中 中指根 无名指尖 无名指中 无名指根 小指尖 小指根 掌1 掌2 掌3".split()
 
+# Older Windows Python versions use a coarse monotonic clock and a process-local
+# performance counter. Keep the SDK time origin and resolve individual 10 ms frames.
+_CLOCK_OFFSET_NS = time.monotonic_ns() - time.perf_counter_ns()
+
 
 def micros():
-    return time.monotonic_ns() // 1000
+    return (_CLOCK_OFFSET_NS + time.perf_counter_ns()) // 1000
 
 
 def crc_byte(value):

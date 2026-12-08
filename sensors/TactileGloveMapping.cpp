@@ -1,5 +1,4 @@
 #include "TactileGloveMapping.h"
-#include "TactileGloveReadout.h"
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -19,20 +18,7 @@ ArrayReadings InstallationMap::RegionMap::map(const ArrayReadings &wire) const
     return physical;
 }
 
-ArrayReadings InstallationMap::RegionMap::mapSample(const std::deque<GloveSample> &history, size_t index, int jumpLimit,
-                                                    bool optimized) const
-{
-    const int count = optimized ? history[index].smoothCount : 1;
-    if (count == 1)
-        return jumpFilteredSample(history, index, jumpLimit);
-    if (!jumpLimit) {
-        // Slot remapping and axis rotation are linear, so one map suffices for the window.
-        return map(averageReadings(index, count, [&](size_t i) -> const ArrayReadings & { return history[i].readings; }));
-    }
-    return averageReadings(index, count, [&](size_t i) { return jumpFilteredSample(history, i, jumpLimit); });
-}
-
-ArrayReadings InstallationMap::RegionMap::jumpFilteredSample(const std::deque<GloveSample> &history, size_t index, int jumpLimit) const
+ArrayReadings InstallationMap::RegionMap::mapSample(const std::deque<GloveSample> &history, size_t index, int jumpLimit) const
 {
     const auto &sample = history[index];
     auto current = map(sample.readings);

@@ -1,12 +1,11 @@
 #include "TactileGloveWidget.h"
 #include "TactileGloveCanvas.h"
 #include <QComboBox>
-#include <QFileDialog>
-#include <QFileInfo>
 #include <QLabel>
 #include <QNetworkDatagram>
 #include <QPushButton>
 #include <QSettings>
+#include <QSignalBlocker>
 #include <QSpinBox>
 #include <QtEndian>
 #include <algorithm>
@@ -16,15 +15,7 @@ using namespace tactileGlove;
 
 TactileGloveWidget::Source TactileGloveWidget::source() const
 {
-    return Source(m_device->currentIndex());
-}
-bool TactileGloveWidget::wireView() const
-{
-    return source() != Source::Simulation && m_dataView->currentIndex() == 0;
-}
-bool TactileGloveWidget::optimizedReadings() const
-{
-    return m_readoutMode->isChecked() && !wireView();
+    return Source(m_device->currentData().toInt());
 }
 bool TactileGloveWidget::boundArray() const
 {
@@ -33,11 +24,11 @@ bool TactileGloveWidget::boundArray() const
 
 qint64 TactileGloveWidget::streamNow() const
 {
-    if (source() == Source::Udp)
-        return m_clock.nsecsElapsed() / 1000;
-    if (source() == Source::Recording && !m_replayFinished && m_recording.isOpen())
+    if (m_replayFinished)
+        return std::max<qint64>(0, m_stream.arrivalUs);
+    if (m_recording.isOpen())
         return m_clock.nsecsElapsed() / 1000 - m_replayStart;
-    return std::max<qint64>(0, m_stream.arrivalUs); // Inspect the final snapshot at its recorded time.
+    return m_clock.nsecsElapsed() / 1000;
 }
 
 void TactileGloveWidget::stopInput()
@@ -58,12 +49,11 @@ void TactileGloveWidget::stopInput()
     m_stream = {};
 }
 
-void TactileGloveWidget::changeSource()
+void TactileGloveWidget::changeSource(bool listen)
 {
     stopInput();
     const bool bound = source() != Source::Simulation && m_binding->currentIndex() > 0;
     m_mapping = bound ? InstallationMap::sequentialDefault() : InstallationMap{};
-    m_mappingName.clear();
     m_simulation.setPreset(Preset(m_preset->currentIndex()), m_clock.nsecsElapsed());
     m_frameTimer.setInterval(source() == Source::Simulation ? 1000 / MaximumSimulationHz : 33);
     if (bound && m_hands == DisplayHands::Both) {
@@ -72,6 +62,8 @@ void TactileGloveWidget::changeSource()
     }
     restoreFilterSettings();
     applySettings();
+    if (listen && bound)
+        activateInput();
     if (m_frameTimer.isActive())
         refreshFrame();
 }
@@ -87,43 +79,37 @@ void TactileGloveWidget::displayInputError(const QString &message)
 
 void TactileGloveWidget::activateInput()
 {
-    const auto mode = source();
-    if (mode == Source::Simulation || m_binding->currentIndex() == 0)
+    if (source() != Source::Sdk || !m_binding->currentIndex())
         return;
-    if (m_socket.state() == QAbstractSocket::BoundState || m_recording.isOpen()) {
-        stopInput();
-        publish();
+    if (m_socket.state() == QAbstractSocket::BoundState)
         return;
-    }
-    QString path;
-    if (mode == Source::Recording) {
-        path = QFileDialog::getOpenFileName(this, tr("Open glove recording"), {}, tr("TouchGlove packets (*.tglv)"));
-        if (path.isEmpty())
-            return;
-    }
     stopInput();
-    if (mode == Source::Udp) {
-        if (m_socket.bind(QHostAddress::LocalHost, quint16(m_port->value()), QUdpSocket::DontShareAddress)) {
-            m_dataView->setCurrentIndex(1);
-            if (m_manageCapture) {
-                QSettings settings;
-                settings.setValue("tactileGlove/live/hand", m_binding->currentIndex());
-                settings.setValue("tactileGlove/live/port", m_socket.localPort());
-                startCapture();
-            }
-        } else
-            m_inputError = tr("Cannot listen on 127.0.0.1:%1 · %2").arg(m_port->value()).arg(m_socket.errorString());
+    if (m_socket.bind(QHostAddress::LocalHost, quint16(m_port->value()), QUdpSocket::DontShareAddress)) {
+        if (m_manageCapture) {
+            QSettings settings;
+            settings.setValue("tactileGlove/live/hand", m_binding->currentIndex());
+            settings.setValue("tactileGlove/live/port", m_socket.localPort());
+            startCapture();
+        }
     } else {
-        playRecording(mode == Source::Snapshot ? QStringLiteral(":/tactile-glove-data/measured-snapshot.tglv") : path);
+        m_inputError = tr("Cannot listen on 127.0.0.1:%1 · %2").arg(m_port->value()).arg(m_socket.errorString());
     }
     publish();
 }
 
 void TactileGloveWidget::playRecording(const QString &path)
 {
-    if ((source() != Source::Recording && source() != Source::Snapshot) || !m_binding->currentIndex())
+    const int sdkIndex = m_device->findData(int(Source::Sdk));
+    if (sdkIndex < 0 || !m_binding->currentIndex())
         return;
-    stopInput();
+    // Feed archived SDK packets through the same measured-data path without opening a listener.
+    if (source() != Source::Sdk) {
+        const QSignalBlocker block(m_device);
+        m_device->setCurrentIndex(sdkIndex);
+        changeSource(false);
+    } else {
+        stopInput();
+    }
     m_recording.setFileName(path);
     if (!m_recording.open(QIODevice::ReadOnly) || !m_recording.size() || m_recording.size() % PacketBytes) {
         displayInputError(tr("Recording is unreadable or contains an incomplete packet."));
@@ -135,7 +121,6 @@ void TactileGloveWidget::playRecording(const QString &path)
         displayInputError(tr("Invalid TGLV recording."));
         return;
     }
-    m_dataView->setCurrentIndex(1);
     m_firstPublished = m_nextPublished = first.publishedUs;
     m_replayStart = m_clock.nsecsElapsed() / 1000;
     advanceReplay();
@@ -164,7 +149,7 @@ void TactileGloveWidget::advanceReplay()
         }
         m_nextPacket = m_recording.read(PacketBytes);
         WireFrame next;
-        if (!decodeGloveFrame(m_nextPacket, next) || next.publishedUs <= m_nextPublished ||
+        if (!decodeGloveFrame(m_nextPacket, next) || next.publishedUs < m_nextPublished ||
             next.publishedUs - m_firstPublished > quint64(std::numeric_limits<qint64>::max())) {
             displayInputError(tr("Invalid TGLV recording."));
             return;
@@ -243,78 +228,49 @@ QString TactileGloveWidget::inputStatus() const
                                           : tr("Receiving");
     auto timeStatus=summary;
     if (span && *span > quint64(m_alignmentWindow->value())*1000) timeStatus+=tr(" (outside reply window)");
-    return state + QStringLiteral(" · ") + timeStatus + QStringLiteral("\n") + regionText;
+    auto text = state + QStringLiteral(" · ") + timeStatus + QStringLiteral("\n") + regionText;
+    if (m_stream.handTared()) text += QStringLiteral("\n") + tr("Whole-hand zero set");
+    if (boundArray()) {
+        const QString absent = QStringLiteral("—");
+        const auto interval = [&](double q) {
+            return p.intervalsUs.empty() ? absent : ms(p.intervalPercentile(q));
+        };
+        const auto rate = p.firstUs && p.last.receivedUs > p.firstUs
+            ? QString::number(p.advances * 1e6 / (p.last.receivedUs - p.firstUs), 'f', 1) : absent;
+        text += QStringLiteral("\n") + tr("Published %1 µs · last reply %2 µs").arg(m_stream.publishedUs)
+            .arg(p.last.count ? QString::number(p.last.receivedUs) : absent);
+        text += QStringLiteral("\n") + tr("Reply rate %1 Hz · consecutive intervals P95 / P99 / max %2 / %3 / %4 ms")
+            .arg(rate, interval(.95), interval(.99), interval(1));
+        text += QStringLiteral("\n") + tr("Duplicate %1 · out of order %2 · restarts %3")
+            .arg(m_stream.duplicates).arg(m_stream.unordered).arg(m_stream.restarts);
+    }
+    return text;
 }
 
 void TactileGloveWidget::inputControls()
 {
     const bool sim = source() == Source::Simulation;
-    const bool bound = m_socket.state() == QAbstractSocket::BoundState, playing = m_recording.isOpen();
-    const bool udp = source() == Source::Udp;
+    const bool bound = m_socket.state() == QAbstractSocket::BoundState;
     m_binding->parentWidget()->setVisible(!sim);
-    m_dataView->parentWidget()->setVisible(!sim);
-    m_readoutMode->parentWidget()->setVisible(!wireView());
-    const auto readoutText = m_readoutMode->isChecked() ? tr("Optimized readings") : tr("Normal readings");
-    if (m_readoutMode->text() != readoutText) {
-        m_readoutMode->setText(readoutText);
-        m_readoutMode->setAccessibleName(tr("Readout mode") + QStringLiteral(" · ") + readoutText);
-    }
-    m_port->parentWidget()->setVisible(udp);
+    m_port->parentWidget()->setVisible(!sim);
     m_alignmentWindow->parentWidget()->setVisible(!sim);
     m_port->setEnabled(!bound);
-    m_inputStatus->setVisible(!sim);
     m_preset->setEnabled(sim);
-    m_chartResultant->setEnabled(sim ||
-                                 (!wireView() && boundArray() && m_mapping.mapped(m_selectedArray % RegionsPerHand)));
-    m_loadMap->setVisible(!sim);
-    m_loadMap->setEnabled(m_binding->currentIndex() > 0);
+    const int region = m_selectedArray % RegionsPerHand;
+    const bool mapped = boundArray() && m_mapping.mapped(region);
+    m_chartResultant->setEnabled(sim || mapped);
     m_tareHand->setVisible(!sim);
     m_tareHand->setEnabled(!sim && m_binding->currentIndex() && m_stream.canTareHand(streamNow()));
-    m_tare->setEnabled(sim || (boundArray() && (wireView() || m_mapping.mapped(m_selectedArray % RegionsPerHand)) &&
-                               m_stream.canTare(m_selectedArray % RegionsPerHand, streamNow())));
+    m_tare->setEnabled(sim || (mapped && m_stream.canTare(region, streamNow())));
     const auto zeroText = sim ? tr("Set delta zero point") : tr("Hardware delta zero (selected region)");
     if (m_tare->text() != zeroText) {
         m_tare->setText(zeroText);
         m_tare->setFixedWidth(m_tare->fontMetrics().horizontalAdvance(zeroText) + 20);
     }
-    m_connect->setEnabled(!sim && m_binding->currentIndex() > 0);
-    const auto caption = sim                            ? tr("Connect")
-                         : bound || playing             ? tr("Stop")
-                         : udp                          ? tr("Listen")
-                         : source() == Source::Snapshot ? tr("Load snapshot")
-                                                        : tr("Open recording");
-    if (m_connect->text() != caption) {
-        m_connect->setText(caption);
-        m_connect->setFixedWidth(m_connect->fontMetrics().horizontalAdvance(caption) + 24);
-    }
-    if (!sim) {
-        auto text = inputStatus();
-        if (m_binding->currentIndex())
-            text += QStringLiteral("\n") +
-                    (m_mappingName.isEmpty() ? tr("Default point mapping") : tr("Map: %1").arg(m_mappingName));
-        if (m_stream.handTared()) text += QStringLiteral("\n") + tr("Whole-hand zero set");
-        if (m_showStatus->isChecked() && boundArray() && m_stream.packets) {
-            const auto &p = m_stream.regions[m_selectedArray % RegionsPerHand];
-            text += QStringLiteral("\n")+tr("Published %1 µs · last reply %2 µs").arg(m_stream.publishedUs)
-                .arg(p.last.count ? QString::number(p.last.receivedUs) : QStringLiteral("—"));
-            const QString absent = QStringLiteral("—");
-            const auto interval = [&](double q) {
-                return p.intervalsUs.empty() ? absent : QString::number(p.intervalPercentile(q) * .001, 'f', 2);
-            };
-            const auto rate = p.firstUs && p.last.receivedUs > p.firstUs
-                                  ? QString::number(p.advances * 1e6 / (p.last.receivedUs - p.firstUs), 'f', 1)
-                                  : absent;
-            text +=
-                QStringLiteral("\n") + tr("Reply rate %1 Hz · consecutive intervals P95 / P99 / max %2 / %3 / %4 ms")
-                                           .arg(rate, interval(.95), interval(.99), interval(1));
-            text += QStringLiteral("\n") + tr("Duplicate %1 · out of order %2 · restarts %3")
-                                               .arg(m_stream.duplicates)
-                                               .arg(m_stream.unordered)
-                                               .arg(m_stream.restarts);
-        }
-        if (m_inputStatus->text() != text)
-            m_inputStatus->setText(text);
-    }
+    m_connect->setEnabled(!sim && m_binding->currentIndex() > 0 && !bound);
+    m_connect->setToolTip(m_inputError);
+    m_disconnect->setVisible(!sim);
+    m_disconnect->setEnabled(bound);
 }
 
 bool TactileGloveWidget::loadInstallationMap(const QString &path)
@@ -325,10 +281,8 @@ bool TactileGloveWidget::loadInstallationMap(const QString &path)
     InstallationMap next;
     const bool ok = file.open(QIODevice::ReadOnly) && file.size() <= 65536 &&
                     next.load(file.readAll(), m_binding->currentIndex() == 2);
-    if (ok) {
+    if (ok)
         m_mapping = std::move(next);
-        m_mappingName = QFileInfo(path).fileName();
-    }
     m_inputError = ok ? QString() : tr("Invalid map or wrong hand. Check the layout, slot IDs and axes.");
     applySettings();
     return ok;
@@ -339,9 +293,8 @@ ArrayReadings TactileGloveWidget::mappedCurrentReadings(int region) const
     const auto &p = m_stream.regions[region];
     const auto &mapping = m_mapping.regions[region];
     const int jumpLimit = m_jumpLimit->value();
-    const bool optimized = optimizedReadings();
-    if (!p.history.empty() && (optimized || (jumpLimit && p.last.status == 2 && p.history.back().timeUs == p.last.receivedUs)))
-        return mapping.mapSample(p.history, p.history.size() - 1, jumpLimit, optimized);
+    if (jumpLimit && p.last.status == 2 && !p.history.empty() && p.history.back().timeUs == p.last.receivedUs)
+        return mapping.mapSample(p.history, p.history.size() - 1, jumpLimit);
     return mapping.map(p.last.raw);
 }
 
@@ -355,7 +308,6 @@ void TactileGloveWidget::publishHardwareScene()
     std::array<quint64, ArrayCount> times{};
     const auto now = streamNow();
     const auto hand = Hand(m_binding->currentIndex() - 1);
-    const bool optimized = optimizedReadings();
     for (int r = 0; r < RegionsPerHand; ++r) {
         if (!m_mapping.mapped(r) || !m_stream.fresh(r, now))
             continue;
@@ -373,11 +325,10 @@ void TactileGloveWidget::publishHardwareScene()
                 const auto &sample = p.history[i - 1];
                 if (age > ShearWindow::DurationUs || p.last.receivedUs - sample.timeUs > ShearWindow::DurationUs - age)
                     break;
-                // Direction confirmation needs independent replies; a smoothed spike spans several displayed samples.
-                const auto values = !optimized && i == p.history.size() ? raw[a] :
+                const auto values = i == p.history.size() ? raw[a] :
                     m_mapping.regions[r].mapSample(p.history, i - 1, m_jumpLimit->value());
                 window.add(region, values, zero[a], noiseThreshold());
-                if (sample.startsValidRun || (optimized && sample.smoothCount == 1)) break;
+                if (sample.startsSegment && !sample.bridgeFromPrevious) break;
             }
             (*confirmed)[a] = window.confirmed(patchLayout(r).nativeCount, m_shearThreshold->value());
         }
@@ -398,7 +349,7 @@ void TactileGloveWidget::publishHardwareScene()
                 const auto &history = m_stream.regions[r+side].history;
                 const auto index = (*indices)[side];
                 pair[side] = index == history.size() ? raw[a+side] :
-                    m_mapping.regions[r+side].mapSample(history, index, m_jumpLimit->value(), optimized);
+                    m_mapping.regions[r+side].mapSample(history, index, m_jumpLimit->value());
             }
         }
     }

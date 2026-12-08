@@ -1,6 +1,5 @@
 #include "TactileGloveStream.h"
 #include "TactileGloveModel.h"
-#include "TactileGloveReadout.h"
 #include <QtEndian>
 #include <algorithm>
 #include <cmath>
@@ -138,11 +137,10 @@ bool GloveStream::accept(const QByteArray &packet, qint64 now)
         }
         if (v.status==2 && (!last.count || step)) {
             const bool startsValidRun = !state.currentValid;
-            // At most two skipped serial replies may be bridged in the optimized display.
-            const int count = readoutSampleCount(state.history, v.receivedUs, !state.breakNext && step <= 3,
-                                                 [](const GloveSample &sample) { return sample.timeUs; });
+            const bool shortInterval = !state.breakNext && v.receivedUs - last.receivedUs <= 50000;
+            const bool bridge = shortInterval && step > 1 && step <= 3;
             state.currentValid=true;
-            state.history.push_back({v.receivedUs, v.raw, state.breakNext || step > 1, startsValidRun, count});
+            state.history.push_back({v.receivedUs, v.raw, !shortInterval || step > 1, startsValidRun, bridge});
             state.breakNext = false;
         } else if (v.status == 2)
             ++state.reused;

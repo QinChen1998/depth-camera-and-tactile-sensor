@@ -26,7 +26,7 @@ struct GloveSample {
     ArrayReadings readings;
     bool startsSegment;
     bool startsValidRun = false;
-    int smoothCount = 1;
+    bool bridgeFromPrevious = false;
 };
 struct PositionState {
     WirePosition last;
