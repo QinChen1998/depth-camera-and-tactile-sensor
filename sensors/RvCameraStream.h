@@ -86,7 +86,8 @@ public:
   }
   return rectify(small,calibration);
  }
- static QImage prepareHostDepthInput(const QImage &decoded) {
+ static QImage prepareHostDepthInput(const QImage &decoded,const QString &model={}) {
+  if(RvCameraView::isUniDepth(model))return prepareHd(decoded,hdVgaCalibration());
   const auto portrait=prepareHd(decoded,hdVgaCalibration(),RvCameraView::TofPortraitRoi);
   return portrait.scaled(RvCameraView::DepthPro2Portrait.inputSize(),Qt::IgnoreAspectRatio,Qt::SmoothTransformation);
  }

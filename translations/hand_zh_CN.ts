@@ -572,6 +572,8 @@
       <source>Host-assisted inference</source>
       <translation>上位机辅助推理</translation>
     </message>
+    <message><source>Host-assisted inference G</source><translation>上位机辅助推理G</translation></message>
+    <message><source>Host-assisted inference B</source><translation>上位机辅助推理B</translation></message>
     <message>
       <source>Requires saved 16 x 16 ordinary or high accuracy ToF settings with one target and Noise off. Does not change saved sensor settings.</source>
       <translation>要求设备已保存为16×16普通或高精度ToF模式、单目标、Noise关；不会自动改写已保存的传感器参数。</translation>
@@ -731,6 +733,8 @@
     <message><source>%1×%1 ToF high accuracy</source><translation>原生 ToF %1×%1 高精度</translation></message>
     <message><source>Native %1×%1 ToF radial depth and RGB video.</source><translation>原生 %1×%1 ToF 径向深度和 RGB 原视频。</translation></message>
     <message><source>Depth Pro 2-S uses 480×640 RGB and the latest eligible ToF measurement.</source><translation>Depth Pro 2-S 使用 480×640 RGB 和最新的合格 ToF 测量。</translation></message>
+    <message><source>UniDepth V2 uses each eligible ToF measurement once.</source><translation>UniDepth V2 对每次合格的 ToF 测量只校正一次。</translation></message>
+    <message><source>UniDepth V2 reuses the latest eligible ToF measurement.</source><translation>UniDepth V2 在配对时间窗内复用最新的合格 ToF 测量。</translation></message>
   </context>
   <context>
     <name>ImagePresentation</name>
@@ -866,6 +870,7 @@
   </context>
   <context>
     <name>RvAssistDepth</name>
+    <message><source>Cannot prepare the host inference process.</source><translation>无法准备上位机推理进程。</translation></message>
     <message><source>The %1 TensorRT runtime is missing or invalid.</source><translation>%1 的 TensorRT 运行包缺失或无效。</translation></message>
     <message><source>%1 requires a compatible NVIDIA GPU.</source><translation>%1 需要兼容的 NVIDIA GPU。</translation></message>
     <message>

@@ -29,11 +29,14 @@ struct SdkPair {
     double ageMs = 0;
 };
 
-SdkPair selectSdkPair(const std::deque<RvTofFrame> &frames, qint64 rgbNs, qint64 nowNs)
+SdkPair selectSdkPair(const std::deque<RvTofFrame> &frames, qint64 rgbNs, qint64 nowNs,
+                      bool reuseLatest, qint64 lastUsed)
 {
     SdkPair selected;
     for (const auto &frame : frames) {
         const auto &m = frame.metadata;
+        const auto sequence = m["tof_sequence"].toInteger();
+        if (!reuseLatest && sequence <= lastUsed) continue;
         const double boardAge = m["raw_board_age_ms"].toDouble(-1);
         const double roundtrip = m["raw_request_roundtrip_ms"].toDouble(-1);
         const qint64 dispatch = m["raw_host_dispatch_ns"].toString().toLongLong();
@@ -45,7 +48,10 @@ SdkPair selectSdkPair(const std::deque<RvTofFrame> &frames, qint64 rgbNs, qint64
         const double age = (nowNs - sampleNs) / 1e6 + uncertainty;
         const double distance = std::abs(delta) / 1e6 + uncertainty;
         if (age > 1000 || distance > RvTofFrame::FreshRgbPairBudgetMs) continue;
-        if (selected.tof && m["tof_sequence"].toInteger() <= selected.tof->metadata["tof_sequence"].toInteger()) continue;
+        if (selected.tof) {
+            if (reuseLatest && sequence <= selected.tof->metadata["tof_sequence"].toInteger()) continue;
+            if (!reuseLatest && distance >= std::abs(selected.deltaNs) / 1e6 + selected.uncertaintyMs) continue;
+        }
         selected = {&frame, delta, uncertainty, age};
     }
     return selected;
@@ -255,7 +261,8 @@ void RvSessionController::acceptSdkVideo(const QImage &image, quint64 sequence, 
         {"width", 0}, {"height", 0}, {"assist_camera_profile", "wide"},
         {"assist_tof_fov_correction", RvCalibration::Fov}};
 
-    const auto pair = selectSdkPair(m_hdNativeFrames, decodedNs, RvHdVideoStream::nowNs());
+    const auto pair = selectSdkPair(m_hdNativeFrames, decodedNs, RvHdVideoStream::nowNs(),
+                                    assistExperiment() == "B", m_assist->lastPairedTofSequence());
     QByteArray samples;
     if (pair.tof && pair.tof->metadata["tof_timestamp_ns"].toInteger() > pair.deltaNs) {
         const auto &measurement = pair.tof->metadata;

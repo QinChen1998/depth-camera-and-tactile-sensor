@@ -50,6 +50,10 @@ QString applicationRoot() {
     return QCoreApplication::applicationDirPath();
 }
 QString rvAssistModelRoot(const QString &model){
+    if (RvCameraView::isUniDepth(model)) {
+        const auto path = overrideValue("RV_ASSIST_RGB672_VGA_FP16_ROOT");
+        return path.isEmpty() ? QDir(applicationRoot()).filePath("UniDepthRuntimeRgb672VgaFP16RTX") : path;
+    }
     const auto *runtime = RvCameraView::depthPro2Runtime(model);
     if (!runtime) return {};
     const auto path = overrideValue(QLatin1String(runtime->overrideKey));

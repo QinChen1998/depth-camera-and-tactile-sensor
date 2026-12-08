@@ -185,8 +185,10 @@ NativeProjectionSettings::NativeProjectionSettings(const QJsonObject &metadata)
         const auto &view = RvCameraView::DepthPro2Portrait;
         offset = {xy[0].toInt(view.outputWidth), xy[1].toInt(view.outputHeight)};
     }
-    valid = xy.size() == 2 && offset == boundedProjectionOffset(offset)
-        && metadata["assist_host_model"] == QLatin1String(RvCameraView::DepthPro2Model);
+    const auto model=metadata["assist_host_model"].toString();
+    const bool portrait = model == QLatin1String(RvCameraView::DepthPro2Model)
+        || (RvCameraView::isUniDepth(model) && RvCameraView::isPortrait(metadata));
+    valid = xy.size() == 2 && offset == boundedProjectionOffset(offset) && portrait;
 }
 
 NativeProjection projectNativePoint(double radius,int id,const Calibration &cal,

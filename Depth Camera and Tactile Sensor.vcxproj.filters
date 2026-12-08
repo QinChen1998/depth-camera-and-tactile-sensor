@@ -21,6 +21,7 @@
     <ClCompile Include="sensors\ImageDisplaySettings.cpp"/>
     <ClCompile Include="sensors\RtspCameraPage.cpp"/>
     <ClCompile Include="sensors\RvAssistDepth.cpp"/>
+    <ClCompile Include="sensors\RvUniDepthWorker.cpp"/>
     <ClCompile Include="sensors\RvAssistFusion.cpp"/>
     <ClCompile Include="sensors\RvInferenceRuntime.cpp"/>
     <ClInclude Include="sensors\RvInferenceRuntime.h"/>
