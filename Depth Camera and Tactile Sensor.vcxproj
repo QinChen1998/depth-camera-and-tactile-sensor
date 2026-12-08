@@ -198,6 +198,7 @@
     <QtRcc Include="Component_tactile.qrc"/>
   </ItemGroup>
   <ItemGroup Condition="'$(DctsEdition)' == 'Normal'">
+    <ClCompile Include="sensors\RvUniDepthWorker.cpp"/>
     <ClCompile Include="sensors\TactileGloveCanvas.cpp"/>
     <ClCompile Include="sensors\TactileGloveCoverage.cpp"/>
     <ClCompile Include="sensors\TactileGloveHeatmap.cpp"/>

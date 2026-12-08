@@ -3,6 +3,7 @@
 #include <QtCore/QObject>
 #include <QtCore/QByteArray>
 #include <QtCore/QElapsedTimer>
+#include <QtCore/QHash>
 #include <QtCore/QJsonObject>
 #include <QtCore/QPointer>
 #include <QtCore/QPoint>
@@ -73,8 +74,11 @@ public:
     QString depthInfoText() const { return m_depthInfoText; }
     quint64 presentationEpoch() const {return m_presentationEpoch;}
     bool assistDepthEnabled() const;
-    bool hostHdAssist() const {return m_hostAssistSelected&&m_dtofMode==RvDtofCandidates::Native48&&m_config.cameraWidth==2304;}
+    bool hostHdAssist() const {return !m_hostAssistScheme.isEmpty()&&m_dtofMode==RvDtofCandidates::Native48&&m_config.cameraWidth==2304;}
     static constexpr char HostAssistImagingScheme[]="host_assisted_depth";
+    static constexpr char GlobalRgbImagingScheme[]="host_unidepth_rgb672_vga_fp16_tof48_g";
+    static constexpr char ReuseLatestTofImagingScheme[]="host_unidepth_rgb672_vga_fp16_tof48_b";
+    static QString hostModelForImagingScheme(const QString &scheme);
     static constexpr char Native48ExtendedIntegrationScheme[]="board_native_tof48_1200k";
     static constexpr char Native48HighAccuracy1200KScheme[]="board_native_tof48_high_accuracy_1200k";
     bool native48ExtendedIntegration() const { return m_native48ExtendedIntegration; }
@@ -87,7 +91,7 @@ public:
     int assistInputRotationDegrees() const;
     QString assistHostModel() const;
     QString currentImagingScheme() const;
-    QString hostInferencePreflightError() const;
+    QString hostInferencePreflightError(const QString &scheme={}) const;
     QString assistDepthInfoText() const {return m_assistInfo;}
     int assistLoadingState() const {return m_assistLoadingState;}
     bool imagingSwitchActive() const {return m_imagingSwitchActive;}
@@ -228,7 +232,7 @@ private:
     AutomaticConnectionStage m_automaticConnectionStage = AutomaticConnectionStage::Idle;
     quint64 m_stopRevision=0;
     int m_dtofMode=-1;
-    QString m_hostInferenceStartupError;
+    QHash<QString, QString> m_hostInferenceStartupErrors;
     bool m_native48ExtendedIntegration=false;
     RvDtofCandidates::Settings m_dtofSettings;
     QString m_dtofOptions,m_dtofToken;
@@ -280,7 +284,8 @@ private:
     quint64 m_presentationEpoch = 0;
     bool m_transitioning = false;
     bool m_imagingSwitchActive=false,m_imagingSwitchBoardRestart=false;
-    bool m_hostAssistSelected=false,m_monocularDisplay=false;
+    QString m_hostAssistScheme;
+    bool m_monocularDisplay=false;
     int m_imagingSwitchEstimateMs=0;
     QString m_imagingSwitchScheme;
     QElapsedTimer m_imagingSwitchClock;

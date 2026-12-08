@@ -116,6 +116,14 @@ void configureSettings(const QString &directory,bool seedDefaults,bool importOri
 
 int main(int argc,char **argv)
 {
+#ifndef DCTS_CUSTOMER_BUILD
+    if (argc>1 && std::strcmp(argv[1], "--rv-unidepth-worker")==0) {
+        QCoreApplication app(argc, argv);
+        const auto args=app.arguments();
+        extern int runRvUniDepthWorker(const QString &root, const QString &token);
+        return args.size()==4 ? runRvUniDepthWorker(args[2], args[3]) : 3;
+    }
+#endif
     if (AppEdition::imagingSchemes().isEmpty()) {
         qWarning("The application edition has no imaging schemes.");
         return 3;

@@ -5,7 +5,9 @@
 #include <QtCore/QTimer>
 #include <QtCore/QPoint>
 #include <QtGui/QImage>
+#include <memory>
 class QElapsedTimer;
+class QTemporaryDir;
 
 // Optional native computation process. Receives paired snapshots from the one
 // RV session; it never opens a camera, connects to the board or controls motion.
@@ -15,6 +17,7 @@ public:
     explicit RvAssistDepth(QObject *parent=nullptr);
     ~RvAssistDepth() override;
     void setEnabled(bool enabled);
+    void setHostModel(const QString &model);
     void cancel(const QString &reason);
     void submitHd(const QImage &rectifiedPreview,const QJsonObject &source,quint64 epoch,const QByteArray &nativeSamples={},const QByteArray &planarInput={});
     // Pure conversion; safe on the bounded RGB preparation worker.
@@ -27,6 +30,7 @@ public:
     int inputRotationDegrees() const {return m_inputRotation;}
     bool enabled() const {return m_enabled;}
     bool failed() const {return m_failed;}
+    qint64 lastPairedTofSequence() const {return qint64(m_lastHdTofSequence);}
 signals:
     void inferenceUnavailable(const QString &explanation,const QString &detail,bool initializationFailed);
     void loadingStateChanged(int state); // 0 stopped/failed, 1 loading, 2 ready
@@ -43,10 +47,11 @@ private:
     void sendLatest();
     void readOutput();
     bool acceptResponse(const QJsonObject &response,const QByteArray &depth,QElapsedTimer &responseClock);
-    RvAssistFusion::Result correctDepthPro2(const QByteArray &depth,Input &current,QJsonObject &metadata,QByteArray &diagnostic);
+    RvAssistFusion::Result correctDepth(const QByteArray &depth,Input &current,QJsonObject &metadata,QByteArray &diagnostic);
     void handleTimeout();
     void fail(const QString &reason);
-    QString m_token;
+    QString m_hostModel,m_token;
+    std::unique_ptr<QTemporaryDir> m_uniDepthWorkerDirectory;
     QProcess m_process;
     QTimer m_timeout;
     QByteArray m_buffer,m_stderr;
@@ -56,7 +61,7 @@ private:
     qint64 m_lastHdTofTimestampNs=0;
     QByteArray m_lastHdTofSamples;
     QJsonObject m_lastHdTofContext;
-    RvAssistFusion::ScaleContinuity m_depthPro2Scale;
+    RvAssistFusion::ScaleContinuity m_scale;
     QPoint m_projectionOffset;
     QJsonObject m_dropReasons;
     double m_lastGuiPublishMs=0;

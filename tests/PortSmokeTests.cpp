@@ -2339,6 +2339,8 @@ int runPortSmokeTests(SensorMainWindow &window,LanguageManager &language,const Q
     auto *models=window.findChild<QComboBox *>("rvDepthModel");
     const QString visibleHostModel=QLatin1String(RvCameraView::DepthPro2Model);
     const QString visibleHostScheme=QLatin1String(RvSessionController::HostAssistImagingScheme);
+    const QString uniDepthG=QLatin1String(RvSessionController::GlobalRgbImagingScheme);
+    const QString uniDepthB=QLatin1String(RvSessionController::ReuseLatestTofImagingScheme);
     if (AppEdition::Customer) {
         const QString ordinary=QLatin1String(RvSessionController::Native48ExtendedIntegrationScheme);
         const QString high=QLatin1String(RvSessionController::Native48HighAccuracy1200KScheme);
@@ -2369,7 +2371,7 @@ int runPortSmokeTests(SensorMainWindow &window,LanguageManager &language,const Q
 
         session->selectImagingScheme(high, {});
         bool rejected=session->currentImagingScheme()==high;
-        QStringList excluded{visibleHostScheme};
+        QStringList excluded{visibleHostScheme,uniDepthG,uniDepthB};
         for (const auto &preset : RvDtofCandidates::SensorDepthPresets)
             excluded.append(QLatin1String(preset.id));
         for (const auto &scheme : excluded) {
@@ -2420,11 +2422,12 @@ int runPortSmokeTests(SensorMainWindow &window,LanguageManager &language,const Q
         out<<"RESULT "<<(pass?"PASS":"FAIL")<<Qt::endl;
         return pass?0:1;
     }
-    check("EXACT_IMAGING_SCHEMES",models&&models->count()==7&&models->itemData(0)==visibleHostScheme
-        &&models->itemData(1)==QLatin1String(RvSessionController::Native48ExtendedIntegrationScheme)
-        &&models->itemData(2)==QLatin1String(RvSessionController::Native48HighAccuracy1200KScheme)
-        &&models->itemData(3)=="board_native_tof8"&&models->itemData(4)=="board_native_tof8_high_accuracy"
-        &&models->itemData(5)=="board_native_tof16"&&models->itemData(6)=="board_native_tof16_high_accuracy");
+    check("EXACT_IMAGING_SCHEMES",models&&models->count()==9&&models->itemData(0)==visibleHostScheme
+        &&models->itemData(1)==uniDepthG&&models->itemData(2)==uniDepthB
+        &&models->itemData(3)==QLatin1String(RvSessionController::Native48ExtendedIntegrationScheme)
+        &&models->itemData(4)==QLatin1String(RvSessionController::Native48HighAccuracy1200KScheme)
+        &&models->itemData(5)=="board_native_tof8"&&models->itemData(6)=="board_native_tof8_high_accuracy"
+        &&models->itemData(7)=="board_native_tof16"&&models->itemData(8)=="board_native_tof16_high_accuracy");
     check("OTHER_IMAGING_SCHEMES_ABSENT",models
         &&models->findData("host_unidepth_wide_576_fp16_tof16")==-1
         &&models->findData("board_litesr_near_full_host_contour_hd")==-1
@@ -3533,12 +3536,31 @@ int runPortSmokeTests(SensorMainWindow &window,LanguageManager &language,const Q
         };
         check("B_PAIRS_LATEST_ELIGIBLE_TOF_BY_CAPTURE_TIME",selectedSequence()==3);
     }
-    for(const auto *old:{"host_unidepth_rgb672_vga_fp16_tof48_g","host_unidepth_rgb672_vga_fp16_tof48_b",
-                         "host_depthpro2_s_vga_fp16","host_depthpro2_s_vga_fp16_reuse_tof"}){
+    for(const auto *old:{"host_depthpro2_s_vga_fp16","host_depthpro2_s_vga_fp16_reuse_tof"}){
         QSettings().setValue("depth/imagingScheme",QLatin1String(old));
         RvSessionController reopened;
         check(QString("OLD_ASSISTED_SCHEME_MIGRATES_")+QLatin1String(old),
               reopened.currentImagingScheme()==visibleHostScheme&&reopened.assistExperiment()=="B");
+    }
+    {
+        const auto model=QLatin1String(RvCameraView::UniDepthVgaNative48);
+        const auto available=session->hostInferencePreflightError(uniDepthG).isEmpty();
+        for(const auto &scheme : {uniDepthG,uniDepthB}) {
+            const auto expectedExperiment=scheme==uniDepthG?QStringLiteral("G"):QStringLiteral("B");
+            const auto item=models->model()->index(models->findData(scheme),0);
+            check("UNIDEPTH_MENU_AVAILABLE_"+scheme, item.isValid()
+                && item.flags().testFlag(Qt::ItemIsEnabled)==available);
+            QSettings().setValue("depth/imagingScheme",scheme);
+            RvSessionController reopened;
+            check("UNIDEPTH_SCHEME_PERSISTS_"+scheme, QSettings().value("depth/imagingScheme")==scheme
+                && reopened.currentImagingScheme()==(available?scheme:ordinaryScheme)
+                && reopened.assistDepthEnabled()==available
+                && (!available||(reopened.assistHostModel()==model&&reopened.assistExperiment()==expectedExperiment)));
+            session->selectImagingScheme(scheme,{});
+            check("UNIDEPTH_SELECTION_"+scheme, session->currentImagingScheme()==(available?scheme:visibleHostScheme)
+                && (!available||(session->assistHostModel()==model&&session->assistExperiment()==expectedExperiment)));
+        }
+        session->selectImagingScheme(visibleHostScheme,{});
     }
     for(const auto *id:{"unidepth","unidepth_wide","unidepth_wide_576","unidepth_wide_576_fp16","unidepth_wide_576_fp16_tof16","colorsr_rgb","colorsr_nv12","depthor_v3_fp32","depthor_v3_fp16","depthor_v3_int8"})
         check(QString("REMOVED_MODEL_REJECTED_")+id,!RvAssistDepth::hostModelAvailable(id)&&RuntimeDiscovery::rvAssistModelRoot(id).isEmpty());
@@ -3585,10 +3607,11 @@ int runPortSmokeTests(SensorMainWindow &window,LanguageManager &language,const Q
     check("ABOUT_BRANDING",aboutDialog && aboutDialog->windowTitle()==QStringLiteral("关于")
         && aboutName && aboutVersion && aboutLogo && !window.windowIcon().isNull());
     if(aboutDialog)aboutDialog->reject();
-    check("CHINESE_IMAGING_SCHEMES",models&&models->count()==7&&models->itemText(0)==QStringLiteral("上位机辅助推理")
-        &&models->itemText(1)==QStringLiteral("板端推理")&&models->itemText(2)==QStringLiteral("板端推理高精度")
-        &&models->itemText(3)==QStringLiteral("原生 ToF 8×8 普通")&&models->itemText(4)==QStringLiteral("原生 ToF 8×8 高精度")
-        &&models->itemText(5)==QStringLiteral("原生 ToF 16×16 普通")&&models->itemText(6)==QStringLiteral("原生 ToF 16×16 高精度"));
+    check("CHINESE_IMAGING_SCHEMES",models&&models->count()==9&&models->itemText(0)==QStringLiteral("上位机辅助推理")
+        &&models->itemText(1)==QStringLiteral("上位机辅助推理G")&&models->itemText(2)==QStringLiteral("上位机辅助推理B")
+        &&models->itemText(3)==QStringLiteral("板端推理")&&models->itemText(4)==QStringLiteral("板端推理高精度")
+        &&models->itemText(5)==QStringLiteral("原生 ToF 8×8 普通")&&models->itemText(6)==QStringLiteral("原生 ToF 8×8 高精度")
+        &&models->itemText(7)==QStringLiteral("原生 ToF 16×16 普通")&&models->itemText(8)==QStringLiteral("原生 ToF 16×16 高精度"));
     check("CHINESE_SHARED_CONTROL_LABELS",controlsPresent&&depthStart->text()==cameraStart->text()
         &&depthStop->text()==cameraStop->text()&&depthReconnect->text()==cameraReconnect->text());
     check("CHINESE_IMAGING_SCHEME_TOOLTIP",models&&models->toolTip()==QString::fromUtf8("选择深度图和原视频共享会话的成像方案。"));
@@ -3975,10 +3998,11 @@ int runPortSmokeTests(SensorMainWindow &window,LanguageManager &language,const Q
     language.setLanguage(LanguageManager::Language::English);settle(100);
     check("ENGLISH_WINDOW",window.windowTitle()==QStringLiteral("触想工作台（内测版）"));
     check("ENGLISH_ABOUT_MENU",about && about->text()=="About");
-    check("ENGLISH_IMAGING_SCHEMES",models&&models->count()==7&&models->itemText(0)=="Host-assisted inference"
-        &&models->itemText(1)=="Board inference"&&models->itemText(2)=="Board inference high accuracy"
-        &&models->itemText(3)==QStringLiteral("8×8 ToF standard")&&models->itemText(4)==QStringLiteral("8×8 ToF high accuracy")
-        &&models->itemText(5)==QStringLiteral("16×16 ToF standard")&&models->itemText(6)==QStringLiteral("16×16 ToF high accuracy"));
+    check("ENGLISH_IMAGING_SCHEMES",models&&models->count()==9&&models->itemText(0)=="Host-assisted inference"
+        &&models->itemText(1)=="Host-assisted inference G"&&models->itemText(2)=="Host-assisted inference B"
+        &&models->itemText(3)=="Board inference"&&models->itemText(4)=="Board inference high accuracy"
+        &&models->itemText(5)==QStringLiteral("8×8 ToF standard")&&models->itemText(6)==QStringLiteral("8×8 ToF high accuracy")
+        &&models->itemText(7)==QStringLiteral("16×16 ToF standard")&&models->itemText(8)==QStringLiteral("16×16 ToF high accuracy"));
     check("ENGLISH_IMAGING_SCHEME_TOOLTIP",models&&models->toolTip()=="Select the imaging scheme for the shared depth and camera session.");
     {
         QSettings settings;

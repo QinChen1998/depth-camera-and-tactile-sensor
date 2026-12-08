@@ -318,7 +318,8 @@ struct RvSessionController::HdPreparer {
             try{
                 result.input.source["host_hd_prepare_queue_ms"]=(RvHdVideoStream::nowNs()-result.input.queuedNs)/1e6;
                 QElapsedTimer clock;clock.start();
-                result.preview=RvCameraStream::prepareHostDepthInput(result.input.image);
+                result.preview=RvCameraStream::prepareHostDepthInput(result.input.image,
+                    result.input.source["assist_host_model"].toString());
                 result.input.source["host_hd_prepare_ms"]=clock.nsecsElapsed()/1e6;
                 clock.restart();result.planar=RvAssistDepth::preparePlanarInput(result.preview);
                 result.input.source["assist_input_prepare_ms"]=clock.nsecsElapsed()/1e6;
@@ -362,12 +363,13 @@ RvSessionController::RvSessionController(QObject *parent,const QString &deviceSt
     settings.setValue("depth/imagingScheme", storedScheme);
     const auto *preset=nativeDepthPreset(storedScheme);
     const auto *sensorPreset=RvDtofCandidates::sensorDepthPreset(storedScheme);
-    if (!sensorPreset && !preset && !hostInferencePreflightError().isEmpty())
-        preset = &NativeDepthPresets[0];
+    if (!AppEdition::Customer && !sensorPreset && !preset) {
+        if (hostInferencePreflightError(storedScheme).isEmpty()) m_hostAssistScheme=storedScheme;
+        else preset=&NativeDepthPresets[0];
+    }
     for(const auto *key:{"depth/hostModel","depth/uniDepthExperiment","depth/boardLiteSrHostContourEnabled",
                          "depth/boardLiteSrHostHoleMode","depth/boardLiteSrHostOutliers"})settings.remove(key);
     m_config.cameraWidth=2304;
-    m_hostAssistSelected=!AppEdition::Customer&&!sensorPreset&&!preset;
     m_dtofMode=sensorPreset?sensorPreset->mode:preset?preset->mode:RvDtofCandidates::Native48;
     m_native48ExtendedIntegration=preset!=nullptr;
     m_dtofOptions=nativeCaptureOptions(m_dtofSettings);
@@ -520,12 +522,13 @@ RvSessionController::RvSessionController(QObject *parent,const QString &deviceSt
             [this](const QString &explanation, const QString &detail, bool initializationFailed) {
         if (m_destroying) return;
         if (initializationFailed && hostHdAssist() && usesDepthSdk()) {
-            m_hostInferenceStartupError = detail.isEmpty() ? explanation : explanation + '\n' + detail;
+            m_hostInferenceStartupErrors.insert(assistHostModel(), detail.isEmpty() ? explanation : explanation + '\n' + detail);
             if (fallBackToBoardDepth()) return;
         }
         emit hostInferenceUnavailable(explanation, detail);
     });
     m_assist->setInputRotationDegrees(effectiveHostInputRotation(m_device));
+    m_assist->setHostModel(assistHostModel());
     m_assist->setEnabled(hostHdAssist());
     connect(m_assist,&RvAssistDepth::loadingStateChanged,this,[this](int state){
         if(m_destroying)return;m_assistLoadingState=state;emit assistStateChanged();
@@ -562,10 +565,9 @@ RvSessionController::RvSessionController(QObject *parent,const QString &deviceSt
             ||!hostHdAssist()||metadata["generation"]!=m_currentMetadata["generation"]
             ||metadata["boot_id"]!=m_currentMetadata["boot_id"]
             ||metadata["assist_input_rotation_degrees"].toInt(-1)!=assistInputRotationDegrees()
-            ||metadata.value("assist_experiment").toString()!=assistExperiment()
+            ||metadata["assist_host_model"]!=assistHostModel()||metadata["assist_experiment"]!=assistExperiment()
             ||metadata["frame_id"].toDouble()>m_currentMetadata["frame_id"].toDouble()
             ||metadata["frame_id"].toDouble()<=m_lastAssistFrame)return;
-        if(m_imagingSwitchActive&&metadata["assist_host_model"]!=assistHostModel())return;
         const RvAssistFusion::NativeProjectionSettings projection(metadata);
         if (!projection.valid || projection.offset != tofProjectionOffset()) return;
         m_lastAssistFrame=metadata["frame_id"].toDouble();
@@ -852,13 +854,27 @@ QImage RvSessionController::cameraInCalibrationFrame(const QImage &image) const 
     return m_device.calibration==QLatin1String(RvCalibration::Id)?image:RvCameraStream::correctCameraMounting(image,m_device.cameraMountRotation);
 }
 int RvSessionController::assistInputRotationDegrees() const {return m_assist?m_assist->inputRotationDegrees():180;}
-QString RvSessionController::assistHostModel() const {return QLatin1String(RvCameraView::DepthPro2Model);}
-QString RvSessionController::hostInferencePreflightError() const
+QString RvSessionController::hostModelForImagingScheme(const QString &scheme)
 {
-    return m_hostInferenceStartupError.isEmpty() ? RvAssistDepth::preflightError(assistHostModel())
-                                                  : m_hostInferenceStartupError;
+    if (scheme == QLatin1String(GlobalRgbImagingScheme) || scheme == QLatin1String(ReuseLatestTofImagingScheme))
+        return QLatin1String(RvCameraView::UniDepthVgaNative48);
+    if (scheme == QLatin1String(HostAssistImagingScheme)) return QLatin1String(RvCameraView::DepthPro2Model);
+    return {};
 }
-QString RvSessionController::assistExperiment() const {return QStringLiteral("B");}
+QString RvSessionController::assistHostModel() const
+{
+    return hostModelForImagingScheme(m_hostAssistScheme.isEmpty()?QLatin1String(HostAssistImagingScheme):m_hostAssistScheme);
+}
+QString RvSessionController::hostInferencePreflightError(const QString &scheme) const
+{
+    const auto model = scheme.isEmpty() ? assistHostModel() : hostModelForImagingScheme(scheme);
+    const auto startupError = m_hostInferenceStartupErrors.constFind(model);
+    return startupError != m_hostInferenceStartupErrors.constEnd() ? startupError.value() : RvAssistDepth::preflightError(model);
+}
+QString RvSessionController::assistExperiment() const
+{
+    return m_hostAssistScheme == QLatin1String(GlobalRgbImagingScheme) ? QStringLiteral("G") : QStringLiteral("B");
+}
 void RvSessionController::setAssistDepthEnabled(bool enabled)
 {
     if(m_destroying||!m_assist)return;
@@ -888,7 +904,7 @@ bool RvSessionController::applyDtofCandidate(int mode,const RvDtofCandidates::Se
     m_dtofMode=mode;m_dtofOptions=options;m_dtofSettings=settings;m_dtofReceipt={};
     m_native48ExtendedIntegration=false;
     if(mode>=0){m_config.cameraWidth=2304;m_config.depthWidth=144;m_config.location="none";m_config.method="none";m_streamUrl=m_device.streamUrl();}
-    m_hostAssistSelected=false;
+    m_hostAssistScheme.clear();
     setAssistDepthEnabled(false);
     emit dtofCandidateSelectionChanged();
     emit configurationChanged();
@@ -905,7 +921,7 @@ void RvSessionController::setDepthModel(const QString &model)
     candidate.model = model;
     if (!controlledSource() || !validConfiguration(candidate)) { rejectConfiguration(); return; }
     if(m_dtofMode>=0){
-        m_hostAssistSelected=false;
+        m_hostAssistScheme.clear();
         m_dtofMode=-1;m_native48ExtendedIntegration=false;m_dtofReceipt={};
         setAssistDepthEnabled(false);
         emit dtofCandidateSelectionChanged();
@@ -920,7 +936,7 @@ bool RvSessionController::selectNativeDepth(const char *scheme, int mode, const 
                                           bool rememberSelection)
 {
     const bool extendedIntegration = mode == RvDtofCandidates::Native48 || mode == RvDtofCandidates::Native48HighAccuracy;
-    const bool alreadySelected = m_dtofMode == mode && !m_hostAssistSelected
+    const bool alreadySelected = m_dtofMode == mode && m_hostAssistScheme.isEmpty()
         && m_native48ExtendedIntegration == extendedIntegration;
     const bool sdk = usesDepthSdk();
     if (!alreadySelected && m_sdk && !m_sdk->setMode(RvDtofCandidates::sdkMode(mode))) {
@@ -931,7 +947,7 @@ bool RvSessionController::selectNativeDepth(const char *scheme, int mode, const 
     if (alreadySelected) return true;
 
     if (!m_userStopped) beginImagingSwitch(QLatin1String(scheme), !sdk || m_dtofMode != mode);
-    m_hostAssistSelected = false;
+    m_hostAssistScheme.clear();
     m_assist->setEnabled(false);
     setMonocularDisplay(false);
     m_dtofMode = mode;
@@ -960,7 +976,7 @@ void RvSessionController::selectImagingScheme(const QString& scheme,const RvDtof
     const auto *sensorPreset=RvDtofCandidates::sensorDepthPreset(scheme);
     const auto canonical = preset ? QString(QLatin1String(preset->id)) : scheme;
     if (!AppEdition::imagingSchemes().contains(canonical)
-        || (!sensorPreset && !preset && (AppEdition::Customer || scheme != QLatin1String(HostAssistImagingScheme)))) return;
+        || (!sensorPreset && !preset && (AppEdition::Customer || hostModelForImagingScheme(scheme).isEmpty()))) return;
     if(m_destroying||busy()||automaticConnecting()||m_imagingSwitchActive||!controlledSource())return;
     if (sensorPreset) {
         selectNativeDepth(sensorPreset->id, sensorPreset->mode, settings, true);
@@ -970,13 +986,13 @@ void RvSessionController::selectImagingScheme(const QString& scheme,const RvDtof
         selectNativeDepth(preset->id, preset->mode, settings, true);
         return;
     }
-    if (!hostInferencePreflightError().isEmpty()) {
-        if (hostHdAssist()) fallBackToBoardDepth();
+    if (!hostInferencePreflightError(scheme).isEmpty()) {
+        if (currentImagingScheme() == scheme) fallBackToBoardDepth();
         else emit configurationChanged();
         return;
     }
     const auto options = nativeCaptureOptions(settings);
-    if (hostHdAssist() && m_dtofOptions == options && assistDepthEnabled() && !m_assist->failed()) return;
+    if (currentImagingScheme() == scheme && m_dtofOptions == options && assistDepthEnabled() && !m_assist->failed()) return;
 
     const bool sdk = usesDepthSdk();
     const bool boardRestart = !sdk || m_dtofMode != RvDtofCandidates::Native48;
@@ -986,7 +1002,7 @@ void RvSessionController::selectImagingScheme(const QString& scheme,const RvDtof
     }
     if (!m_userStopped) beginImagingSwitch(scheme, boardRestart);
     QSettings().setValue("depth/imagingScheme", scheme);
-    m_hostAssistSelected = true;
+    m_hostAssistScheme = scheme;
     m_native48ExtendedIntegration = false;
     m_dtofMode = RvDtofCandidates::Native48;
     m_dtofOptions = options;
@@ -995,6 +1011,7 @@ void RvSessionController::selectImagingScheme(const QString& scheme,const RvDtof
     m_config = withCameraWidth(2304);
     if (!sdk) m_streamUrl = m_device.streamUrl();
     m_assist->setEnabled(false);
+    m_assist->setHostModel(assistHostModel());
     m_assist->setEnabled(true);
     if (sdk) resetSdkPresentation(tr("Waiting for the selected host depth frames..."));
     emit dtofCandidateSelectionChanged();
@@ -1004,7 +1021,7 @@ void RvSessionController::selectImagingScheme(const QString& scheme,const RvDtof
 
 QString RvSessionController::currentImagingScheme() const
 {
-    if (hostHdAssist()) return QLatin1String(HostAssistImagingScheme);
+    if (hostHdAssist()) return m_hostAssistScheme;
     for(const auto &preset:NativeDepthPresets)
         if(preset.mode==m_dtofMode&&m_native48ExtendedIntegration)return QLatin1String(preset.id);
     if(m_dtofMode>=0)return RvDtofCandidates::name(m_dtofMode);
@@ -1813,6 +1830,7 @@ void RvSessionController::prepareHostHdFrame(const QImage &image,const QJsonObje
     if(!m_hdPreparer)m_hdPreparer=std::make_unique<HdPreparer>(this);
     const auto now=RvHdVideoStream::nowNs();auto paired=source;
     paired["assist_host_model"]=assistHostModel();
+    paired["imaging_scheme"]=currentImagingScheme();
     paired["host_pair_enqueued_ms"]=double(now/1000000);
     m_hdPreparer->submit({image,paired,native,epoch,now});
 }

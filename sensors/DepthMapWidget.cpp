@@ -476,6 +476,8 @@ void DepthMapWidget::retranslateUi()
         if (index >= 0) m_rvModel->setItemText(index,text);
     };
     label(RvSessionController::HostAssistImagingScheme,tr("Host-assisted inference"));
+    label(RvSessionController::GlobalRgbImagingScheme,tr("Host-assisted inference G"));
+    label(RvSessionController::ReuseLatestTofImagingScheme,tr("Host-assisted inference B"));
     label(RvSessionController::Native48ExtendedIntegrationScheme,tr("Board inference"));
     label(RvSessionController::Native48HighAccuracy1200KScheme,tr("Board inference high accuracy"));
     for (const auto &preset : RvDtofCandidates::SensorDepthPresets)
@@ -726,11 +728,14 @@ void DepthMapWidget::syncSessionControls()
                 items->item(i)->setToolTip(tooltip);
             }
             else{
-                const auto error=m_session?m_session->hostInferencePreflightError():QString();
+                const auto error=m_session?m_session->hostInferencePreflightError(id):QString();
                 items->item(i)->setEnabled(offerAssist&&error.isEmpty());
-                const auto tooltip=error.isEmpty()?tr("Depth Pro 2-S uses 480×640 RGB and the latest eligible ToF measurement.")
-                    :error;
-                items->item(i)->setToolTip(tooltip);
+                QString description = tr("Depth Pro 2-S uses 480×640 RGB and the latest eligible ToF measurement.");
+                if (id == QLatin1String(RvSessionController::GlobalRgbImagingScheme))
+                    description = tr("UniDepth V2 uses each eligible ToF measurement once.");
+                else if (id == QLatin1String(RvSessionController::ReuseLatestTofImagingScheme))
+                    description = tr("UniDepth V2 reuses the latest eligible ToF measurement.");
+                items->item(i)->setToolTip(error.isEmpty() ? description : error);
             }
         }
     }

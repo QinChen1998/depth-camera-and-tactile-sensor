@@ -10,6 +10,7 @@
 #include "../sensors/RvCameraView.h"
 #include "../sensors/RvAssistFusion.h"
 #include "../sensors/RvDepthDiagnostic.h"
+#include "../sensors/RvInferenceRuntime.h"
 #include "../sensors/DepthSdkClient.h"
 #include "../sensors/RvDeviceManagerDialog.h"
 #include "../sensors/SceneInstanceBuffer.h"
@@ -341,10 +342,9 @@ static int runHostLiveValidation(SensorMainWindow &window,const QString &path,bo
     auto *s=window.session();auto *sdk=s->depthSdk();
     QJsonObject report{{"passed",false},{"images_saved",false},{"measurement_arrays_saved",false},{"saved_sensor_settings_written",false}};
     const auto diagnosticDirectory=thermalOnly?QString():qEnvironmentVariable("DCTS_HOST_DIAGNOSTIC_DIRECTORY");
-    const QString hostModel=QLatin1String(RvCameraView::DepthPro2Model);
-    const auto &runtime=RvCameraView::DepthPro2SRuntime;
-    const auto executionDevice=QLatin1String(RvCameraView::DepthPro2Backend);
-    const auto backend=executionDevice;
+    const bool uniDepth=!thermalOnly&&qEnvironmentVariable("DCTS_LIVE_UNIDEPTH")=="1";
+    const auto executionDevice=QLatin1String(uniDepth?RvInferenceRuntime::UniDepthRtxDevice:RvCameraView::DepthPro2Backend);
+    const auto backend=QLatin1String(uniDepth?RvInferenceRuntime::UniDepthRtxBackend:RvCameraView::DepthPro2Backend);
     report["execution_device"]=executionDevice;
     if(thermalOnly){report["thermal_only"]=true;report["measurement_seconds"]=600;report["sample_interval_seconds"]=1;}
     if(qEnvironmentVariable("DCTS_LIVE_ENABLE")!="1"||s->deviceProfile().serial!=qEnvironmentVariable("DCTS_LIVE_SERIAL")||qEnvironmentVariable("RV_TEST_OFFLINE_ONLY")=="1")return 3;
@@ -362,12 +362,16 @@ static int runHostLiveValidation(SensorMainWindow &window,const QString &path,bo
     QJsonArray runs;bool success=true;QString previousGeneration;
     QFile journal(path+".progress.jsonl");if(!journal.open(QIODevice::WriteOnly|QIODevice::Truncate))return 3;
     const auto progress=[&](QJsonObject o){o["unix_ms"]=QDateTime::currentMSecsSinceEpoch();journal.write(QJsonDocument(o).toJson(QJsonDocument::Compact)+'\n');journal.flush();};
-    const QStringList sequence{QLatin1String(RvSessionController::HostAssistImagingScheme)};
+    const QString g=QLatin1String(RvSessionController::GlobalRgbImagingScheme);
+    const QString b=QLatin1String(RvSessionController::ReuseLatestTofImagingScheme);
+    const QStringList sequence=uniDepth?QStringList{g,b}:QStringList{QLatin1String(RvSessionController::HostAssistImagingScheme)};
     int stage=0;
     for(const auto &scheme:sequence){
         constexpr bool onHost=true,depthOnly=false;
         constexpr int mode=RvCaptureContract::Native48;
-        const QString experiment=QStringLiteral("B");
+        const QString experiment=scheme==g?QStringLiteral("G"):QStringLiteral("B");
+        const auto hostModel=RvSessionController::hostModelForImagingScheme(scheme);
+        const auto &input=RvCameraView::profile(hostModel);
         const auto &profile=RvCameraView::outputProfile(hostModel);
         const int width=onHost?profile.outputWidth:384,height=onHost?profile.outputHeight:256;
         auto *canvas=host;QObject context;
@@ -377,7 +381,7 @@ static int runHostLiveValidation(SensorMainWindow &window,const QString &path,bo
         QString error,generation; qint64 lastId=-1,lastPaint=-1;QJsonObject last;QVector<double> npu,contour,compute,sourcePublish;QJsonArray windows;
         RvDepthDiagnostic::Snapshot pairedDiagnostic,heldDiagnostic;
         int info10=0;double firstPublish=-1,lastPublish=-1,firstCount=0,lastCount=0;
-        qint64 nativeSequence=0,nativeTimestamp=0;
+        qint64 nativeSequence=0,nativeTimestamp=0,lastPairedSequence=0;
         const auto fail=[&](const QString &why){invalid=true;error=why;};
         const auto accept=[&](const QByteArray &bytes,const QJsonObject &m){
             if(s->dtofCandidateMode()!=mode||(!onHost&&m["candidate_mode"]!=mode))return;
@@ -386,9 +390,10 @@ static int runHostLiveValidation(SensorMainWindow &window,const QString &path,bo
             generation=g;lastId=id;
             if(bytes.size()!=width*height*4||m["width"]!=width||m["height"]!=height){fail("Wrong output shape");return;}
             if(onHost&&(m["assist_host_model"]!=hostModel||m["assist_experiment"]!=experiment||!RvCameraView::validOutputGrid(m)||m["assist_output_restored_to_calibrated_grid"]!=true)){fail("Host inference grid or identity mismatch");return;}
-            const bool graphMatches=m["assist_engine_sha256"]==QLatin1String(runtime.engineSha)
-                &&m["assist_graph_sha256"]==QLatin1String(profile.graphSha)&&m["assist_precision"]=="fp16"
-                &&m["rgb_width"]==profile.inputWidth&&m["rgb_height"]==profile.inputHeight
+            const bool graphMatches=(uniDepth?RvInferenceRuntime::validGraphMetadata(m):
+                m["assist_engine_sha256"]==QLatin1String(RvCameraView::DepthPro2EngineSha))
+                &&m["assist_graph_sha256"]==QLatin1String(input.graphSha)&&m["assist_precision"]==QLatin1String(input.precision)
+                &&m["rgb_width"]==input.inputWidth&&m["rgb_height"]==input.inputHeight
                 &&m["depth_K"].toArray()==RvCameraView::intrinsics(profile);
             if(onHost&&(m["assist_backend"]!=backend||m["assist_execution_device"]!=executionDevice||!graphMatches||m["depth_unit"]!="camera-Z_m_float32"||m["assist_input_orientation_checked"]!=true||m["assist_input_rotation_degrees"]!=s->assistInputRotationDegrees()||(m["dtof_present"].toBool()&&(m["dtof_width"]!=48||m["dtof_height"]!=32||m["dtof_fov_correction"]!=s->deviceProfile().fov())))){fail("Host backend, orientation or native measurement contract mismatch");return;}
             if(onHost&&s->deviceProfile().temporaryFovCalibration){
@@ -413,6 +418,10 @@ static int runHostLiveValidation(SensorMainWindow &window,const QString &path,bo
                     inference<<m["assist_inference_ms"].toDouble();
                     if(m["assist_total_ms"].isDouble())total<<m["assist_total_ms"].toDouble();
                     if(m["dtof_present"].toBool()){
+                        const auto sequence=m["tof_sequence"].toInteger();
+                        if (scheme==g && (m["tof_reused"]==true || sequence<=lastPairedSequence))
+                            fail("UniDepth G reused a native measurement");
+                        lastPairedSequence=sequence;
                         ++paired;reused+=m["tof_reused"].toBool();
                         const auto delta=std::abs(m["pair_delta_ms"].toDouble(1000));
                         maximumPairDelta=std::max(maximumPairDelta,delta);
@@ -595,7 +604,7 @@ static int runHostLiveValidation(SensorMainWindow &window,const QString &path,bo
                 invalid=true;
             }
         }
-        const bool pass=cameraVisibility&&ready&&!invalid&&!s->userStopped()&&elapsed>=seconds-.5&&frames-initial>=10&&positiveFrames>=10&&painted>=10&&(depthOnly?videos==0:videos>=30)&&native>=10&&(onHost?photon==0:photon>=10)&&geometry&&cameraGeometry&&generation!=previousGeneration&&(!onHost||(paired>=10&&corrected>=10));
+        const bool pass=cameraVisibility&&ready&&!invalid&&!s->userStopped()&&elapsed>=seconds-.5&&frames-initial>=10&&positiveFrames>=10&&painted>=10&&(depthOnly?videos==0:videos>=30)&&native>=10&&(onHost?photon==0:photon>=10)&&geometry&&cameraGeometry&&generation!=previousGeneration&&(!onHost||(paired>=10&&corrected>=10))&&(scheme!=b||reused>0);
         if(!pass&&error.isEmpty())error=QString("Incomplete measurement: ready=%1 positive=%2 painted=%3 video=%4 native=%5 photon=%6 geometry=%7").arg(ready).arg(positiveFrames).arg(painted).arg(videos).arg(native).arg(photon).arg(geometry);
         QJsonObject result{{"scheme",scheme},{"mode",mode},{"passed",pass},{"error",error},{"seconds",elapsed},{"depth_frames",frames-initial},{"positive_depth_frames",positiveFrames},{"painted_frames",painted},{"video_frames",videos},{"native_frames",native},{"photon_frames",photon},{"depth_fps",(frames-initial)/std::max(.001,elapsed)},{"painted_fps",painted/std::max(.001,elapsed)},{"video_fps",videos/std::max(.001,elapsed)},{"npu",stats(npu)},{"contour",stats(contour)},{"display_geometry_preserved",geometry},{"generation",generation},{"model_sha256",last["model_sha256"]},{"input_rotation_degrees",last["input_rotation_degrees"]}};
         if(depthOnly)result["tof_distance_mode"]=last["tof_distance_mode"];
@@ -642,6 +651,8 @@ int runImagingSwitchValidation(SensorMainWindow &window,const QString &path){
     auto *native=static_cast<RvDepthView*>(window.depth()->findChild<QWidget*>("rvNativeDepthCanvas"));
     if(!menu||!host||!native)return 3;
     const QString h=QLatin1String(RvSessionController::HostAssistImagingScheme);
+    const QString g=QLatin1String(RvSessionController::GlobalRgbImagingScheme);
+    const QString b=QLatin1String(RvSessionController::ReuseLatestTofImagingScheme);
     const QString ordinary=QLatin1String(RvSessionController::Native48ExtendedIntegrationScheme);
     const QString high=QLatin1String(RvSessionController::Native48HighAccuracy1200KScheme);
     QStringList schemes{h,ordinary,high,ordinary,high,h,high,ordinary,h};
@@ -652,6 +663,8 @@ int runImagingSwitchValidation(SensorMainWindow &window,const QString &path){
         for (const auto &preset : RvDtofCandidates::SensorDepthPresets) schemes << QLatin1String(preset.id);
         schemes << ordinary << high << QLatin1String(RvDtofCandidates::SensorDepthPresets[0].id) << h;
     }
+    if (!AppEdition::Customer && qEnvironmentVariable("DCTS_LIVE_UNIDEPTH")=="1")
+        schemes={g,b,h,g,high,ordinary,b};
     QJsonObject report{{"passed",false},{"edition",QLatin1String(AppEdition::Name)},
         {"calibration_release",RvCalibration::Release},{"rendering","offscreen_widget_grab"}};
     if (qEnvironmentVariable("DCTS_LIVE_PREPARE_BOARD") == "1") {
@@ -678,14 +691,16 @@ int runImagingSwitchValidation(SensorMainWindow &window,const QString &path){
         const auto *preset = RvDtofCandidates::sensorDepthPreset(scheme);
         const int columns = preset ? preset->grid : 48, rows = preset ? preset->grid : 32;
         const int sensorMode = preset ? preset->sensorMode : (scheme == high ? 12 : 11);
-        const int depthBytes = scheme == h ? 640 * 480 * 4 : columns * rows * 4;
+        const auto hostModel=RvSessionController::hostModelForImagingScheme(scheme);
+        const bool onHost=!hostModel.isEmpty();
+        const int depthBytes = onHost ? RvCameraView::outputProfile(hostModel).depthBytes() : columns * rows * 4;
         report["active_scheme"] = scheme;
         save(path, report);
         const auto previousPresentation=session->presentationEpoch();
         QObject scope;int frames=0,painted=0,videos=0,rawFrames=0,positiveRawFrames=0;bool invalid=false,measuring=false;
         QByteArray rawDepth;QJsonObject last,rawMeta;QString generation;double maxDelta=0;
         qint64 tofSequence=0,tofStamp=0;
-        auto *canvas=scheme==h?host:native;
+        auto *canvas=onHost?host:native;
         qint64 lastPaint=-1;
         canvas->performanceFramePainted=[&](const QJsonObject &m){
             const auto frame=m["frame_id"].toInteger(-1);
@@ -711,7 +726,7 @@ int runImagingSwitchValidation(SensorMainWindow &window,const QString &path){
             if(!measuring)return;++frames;last=m;generation=m["source_generation"].toString();
             if(generation.isEmpty())generation=m["generation"].toVariant().toString();
             invalid|=bytes.size()!=depthBytes;
-            if(scheme!=h){
+            if(!onHost){
                 invalid|=session->assistDepthEnabled()||bytes!=rawDepth||m["tof_sequence"]!=rawMeta["tof_sequence"]
                     ||m["depth_unit"]!="sensor_radial_m_float32"||m["native_order"]!=true
                     ||m["sensor_mode"]!=sensorMode||m["imaging_scheme"]!=scheme;
@@ -719,7 +734,9 @@ int runImagingSwitchValidation(SensorMainWindow &window,const QString &path){
                 if(!preset&&sensor.contains("main_iterations_k"))
                     invalid|=sensor["main_iterations_k"]!=RvCaptureContract::Native48ExtendedIntegrationK;
             }else{
-                invalid|=!RvCameraView::validOutputGrid(m);
+                const QString experiment=scheme==g?QStringLiteral("G"):QStringLiteral("B");
+                invalid|=!RvCameraView::validOutputGrid(m)||m["imaging_scheme"]!=scheme||m["assist_host_model"]!=hostModel
+                    ||m["assist_experiment"]!=experiment || (scheme==g&&m["tof_reused"]==true);
                 if(m["dtof_present"]==true){
                     const double delta=std::abs(m["pair_delta_ms"].toDouble());
                     maxDelta=std::max(maxDelta,delta);
@@ -727,7 +744,7 @@ int runImagingSwitchValidation(SensorMainWindow &window,const QString &path){
                 }
             }
         };
-        if(scheme==h)QObject::connect(session,&RvSessionController::assistDepthSnapshotReady,&scope,
+        if(onHost)QObject::connect(session,&RvSessionController::assistDepthSnapshotReady,&scope,
             [&](const QByteArray &b,const QJsonObject &m,const QImage &,const RvTofFrame &,const QByteArray &){accept(b,m);});
         else QObject::connect(session,&RvSessionController::depthSnapshotReady,&scope,
             [&](const QByteArray &b,const QJsonObject &m,const QImage &){accept(b,m);});
@@ -747,6 +764,7 @@ int runImagingSwitchValidation(SensorMainWindow &window,const QString &path){
             {"painted",painted},{"raw_frames",rawFrames},{"positive_raw_frames",positiveRawFrames},
             {"video_frames",videos},{"seconds",clock.elapsed()/1000.},
             {"width",last["width"]},{"height",last["height"]},{"depth_unit",last["depth_unit"]},{"generation",generation},
+            {"host_model",last["assist_host_model"]},{"experiment",last["assist_experiment"]},
             {"candidate_mode",rawMeta["candidate_mode"]},{"sensor_mode",last["sensor_mode"]},
             {"sensor_readback",rawMeta["tof_sensor_readback"]},
             {"maximum_pair_delta_ms",maxDelta},{"state",session->stateText()},
@@ -781,13 +799,14 @@ int runPointCloudLiveValidation(SensorMainWindow &window, const QString &path)
     auto *instances = window.findChild<SceneInstanceBuffer *>("rvPointCloudInstances");
     auto *depthInstances = window.findChild<SceneInstanceBuffer *>("rvPointCloudDepthInstances");
     auto *diameter = window.findChild<QDoubleSpinBox *>("rvPointCloudPointDiameter");
+    auto *colorMode = window.findChild<QComboBox *>("rvPointCloudColorMode");
     auto *colorMinimum = window.findChild<QDoubleSpinBox *>("rvPointCloudColorMinimum");
     auto *colorMaximum = window.findChild<QDoubleSpinBox *>("rvPointCloudColorMaximum");
     auto *applyRange = window.findChild<QPushButton *>("rvPointCloudColorApply");
     auto *menu = window.findChild<QComboBox *>("rvDepthModel");
     auto *start = window.findChild<QPushButton *>("rvDepthStart");
     auto *stop = window.findChild<QPushButton *>("rtspCameraStop");
-    if (!dock || !view || !instances || !depthInstances || !diameter || !colorMinimum || !colorMaximum
+    if (!dock || !view || !instances || !depthInstances || !diameter || !colorMode || !colorMinimum || !colorMaximum
         || !applyRange || !menu || !start || !stop) {
         save(path, {{"passed", false}, {"detail", "The required point-cloud or shared capture controls are missing"}});
         return 3;
@@ -798,6 +817,9 @@ int runPointCloudLiveValidation(SensorMainWindow &window, const QString &path)
         save(path, {{"passed", false}, {"detail", "Point cloud widget did not become visible"}});
         return 2;
     }
+    // This assertion measures the fixed Z color range, even when the saved
+    // display settings use the dynamic histogram.
+    colorMode->setCurrentIndex(0);
 
     QJsonArray stages;
     QJsonObject report{{"passed", false}, {"edition", QLatin1String(AppEdition::Name)}};
@@ -824,8 +846,11 @@ int runPointCloudLiveValidation(SensorMainWindow &window, const QString &path)
     const QString ordinary=QLatin1String(RvSessionController::Native48ExtendedIntegrationScheme);
     const QString high=QLatin1String(RvSessionController::Native48HighAccuracy1200KScheme);
     const bool expectFallback=!AppEdition::Customer&&qEnvironmentVariable("DCTS_LIVE_EXPECT_BOARD_FALLBACK")=="1";
-    const QStringList schemes=AppEdition::Customer || expectFallback
+    QStringList schemes=AppEdition::Customer || expectFallback
         ? QStringList{ordinary, high} : QStringList{hostScheme, ordinary, high};
+    if (!AppEdition::Customer && !expectFallback && qEnvironmentVariable("DCTS_LIVE_UNIDEPTH")=="1")
+        schemes={QLatin1String(RvSessionController::GlobalRgbImagingScheme),
+            QLatin1String(RvSessionController::ReuseLatestTofImagingScheme), hostScheme, ordinary, high};
     const auto hostIndex=menu->model()->index(menu->findData(hostScheme),0);
     const auto hostDisabled=[&]{return hostIndex.isValid()&&!hostIndex.flags().testFlag(Qt::ItemIsEnabled);};
     if (AppEdition::Customer) {
@@ -841,7 +866,7 @@ int runPointCloudLiveValidation(SensorMainWindow &window, const QString &path)
     for (const auto &scheme : schemes) {
         if (!all) break;
         QObject scope;
-        const bool assisted = scheme == hostScheme;
+        const bool assisted = !RvSessionController::hostModelForImagingScheme(scheme).isEmpty();
         const bool startWithAutomaticFallback=expectFallback&&stages.isEmpty();
         const int expectedMode = scheme == high ? RvCaptureContract::Native48HighAccuracy : RvCaptureContract::Native48;
         const auto previousPresentation = session->presentationEpoch();
@@ -914,7 +939,7 @@ int runPointCloudLiveValidation(SensorMainWindow &window, const QString &path)
             const auto screenshot = view->grabFramebuffer().convertToFormat(QImage::Format_RGB32);
             rendered = coloredPixels(screenshot);
             if (assisted) {
-                const bool savedImage = screenshot.save(path + ".assisted.png");
+                const bool savedImage = screenshot.save(path + (scheme==hostScheme?QStringLiteral(".assisted.png"):"."+scheme+".png"));
                 const double originalDiameter = diameter->value();
                 const double originalMinimum = colorMinimum->value();
                 const double originalMaximum = colorMaximum->value();
@@ -925,8 +950,13 @@ int runPointCloudLiveValidation(SensorMainWindow &window, const QString &path)
                 diameter->setValue(originalDiameter);
                 const bool diameterChanged = diameter->isVisible() && sameCount && smallCoverage < rendered;
 
-                colorMinimum->setValue(.1);
-                colorMaximum->setValue(1.8);
+                const double probeDepth = -depthInstances->instancePosition(pointCount / 2).z() / 1000.;
+                const double boundary = std::clamp(probeDepth, colorMinimum->minimum() + .02, colorMaximum->maximum() - .02);
+                const bool shiftRangeFarther = probeDepth >= (originalMinimum + originalMaximum) * .5;
+                colorMinimum->setValue(shiftRangeFarther ? boundary : colorMinimum->minimum());
+                colorMaximum->setValue(shiftRangeFarther ? colorMaximum->maximum() : boundary);
+                const double testMinimum = colorMinimum->value();
+                const double testMaximum = colorMaximum->value();
                 applyRange->click();
                 const bool rangeApplied = waitFor([&] {
                     if (applyRange->isEnabled() || depthInstances->count() < 4)
@@ -936,7 +966,7 @@ int runPointCloudLiveValidation(SensorMainWindow &window, const QString &path)
                         const int index = depthInstances->count() * n / 4;
                         const float z = -depthInstances->instancePosition(index).z() / 1000.f;
                         const QRgb actual = depthInstances->instanceColor(index).rgb();
-                        const QRgb expected = PointCloudColorScale::color(z, .1, 1.8);
+                        const QRgb expected = PointCloudColorScale::color(z, testMinimum, testMaximum);
                         const auto close = [](int a, int b) { return std::abs(a - b) <= 1; };
                         if (!close(qRed(actual), qRed(expected)) || !close(qGreen(actual), qGreen(expected))
                             || !close(qBlue(actual), qBlue(expected)))
@@ -961,6 +991,7 @@ int runPointCloudLiveValidation(SensorMainWindow &window, const QString &path)
                 manualDistance = zoomed;
                 display = {{"point_diameter_px", originalDiameter}, {"color_minimum_m", originalMinimum},
                     {"color_maximum_m", originalMaximum}, {"colored_pixels", rendered}, {"colored_pixels_at_1px", smallCoverage},
+                    {"test_color_range_m",QJsonArray{testMinimum,testMaximum}},
                     {"diameter_changes_screen_coverage", diameterChanged}, {"color_range_applied", rangeApplied},
                     {"manual_zoom", wheelZoomed}, {"zoom_preserved_on_new_frames", viewHeld}, {"framebuffer_saved", savedImage}};
                 invalid |= !diameterChanged || !rangeApplied || !wheelZoomed || !viewHeld || !savedImage;

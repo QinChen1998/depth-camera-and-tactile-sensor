@@ -51,6 +51,8 @@ Get-Content -LiteralPath $report
 
 `--rv-depth-diagnostic-replay <单帧诊断目录> <报告.json>` 读取已保存的诊断并离线重放。用带引号的绝对路径传入诊断目录和报告。融合专项 `rv-assist-recovery-test` 使用合成平面验证同帧投影、有效点、尺度连续性及诊断格式。
 
+对同一 `--rv-assist-path-test` 分别设置 `DCTS_TEST_UNIDEPTH=G` 和 `DCTS_TEST_UNIDEPTH=B`，可用本地 UniDepth TensorRT-RTX 运行包验证实际模型输出。G 核对一笔测量在首帧参加配对后被丢弃，B 核对同一测量可按身份复用。
+
 ## 实机专项
 
 用受信任的本机设备档案运行。各入口要求 `DCTS_LIVE_ENABLE=1`、与本次设备一致的 `DCTS_LIVE_SERIAL`，并关闭 `RV_TEST_OFFLINE_ONLY`。成像切换、点云和测量采集还需 `DCTS_ALLOW_SAVED_TOF_SWITCH=1`。需要时通过 `DCTS_LIVE_CONFIG_SOURCE` 指定用于隔离测试的已保存配置目录。
@@ -83,6 +85,8 @@ Get-Content -LiteralPath $report
 客户版的同一成像切换入口执行 48×32 普通、高精度、普通三段。点云入口检查两档的同帧板端点、RGB、停采清屏和晚到帧。用正常版的设备档案验证时，将 `DCTS_LIVE_CONFIG_SOURCE` 指向正常版配置目录。
 
 给 `--host-assist-live-validation` 设置 `DCTS_HOST_DIAGNOSTIC_DIRECTORY` 后，专项验证 ToF 测点、配对 RGB 对照、10 秒录制及重放。指定目录会保存 RGB 和测量数据。`DCTS_LIVE_SECONDS` 可设置每轮 30–300 秒的测量段。
+
+正常版设置 `DCTS_LIVE_UNIDEPTH=1` 可逐档验证 G/B 的实际推理、配对和停采。该环境变量也可用于 `--imaging-switch-validation` 和 `--point-cloud-live-validation`，将 G/B 纳入与 Depth Pro 2-S、48×32 板端档的切换验证。
 
 测量采集专项默认依次录制 RV1103 普通档 30 秒和 Gemini 335 60 秒。可用 `DCTS_MEASUREMENT_LIVE_SOURCE=rv1103` 或 `gemini335` 单选设备。Gemini 335 使用已安装的 Orbbec SDK v2。设置 `DCTS_MEASUREMENT_LIVE_1200K=1` 验证 RV1103 普通 1200K，设置为 `high_accuracy` 验证高精度 1200K。两档均核对模式、传感器回读主积分及帧序号。录制文件位于报告旁的独立目录。
 
