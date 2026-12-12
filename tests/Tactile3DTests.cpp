@@ -418,12 +418,29 @@ int runTactile3DTests(const QString &path)
             &&curvePalette.color(QPalette::Base).lightnessF()<.3&&curvePalette.color(QPalette::Text).lightnessF()>.7);
         auto *displayMode=widget.findChild<QComboBox *>("tactileDisplayMode");
         auto *gain=widget.findChild<QDoubleSpinBox *>("tactileArrowGain");
-        const auto comboBackground=displayMode->grab().toImage().pixelColor(displayMode->width()-30,displayMode->height()/2);
-        const auto numericBackground=gain->grab().toImage().pixelColor(gain->width()-30,gain->height()/2);
+        auto *settings=widget.findChild<QPushButton *>("tactileDisplaySettings");
+        const bool expanded=settings && settings->isChecked();
+        if(settings && !expanded) settings->click();
+        pump(60);
+        // A single logical coordinate can hit a translated glyph in a HiDPI
+        // grab. Measure the actual fill across each open editor's interior.
+        const auto paintsDark=[](QWidget *editor) {
+            if(!editor || !editor->isVisible()) return false;
+            const auto image=editor->grab().toImage();
+            const auto area=image.rect().adjusted(image.width()/10,image.height()/5,
+                                                  -image.width()/5,-image.height()/5);
+            int dark=0;
+            for(int y=area.top();y<=area.bottom();++y)
+                for(int x=area.left();x<=area.right();++x) {
+                    const auto color=image.pixelColor(x,y);
+                    if(color.alpha()>200 && color.lightnessF()<.3) ++dark;
+                }
+            return !area.isEmpty() && dark*4>=area.width()*area.height()*3;
+        };
         check("styled dropdown and numeric editor actually paint dark backgrounds after palette changes",
-            comboBackground.alpha()>200&&comboBackground.lightnessF()<.3
-            &&numericBackground.alpha()>200&&numericBackground.lightnessF()<.3);
+            paintsDark(displayMode)&&paintsDark(gain));
         check("alternate palette screenshot",widget.grab().save(directory+"/palette_alternate.png"));
+        if(settings && !expanded) settings->click();
         widget.setPalette(originalPalette);pump(50);
         mode->setCurrentIndex(mode->findData("xyz"));density->setCurrentIndex(0);
         view->frontView();pump(60);
