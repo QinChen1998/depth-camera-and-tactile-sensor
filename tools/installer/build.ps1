@@ -31,8 +31,8 @@ if($Edition -eq 'Customer' -and @($imagingSchemes | Where-Object {$_ -cnotlike '
 }
 $editionLabel=if($Edition -eq 'Customer'){'客户版'}else{'内测版'}
 $desktopReceipt=Join-Path $work 'desktop-imaging.json'
-$gloveSource=Join-Path $project 'tools/touchglove'
-$gloveFiles=if($Edition -eq 'Normal'){Get-Content -LiteralPath (Join-Path $gloveSource 'runtime-files.txt')}
+$gloveSource=Join-Path $project 'x64/sdk-dependencies/CxwlGlove-abi2-Release/runtime'
+$gloveFiles=@('CxwlGlove.dll','Third-Party-Notices.txt')
 
 function Invoke-Native([string]$Program,[string[]]$Arguments){
     & $Program @Arguments
@@ -107,17 +107,23 @@ function Get-DesktopFiles {
         }
         $files+=$installed
     }
-    $glove=Join-Path $payload 'TouchGloveRuntime'
+    # Include the installer notices in the receipt, including any files copied
+    # from the SDK licenses validated against the manifest above.
+    $files+='licenses/LGPL-3.0-only.txt'
+    foreach($module in 'qtbase','qtmultimedia','qtserialport','qtsvg','qtimageformats'){
+        $files+="licenses/qt-sbom/$module-6.11.1.spdx"
+    }
+    $glove=Join-Path $payload 'cxwl-glove-sdk'
     if($Edition -eq 'Normal'){
         $present=@(Get-ChildItem -LiteralPath $glove -File -Recurse | ForEach-Object {
             [IO.Path]::GetRelativePath($glove,$_.FullName).Replace('\','/')
         })
-        if(Compare-Object $gloveFiles $present){throw 'The staged glove capture scripts are incomplete or have unexpected files.'}
+        if(Compare-Object $gloveFiles $present){throw 'The staged glove SDK components are incomplete or have unexpected files.'}
         foreach($name in $gloveFiles){
             if((Digest (Join-Path $glove $name)) -cne (Digest (Join-Path $gloveSource $name))){
-                throw "The staged glove capture file differs from current source: $name"
+                throw "The staged glove capture file differs from the prepared SDK: $name"
             }
-            $files+='TouchGloveRuntime/'+$name
+            $files+='cxwl-glove-sdk/'+$name
         }
     } elseif(Test-Path -LiteralPath $glove){throw 'The customer edition contains a glove capture runtime.'}
     return $files
@@ -171,7 +177,7 @@ if(-not $UseStagedPayload){
     Copy-Relative $desktop $payload 'CxwlDepthSdk.dll'
     Copy-Item -LiteralPath (Join-Path $desktop 'cxwl-depth-sdk') -Destination $payload -Recurse
     if($Edition -eq 'Normal'){
-        Copy-Item -LiteralPath (Join-Path $desktop 'TouchGloveRuntime') -Destination $payload -Recurse
+        Copy-Item -LiteralPath (Join-Path $desktop 'cxwl-glove-sdk') -Destination $payload -Recurse
     }
     foreach($pluginDirectory in 'networkinformation','tls'){
         foreach($plugin in Get-ChildItem -LiteralPath (Join-Path $desktop $pluginDirectory) -File){
@@ -193,26 +199,36 @@ if(-not $UseStagedPayload){
     Copy-Relative (Join-Path $project 'third_party/ffmpeg_7_1_3') $notices 'COPYING.LGPLv2.1'
     Copy-Relative $PSScriptRoot $notices 'Third-Party-Notices.txt'
     $qtSource=Join-Path (Split-Path $qt) 'Src'
-    Copy-Relative (Join-Path $qtSource 'qtbase/LICENSES') $notices 'LGPL-3.0-only.txt'
+    $qtLicenses=Join-Path $qtSource 'qtbase/LICENSES'
+    # The pinned depth SDK also ships these Qt 6.11.1 files. A binary-only Qt
+    # installation can lack the source licenses and the optional image plugin SBOM.
+    $sdkLicenses=Join-Path $payload 'cxwl-depth-sdk/Licenses'
+    if(!(Test-Path -LiteralPath (Join-Path $qtLicenses 'LGPL-3.0-only.txt') -PathType Leaf)){
+        $qtLicenses=$sdkLicenses
+    }
+    Copy-Relative $qtLicenses $notices 'LGPL-3.0-only.txt'
     $sbom=Join-Path $qt 'sbom'
     foreach($module in 'qtbase','qtmultimedia','qtserialport','qtsvg','qtimageformats'){
-        Copy-Relative $sbom (Join-Path $notices 'qt-sbom') "$module-6.11.1.spdx"
+        $sourceSbom=$sbom
+        if($module -eq 'qtimageformats' -and !(Test-Path -LiteralPath (Join-Path $sbom "$module-6.11.1.spdx") -PathType Leaf)){
+            $sourceSbom=Join-Path $sdkLicenses 'qt-sbom'
+        }
+        Copy-Relative $sourceSbom (Join-Path $notices 'qt-sbom') "$module-6.11.1.spdx"
     }
 }
 
 # The research model is prepared locally with tools/depthpro2/build.ps1.
 $legacyInference = Get-ChildItem -LiteralPath $payload -Directory | Where-Object { $_.Name -match '^(UniDepthRuntime.*|DepthPro2Runtime)$' }
 if ($legacyInference) { throw 'Build the installer from a fresh payload without local inference assets.' }
-$allowedScripts=@($gloveFiles | Where-Object { $_ -like '*.py' } | ForEach-Object { Join-Path $payload "TouchGloveRuntime/$_" })
 $unexpected=Get-ChildItem -LiteralPath $payload -File -Recurse | Where-Object {
     $_.Name -match '^(README|AGENTS)(\..*)?$|^(PackModelCopy|DctsInferenceWorker|DctsDepthPro2Worker|RvControlWorker|adb)\.exe$|^libssh2\.dll$|model_key_material' -or
     $_.Name -match '^(onnxruntime_providers_cuda|cudnn.*|cublas.*|cufft.*|nvrtc.*|zlibwapi|RvAssistTensorRtRtx)\.(dll|exe)$' -or
     $_.Name -match '^(DctsDepthPro2Runtime|nvinfer.*|cudart64_.*)\.dll$' -or
     $_.Extension -match '^\.(onnx|ovm|rknn|pt|pth|engine|safetensors|dctsm|pdb|ilk|lib|exp|vcxproj)$' -or
     $_.Name -match '^python(w|3[0-9.]*)?\.(exe|dll|zip|_pth)$' -or $_.Extension -in '.pyd','.pyc' -or
-    ($_.Extension -eq '.py' -and $_.FullName -notin $allowedScripts)
+    $_.Extension -eq '.py'
 }
-$retired=@(Get-ChildItem -LiteralPath $payload -Directory -Recurse | Where-Object { $_.Name -in 'rv_control','platform-tools','vlc' })
+$retired=@(Get-ChildItem -LiteralPath $payload -Directory -Recurse | Where-Object { $_.Name -in 'rv_control','platform-tools','vlc','TouchGloveRuntime' })
 if($retired){throw 'An obsolete SSH, ADB or RTSP runtime was staged.'}
 if($unexpected){throw "Unexpected payload content: $($unexpected.FullName -join ', ')"}
 if(-not $UseStagedPayload){

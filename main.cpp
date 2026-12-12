@@ -154,16 +154,19 @@ int main(int argc,char **argv)
     app.setWindowIcon(QIcon(QStringLiteral(":/branding/cx.ico")));
     const auto arguments=app.arguments();const QString flag=arguments.value(1),report=arguments.value(2);
 #ifndef DCTS_CUSTOMER_BUILD
-    if ((flag=="--glove-offline" || flag=="--glove-only") && arguments.size()==2) {
-        if (flag=="--glove-offline") qputenv("RV_TEST_OFFLINE_ONLY","1");
+    if (flag=="--glove-offline" || flag=="--glove-only") {
+        const bool offline = flag == "--glove-offline";
+        if (arguments.size() > (offline ? 3 : 2)) return 3;
+        if (offline) qputenv("RV_TEST_OFFLINE_ONLY","1");
         configureSettings(configurationDirectory(),true);
         LanguageManager language;
-        TactileGloveWidget glove(nullptr,flag=="--glove-offline");
-        if (flag=="--glove-only") glove.enableLiveCapture();
+        TactileGloveWidget glove(nullptr, offline);
+        if (!offline) glove.enableLiveCapture();
         glove.setWindowTitle(QCoreApplication::translate("SensorMainWindow","Tactile Glove"));
         glove.resize(1160,820);
         app.setQuitOnLastWindowClosed(true);
         glove.show();
+        if (offline && arguments.size() == 3) glove.playRecording(arguments.at(2));
         glove.setRenderingActive(true);
         return app.exec();
     }

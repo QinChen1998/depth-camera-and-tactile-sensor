@@ -1,6 +1,6 @@
 {
   "application": "DepthCameraAndTactileSensor",
-  "version": "1.2.1",
+  "version": "1.2.2",
   "schema": 1,
   "modules": [
     "tactile",

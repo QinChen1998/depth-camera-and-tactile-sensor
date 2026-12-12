@@ -21,9 +21,10 @@ inline void paintTactileCurve(QWidget &widget, const QVector<TactilePlotSample> 
     QPainter p(&widget);
     p.setRenderHint(QPainter::Antialiasing);
     p.fillRect(widget.rect(),widget.palette().brush(QPalette::Base));
+    const qint64 start = std::max<qint64>(0, end - windowNs);
     double low=0,high=0;
     for(const auto &sample:plot) {
-        if(sample.timeNs<0)continue;
+        if(sample.timeNs<start)continue;
         const auto &f=sample.force;
         low=std::min({low,f.x,f.y,f.z});high=std::max({high,f.x,f.y,f.z});
     }
@@ -47,17 +48,18 @@ inline void paintTactileCurve(QWidget &widget, const QVector<TactilePlotSample> 
         p.setPen(QPen(widget.palette().color(QPalette::Mid),value==0?1.1:.5,value==0?Qt::SolidLine:Qt::DotLine));p.drawLine(QPointF(area.left(),y),QPointF(area.right(),y));
         p.setPen(widget.palette().color(QPalette::Text));p.drawText(QRectF(0,y-9,margin-6,18),Qt::AlignRight|Qt::AlignVCenter,number(value));
     }
-    for(int sec=-10;sec<=0;sec+=2) {
-        const double x=area.right()+sec/10.0*area.width();
+    for (int step = -5; step <= 0; ++step) {
+        const double x = area.right() + step / 5.0 * area.width();
+        const auto tickText = QString::number(step * (windowNs / 5e9), 'g', 4);
         p.setPen(QPen(widget.palette().color(QPalette::Mid),.5,Qt::DotLine));p.drawLine(QPointF(x,area.top()),QPointF(x,area.bottom()));
-        p.setPen(widget.palette().color(QPalette::Text));p.drawText(QRectF(x-12,area.bottom()+3,24,18),Qt::AlignCenter,QString::number(sec));
+        p.setPen(widget.palette().color(QPalette::Text));p.drawText(QRectF(x-18,area.bottom()+3,36,18),Qt::AlignCenter,tickText);
     }
     p.save();p.setClipRect(area);
     for(int axis=0;axis<3;++axis) {
         p.setPen(QPen(colors[axis],1.8));QPainterPath path,bridges;bool first=true;QPointF previous;
         for(qsizetype i=0;i<plot.size();++i) {
             const auto &sample=plot[i];
-            if(sample.timeNs<0){first=true;continue;}
+            if(sample.timeNs<start){first=true;continue;}
             const auto &f=sample.force;
             const double value=axis==0?f.x:axis==1?f.y:f.z;
             const QPointF point(area.right()+double(sample.timeNs-end)/windowNs*area.width(),area.bottom()-(value-low)/(high-low)*area.height());

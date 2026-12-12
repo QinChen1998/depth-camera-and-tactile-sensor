@@ -6,6 +6,9 @@ The desktop uses the Qt Widgets renderer. See qt-sbom for component-specific lic
 CXWL Depth Camera SDK 3.1.0 is dynamically linked. Its product license is in cxwl-depth-sdk/LICENSE.
 The SDK's bundled H.265 decoder and other third-party notices are documented in cxwl-depth-sdk/Licenses.
 
+CXWL Glove SDK (normal edition only) is dynamically loaded.
+See cxwl-glove-sdk/Third-Party-Notices.txt for its component notices.
+
 FFmpeg (FFmpeg developers)
 https://doc.qt.io/qt-6.11/qtmultimedia-attribution-ffmpeg.html
 https://git.ffmpeg.org/ffmpeg.git

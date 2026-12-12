@@ -93,11 +93,14 @@ inline void translateTactileDisplayMode(QComboBox *mode)
     mode->setItemText(1, QCoreApplication::translate("TactileVisualizationWidget", "Dot matrix"));
 }
 
-inline QToolButton *tactileMinimizeButton(QVBoxLayout *layout,QPushButton *toggle,const QString &name) {
+inline QToolButton *tactileMinimizeButton(QVBoxLayout *layout, QPushButton *toggle, const QString &name, QLabel *title = nullptr) {
     auto *button=new QToolButton;button->setObjectName(name);
     button->setAutoRaise(true);button->setFixedSize(28,24);button->setCursor(Qt::PointingHandCursor);
     button->setIcon(button->style()->standardIcon(QStyle::SP_TitleBarMinButton));
-    auto *row=new QHBoxLayout;row->setContentsMargins(0,0,0,0);row->addStretch();row->addWidget(button);
+    auto *row=new QHBoxLayout;row->setContentsMargins(0,0,0,0);
+    if (title) row->addWidget(title, 1);
+    else row->addStretch();
+    row->addWidget(button);
     layout->addLayout(row);
     QObject::connect(button,&QToolButton::clicked,toggle,[toggle]{toggle->setChecked(false);});
     return button;

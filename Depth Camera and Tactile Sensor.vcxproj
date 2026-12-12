@@ -32,6 +32,8 @@
     <OutDir Condition="'$(DctsEdition)' == 'Customer'">$(MSBuildProjectDirectory)\x64\Customer\$(Configuration)\</OutDir>
     <IntDir Condition="'$(DctsEdition)' == 'Customer'">$(MSBuildProjectDirectory)\x64\Customer\obj_$(Configuration)\</IntDir>
     <TargetName>触想工作台</TargetName>
+    <CxwlGloveSdkRoot Condition="'$(CxwlGloveSdkRoot)' == ''">$(DCTS_GLOVE_SDK_DIR)</CxwlGloveSdkRoot>
+    <CxwlGloveSdkRoot Condition="'$(CxwlGloveSdkRoot)' == ''">$(MSBuildProjectDirectory)\..\CXWL-Glove-SDK</CxwlGloveSdkRoot>
     <CxwlDepthSdkRoot Condition="'$(CxwlDepthSdkRoot)' == ''">$(MSBuildProjectDirectory)\x64\sdk-dependencies\Cxwl-Depth-Camera-SDK-v3.1.0-windows-x64</CxwlDepthSdkRoot>
   </PropertyGroup>
   <Import Project="$(QtMsBuild)\qt_defaults.props"/>
@@ -60,6 +62,9 @@
       <GenerateDebugInformation>true</GenerateDebugInformation>
       <AdditionalOptions>/PDBALTPATH:%_PDB% %(AdditionalOptions)</AdditionalOptions>
     </Link>
+  </ItemDefinitionGroup>
+  <ItemDefinitionGroup Condition="'$(DctsEdition)' == 'Normal'">
+    <ClCompile><AdditionalIncludeDirectories>$(CxwlGloveSdkRoot)\SDK\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories></ClCompile>
   </ItemDefinitionGroup>
   <ItemDefinitionGroup Condition="'$(DctsInstallerBuild)' == 'true'">
     <ClCompile><PreprocessorDefinitions>DCTS_INSTALLER_BUILD;%(PreprocessorDefinitions)</PreprocessorDefinitions></ClCompile>
@@ -204,12 +209,17 @@
     <ClCompile Include="sensors\TactileGloveHeatmap.cpp"/>
     <ClCompile Include="sensors\TactileGloveLayout.cpp"/>
     <ClCompile Include="tests\TactileGloveSdkTests.cpp"/>
+    <ClCompile Include="tests\TactileGloveRecordingTests.cpp"/>
     <ClCompile Include="sensors\TactileGloveMapping.cpp"/>
     <ClCompile Include="sensors\TactileGloveInput.cpp"/>
+    <ClCompile Include="sensors\TactileGloveOverview.cpp"/>
     <ClCompile Include="sensors\TactileGloveCapture.cpp"/>
-    <None Include="tools\touchglove\capture.py"/>
-    <None Include="tools\touchglove\touchglove_udp.py"/>
-    <None Include="tools\touchglove\runtime-files.txt"/>
+    <ClCompile Include="sensors\TactileGloveSdk.cpp"/>
+    <QtMoc Include="sensors\TactileGloveSdk.h"/>
+    <ClCompile Include="sensors\TactileGloveRecording.cpp"/>
+    <ClCompile Include="sensors\TactileGloveRecordingUi.cpp"/>
+    <ClInclude Include="sensors\TactileGloveRecording.h"/>
+    <None Include="tools\touchglove\prepare_sdk.ps1"/>
     <ClCompile Include="sensors\TactileGloveStream.cpp"/>
     <ClCompile Include="sensors\TactileGloveModel.cpp"/>
     <ClCompile Include="sensors\TactileGloveShear.cpp"/>
@@ -235,11 +245,14 @@
   <Target Name="DeployCxwlDepthSdk" AfterTargets="Build" Condition="'$(DesignTimeBuild)' != 'true'">
     <Exec Command="&quot;$(MSBuildProjectDirectory)\tools\prepare_depth_sdk.cmd&quot; -SdkRoot &quot;$(CxwlDepthSdkRoot)&quot; -DeployDirectory &quot;$(TargetDir).&quot;" />
   </Target>
-  <Target Name="DeployTouchGloveRuntime" AfterTargets="Build" Condition="'$(DctsEdition)' == 'Normal' and '$(DesignTimeBuild)' != 'true'">
-    <ReadLinesFromFile File="$(MSBuildProjectDirectory)\tools\touchglove\runtime-files.txt">
-      <Output TaskParameter="Lines" ItemName="GloveDependency"/>
-    </ReadLinesFromFile>
-    <Copy SourceFiles="@(GloveDependency->'$(MSBuildProjectDirectory)\tools\touchglove\%(Identity)')" DestinationFiles="@(GloveDependency->'$(TargetDir)TouchGloveRuntime\%(Identity)')" SkipUnchangedFiles="true"/>
+  <Target Name="PrepareCxwlGloveSdk" BeforeTargets="PrepareForBuild" Condition="'$(DctsEdition)' == 'Normal' and '$(DesignTimeBuild)' != 'true'">
+    <Exec Command="powershell.exe -NoProfile -ExecutionPolicy Bypass -File &quot;$(MSBuildProjectDirectory)\tools\touchglove\prepare_sdk.ps1&quot; -SdkRoot &quot;$(CxwlGloveSdkRoot)\.&quot; -Configuration $(Configuration)" />
+  </Target>
+  <Target Name="DeployCxwlGloveSdk" AfterTargets="Build" Condition="'$(DctsEdition)' == 'Normal' and '$(DesignTimeBuild)' != 'true'">
+    <PropertyGroup>
+      <GloveRuntime>$(MSBuildProjectDirectory)\x64\sdk-dependencies\CxwlGlove-abi2-$(Configuration)\runtime</GloveRuntime>
+    </PropertyGroup>
+    <Copy SourceFiles="$(GloveRuntime)\CxwlGlove.dll;$(GloveRuntime)\Third-Party-Notices.txt" DestinationFolder="$(TargetDir)cxwl-glove-sdk" SkipUnchangedFiles="true"/>
   </Target>
   <ItemGroup>
     <ClCompile Include="tests\LiveValidation.cpp"/>

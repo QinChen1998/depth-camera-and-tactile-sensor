@@ -251,11 +251,18 @@ bool samplePadSurface(const FingerPad &pad, const Model &mesh, Finger finger, co
     const auto axis = a.section.axis + t * (b.section.axis - a.section.axis);
     const float pitch = a.pitch + t * (b.pitch - a.pitch);
     const float lateral = col - axis.x(), depth = surface.z() - axis.y();
-    const float angle = std::atan2(std::abs(lateral) * pitch, depth);
-    const float cap = std::clamp((row - pad.bands.back().lastRow()) / HeatReach, 0.f, 1.f);
-    const float margin = HeatHalfAngle * std::sqrt(1.f - cap * cap) - angle;
-    const float opacity = std::clamp(std::min(margin / HeatRim, endMargin / HeatEndFade), 0.f, 1.f);
-    if (opacity <= 0) return false;
+    if (depth <= 0 || endMargin <= 0) return false;
+    float opacity = std::min(1.f, endMargin / HeatEndFade);
+    // The straight interior is fully opaque. Only the curved cap and outer
+    // angular rim need an inverse trigonometric evaluation.
+    static const float innerSlope = std::tan(HeatHalfAngle - HeatRim);
+    const float across = std::abs(lateral) * pitch;
+    if (row > pad.bands.back().lastRow() || across > innerSlope * depth) {
+        const float cap = std::clamp((row - pad.bands.back().lastRow()) / HeatReach, 0.f, 1.f);
+        const float margin = HeatHalfAngle * std::sqrt(1.f - cap * cap) - std::atan2(across, depth);
+        if (margin <= 0) return false;
+        opacity = std::min(opacity, margin / HeatRim);
+    }
 
     // Beyond the outer grid lane, include the drop down the curved finger wall.
     // Two pixels at the same XY but different heights must not inherit the same pressure.

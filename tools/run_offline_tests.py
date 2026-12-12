@@ -62,8 +62,10 @@ def main():
     for flag in dict.fromkeys(args.flags):
         report = output / (flag + '.txt')
         started = time.monotonic()
-        # Debug UI checks include real reconnect/settling waits.
-        timeout = 240 if args.configuration == 'Debug' and flag == 'tactile-visualization-test' else 150
+        # These Debug suites include real reconnect and animation waits as well
+        # as unoptimized software rendering. Keep Release and all assertions unchanged.
+        long_ui = flag in ('port-ui-smoke-test', 'tactile-visualization-test')
+        timeout = 240 if args.configuration == 'Debug' and long_ui else 150
         print('RUN ' + args.configuration + ' ' + flag, flush=True)
         try:
             process = subprocess.run([str(executable), '--' + flag, str(report)], cwd=root, env=env,

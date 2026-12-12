@@ -27,10 +27,12 @@ public:
     void setHands(tactileGlove::DisplayHands hands);
     void setOptions(const Options &options);
     void setReadings(const tactileGlove::Readings &raw, const tactileGlove::Readings &baseline, double noiseThreshold,
-                     const std::array<quint64,tactileGlove::ArrayCount> *receivedUs = nullptr,
+                     const std::array<quint64,tactileGlove::ArrayCount> *updateUs = nullptr,
                      const tactileGlove::AlignedGapReadings *alignedGaps = nullptr,
                      const tactileGlove::ShearOverlay *confirmedShear = nullptr);
     void setSelection(int array, int point, const QString &regionLabel);
+    void focusSelection();
+    const tactileGlove::ArrayReadings *visibleValues(int array) const;
     void resetView();
     void frontView();
     double cameraDistance() const { return m_camera.distance; }
@@ -60,10 +62,32 @@ private:
         QImage image;
         QVector<float> inverseDepth;
         QVector<quint8> owners;
-        struct HeatPixel { tactileGlove::PressureSample sample; int offset; quint8 shade; };
+        // The curved-surface search only runs when the projection changes. Keep
+        // four local taps per pixel and allocate opposite taps only in a gap.
+        using NormalValues = std::array<float, tactileGlove::WireSlots>;
+        struct HeatTaps {
+            std::array<float, 4> weights;
+            std::array<quint8, 4> nodes;
+            float scale;
+            float apply(const NormalValues &z) const {
+                float sum = 0;
+                for (int i = 0; i < 4; ++i) sum += weights[i] * z[nodes[i]];
+                return scale * sum;
+            }
+        };
+        struct HeatPixel { HeatTaps local; int offset; quint8 shade, opacity; };
+        struct HeatBlend { HeatTaps opposite; float fallback; };
+        struct HeatBatch {
+            QVector<HeatPixel> sites;
+            QVector<HeatBlend> blend;
+            NormalValues local{}, opposite{};
+            bool valid = false, paired = false, visible = false;
+        };
         QImage heatImage;
         QVector<quint8> palmarShade;
-        std::array<QVector<HeatPixel>, 2> heatPixels;
+        QVector<HeatBatch> heatBatches;
+        float lastGain = -1;
+        bool lastRestColor = true;
         void prepare(QSize size, double ratio, bool heatmap);
     };
     struct Hit { QVector3D screen; double radius; int array, point; };
@@ -83,7 +107,7 @@ private:
     void beginManualNavigation();
     void invalidateView();
     void ensureHousing();
-    void rasterize(const tactileGlove::Model &glove, const QVector<QVector3D> &screen);
+    void rasterize(const tactileGlove::Model &glove);
     void mapPressureSurface(HousingLayer &layer, const TactileProjection &projection, bool focusedLayer);
     void drawPressureSurface(QPainter &painter, HousingLayer &layer);
     void drawForces(QPainter &painter, const TactileProjection &projection, bool focusedLayer,
@@ -92,15 +116,17 @@ private:
     FingerSelection fingerSelectionAt(const QPointF &position);
 
     HousingLayer m_context, m_digit;
-    QImage m_dotImage;
-    QVector<QVector3D> m_projectedMesh;
+    QImage m_dotImage, m_background;
+    double m_backgroundOpacity = -1;
+    struct ProjectedVertex { float x, y, inverseZ; };
+    QVector<ProjectedVertex> m_projectedMesh;
     QVector<Hit> m_hits;
     QPointF m_previous, m_press;
     tactileGlove::DisplayHands m_hands = tactileGlove::DisplayHands::Both;
     tactileGlove::Readings m_values{};
     tactileGlove::AlignedGapReadings m_alignedGaps{};
     std::optional<tactileGlove::ShearOverlay> m_confirmedShear;
-    std::array<quint64,tactileGlove::ArrayCount> m_receivedUs;
+    std::array<quint64,tactileGlove::ArrayCount> m_updateUs;
     std::array<tactile::Force, tactileGlove::ArrayCount> m_resultants{};
     Options m_options;
     int m_selectedArray = -1, m_selectedPoint = -1;

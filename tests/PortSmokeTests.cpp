@@ -1025,6 +1025,30 @@ void measureGloveRendering(QTextStream &out, bool interpolated)
             << " points per array, " << image.width() << 'x' << image.height()
             << " physical pixels, median " << timings[timings.size() / 2] << " ms" << Qt::endl;
     }
+    if (!interpolated || !qEnvironmentVariableIsSet("CXWL_GLOVE_TEST_DIR")) return;
+    options.mode = DisplayMode::NormalHeatmapShear;
+    options.fullFingerCoverage = true;
+    view.setOptions(options);
+    view.frontView();
+    for (int changed : {0, 1, ArrayCount}) {
+        QVector<double> timings;
+        Readings values{};
+        for (auto &region : values)
+            for (auto &point : region) point.z = 700;
+        for (int frame = 0; frame < 37; ++frame) {
+            for (int r = 0; r < changed; ++r)
+                for (auto &point : values[r]) point.z = 700 + 30 * frame;
+            QElapsedTimer timer;
+            timer.start();
+            view.setReadings(values, {}, 0);
+            view.render(&image);
+            if (frame >= 5) timings.append(timer.nsecsElapsed() * 1e-6);
+        }
+        std::sort(timings.begin(), timings.end());
+        out << "Glove heatmap fixed, changed regions " << changed << "/" << ArrayCount << ", "
+            << image.width() << 'x' << image.height() << " physical pixels, median "
+            << timings[timings.size() / 2] << " ms" << Qt::endl;
+    }
 }
 
 bool hasSolidColor(const QImage &image, const QColor &color)

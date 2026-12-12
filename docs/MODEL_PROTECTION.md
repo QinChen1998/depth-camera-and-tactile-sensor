@@ -4,11 +4,11 @@
 
 `tools/installer/build.ps1` 使用 Release 主工程构建 `触想工作台.exe`。安装载荷包含 CXWL Depth Camera SDK 3.1.0（ABI v3）、Qt 6.11.1、FFmpeg、VC++ x64 运行库及对应许可。打包时按固定的 SDK 清单核对直连运行库、解码器、插件及许可的 SHA-256。
 
-正常版从 `tools/touchglove/runtime-files.txt` 收集手套采集脚本、SDK 协议和 pySerial 的 Windows 模块及许可。打包时逐文件与源码核对 SHA-256。采集使用目标电脑已有的 Python 3.7 或更高版本。
+正常版手套部署 `cxwl-glove-sdk/CxwlGlove.dll` 和随包的 `Third-Party-Notices.txt`。打包时按准备目录逐项核对 SHA-256，客户版排除整个手套目录。旧的 Python 采集工具只用于开发。
 
 构建检查会拒绝暂存目录内的模型运行包、伴随推理程序、模型文件和编译中间产物。Depth Pro 2-S 研究运行包使用 `tools/depthpro2/build.ps1` 独立组装，模型许可随 `DepthPro2Runtime/` 保存。`-Edition Normal` 是默认值，主机推理不可用时，首次实际选档为普通板端档，配置保存 `host_assisted_depth` 偏好。`-Edition Customer` 只提供 48×32 板端普通及高精度两个档位，首次使用普通档。两种安装版分别使用 `%LOCALAPPDATA%/DepthCameraAndTactileSensor/config` 和 `%LOCALAPPDATA%/DepthCameraAndTactileSensorCustomer/config`。
 
-在 PowerShell 7 中从项目根目录运行。需要 VS 2022 v143、Qt 6.11.1 MSVC x64 及对应 Qt 源码许可、Inno Setup 和简体中文消息文件。首次构建时，将 `DCTS_DEPTH_SDK_DIR` 指向已解包的官方 Windows SDK 3.1.0。每版使用 `x64/validation/` 下的独立构建目录。
+在 PowerShell 7 中从项目根目录运行。需要 VS 2022 v143、Qt 6.11.1 MSVC x64、Inno Setup 和简体中文消息文件。如果 Qt 安装目录缺少 `LGPL-3.0-only.txt` 或 `qtimageformats-6.11.1.spdx`，脚本会使用深度 SDK 中同版本的文件，并按 SDK 清单校验 SHA-256。首次构建时，将 `DCTS_DEPTH_SDK_DIR` 指向已解包的官方 Windows SDK 3.1.0。每版使用 `x64/validation/` 下的独立构建目录。
 
 ```powershell
 $work = Join-Path $PWD ('x64/validation/installer-' + (Get-Date -Format 'yyyyMMdd-HHmmss'))
