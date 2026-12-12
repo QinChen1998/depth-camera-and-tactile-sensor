@@ -2,7 +2,7 @@
 
 上位机由 `RvAssistDepth` 管理 Depth Pro 2-S 或 UniDepth V2-Small 推理子进程。应用负责同帧配对、全局尺度校正、诊断和加载错误反馈。
 
-本项目是独立的 Windows x64 传感器上位机，主窗口提供磁触觉、深度图、点云和摄像头原视频。正常版触觉手套提供「SDK」和「模拟」，默认通过本机 UDP 接收 SDK 数据。当前安装构建与历史模型保护见 [安装包与模型保护](MODEL_PROTECTION.md)，维护约束见工作区的 AGENTS.md（仅本地保存）。
+本项目是独立的 Windows x64 传感器上位机，主窗口提供磁触觉、深度图、点云和摄像头原视频。正常版触觉手套提供「SDK」和「模拟」，默认由原生 SDK 直连 USB，可选本机 UDP。当前安装构建与历史模型保护见 [安装包与模型保护](MODEL_PROTECTION.md)，维护约束见工作区的 AGENTS.md（仅本地保存）。
 
 ## 产品边界
 
@@ -53,7 +53,8 @@ flowchart TD
 | `TactileDockWidget.*`、`sensors/TactileVisualizationWidget.*` | 磁触觉操作、曲线、三维显示与串口连接 |
 | `sensors/TactileSerialSource.*` | 串口测量、设备型号识别及有界自动置零 |
 | `sensors/TactileSceneAdapter.*`、`TactileSurfaceModel.*`、`TactileCanvas.*` | 触觉场景、PLY 表面和 Qt Widgets 投影 |
-| `sensors/TactileGloveWidget.*`、`TactileGloveInput.cpp`、`TactileGloveStream.*` | 手套来源切换、单手绑定、本机 UDP、逐区历史及回归测试用的 SDK 录制回放 |
+| `sensors/TactileGloveSdk.*`、`TactileGloveCapture.cpp`、`TactileGloveRecording*`、`TactileGloveOverview.cpp` | 原生会话、录制回放、CSV 导出、分区概览和峰值定位 |
+| `sensors/TactileGloveWidget.*`、`TactileGloveInput.cpp`、`TactileGloveStream.*` | 手套来源切换、单手绑定、USB 和本机 UDP、逐区历史与健康检查 |
 | `sensors/TactileGloveLayout.*`、`TactileGloveMapping.*`、`TactileGloveModel.*`、`TactileGloveCanvas.*` | 物理点、插值拓扑、安装映射与三维显示 |
 | `sensors/DepthSdkClient.*`、`sensors/RvSessionSdk.cpp` | SDK 设备管理、RGB 和深度回调、同代次质量图及配对 |
 | `sensors/RvSessionController.*` | 设备身份、成像状态机、配对、结果时效、共享采集和停止 |
@@ -143,11 +144,13 @@ SDK 回调的 RGB 解码时间属于主机单调时钟。ToF 采集时间属于�
 
 拇指指根和指尖阵列在右手网格的 XY 平面整体偏移 (+3.5, +0.4) mm，再投影到指腹表面。左手镜像该位移。阵列之间的补点、热图和合力箭头沿用调整后的位置。
 
-手套的模拟场景目标为 100 Hz。实机采集每 10 ms 从各区最近一次回包生成整手快照，未更新的区域复用原值和回包身份。SDK v1 接收和文件回放独立推进各区域历史，界面可见时以约 30 Hz 合并刷新。曲线保存最近 10 秒的观测样本，只在对应区域的有效回包序号推进时追加。时间字段、跨区回包时间窗、失效规则与回放格式见[手套离线接入](TOUCHGLOVE_OFFLINE.md)。
+手套以 100 Hz 为模拟目标频率。实机由 `TactileGloveSdk` 在单个工作线程内打开、启动、读取、停止和释放 CXWL Glove SDK 会话。读取超时 25 ms，待处理快照队列上限 256 帧，队列从空变为非空时才通知界面。阻塞超过容量会淘汰最旧帧，后续由整手序号差记录缺帧。UDP 与录制经过同一个 SDK 解码器。三种输入都使用 `GloveStream` 处理有效性、整手和分区序号、复用、重启、过期与置零。2.1 独立健康跟踪器按当前安装表启用槽位，告警只参与提示。
+
+实测视口和曲线按 16 ms 周期合并刷新，重复保持的读数跳过视口重绘。数值表刷新间隔至少 32 ms，概览通常每 100 ms 更新，选点、置零和回放定位立即生效。曲线最多显示最近 10 秒的有效观测。录制保留原始 TGLV 包与单独的上下文，回放独立调度，拖动时先定位到目标时刻之前的可见历史再正序重建。CSV 导出在后台执行。视口概览只读已映射、过滤和置零的物理点，分区和峰值定位复用同一个选点入口。详见[手套接入与回放](TOUCHGLOVE_OFFLINE.md)。
 
 手套每个区域引用 26、18、8 点之一的布局。P 点在三维、列表和曲线中共享局部身份。18 点指尖的标准插值在顶排两个 P 之间的三分之一和三分之二处各补一个 I，整片共 58 点。26 点拇指尖顶排取中点，各排之间分别错开补 3、4、4、4、4 个 I，整片共 46 点。两类指尖的顶排均以梯形衔接下一排。8 点贴片以中央 60% 的纵向跨度布置两排 P，分别在间距的三分之一和三分之二处插入一排 I，横向半间距采样得到 4×7 个显示点。密度偏好用 native／standard 保存，首次读取兼容旧值 25、45、49、81。
 
-「法向力与切向力」模式用 Fz 为贴面点着色。「法向力热图与切向力」通过手套表面深度反投影，将可见指腹像素映射到阵列行列坐标。每个像素缓存最多四个原始测点的索引、插值权重和阵列外的衰减距离。视角或覆盖范围改变时更新映射，每帧用当前显示读数着色。
+「法向力与切向力」模式用 Fz 为贴面点着色。「法向力热图与切向力」通过手套表面深度反投影，将可见指腹像素映射到阵列行列坐标。每个像素缓存最多四个原始测点的索引、插值权重和阵列外的衰减距离。视角或覆盖范围改变时重建映射。固定视角下按贴片缓存热图，只有法向读数、可见性、配对或色标改变才重绘对应像素。失效区会清除旧颜色。流畅模式在复用的透明图层上批量绘制点阵，每帧只清理、合成实际覆盖的矩形。
 
 四种模式分别保存切向力合力开关。实测 P 的槽号和局部轴来自当前安装映射。绑定手别后默认使用顺序槽位和同向 XYZ，导入后使用文件中各区域的定义。每个点的切向分量转换到模型坐标再合成，并投影到区域参考测点的切平面。聚焦时在该指物理点绘制箭头。
 
@@ -196,7 +199,7 @@ SDK 回调的 RGB 解码时间属于主机单调时钟。ToF 采集时间属于�
 
 ## 运行和客户环境
 
-成像和磁触觉模块使用原生 C++/Qt、TensorRT 与原生 RV 控制。正常版触觉手套的实机采集使用本机 Python 3.7 或更高版本及随包的 Windows 串口模块。开发验证脚本使用 Python，部分需要 NumPy。
+成像和磁触觉模块使用原生 C++/Qt、TensorRT 与原生 RV 控制。正常版手套运行时加载本地 CXWL Glove DLL。Python 仅用于开发脚本和可选的旧 UDP 发送器，部分验证需要 NumPy。
 
 运行包需要 Qt DLL 和插件、CXWL Depth Camera SDK 和 FFmpeg、工程控制 worker 及模型运行时，以及匹配 v143 构建的 x64 VC++ 运行库。主机 FP16 模型需要兼容的 NVIDIA RTX GPU 和驱动。本地模型包携带 TensorRT 与所需的 CUDA 用户态运行库。板端需要配套原生采集服务和受信任档案。串口设备需要对应硬件驱动，配置目录需要可写。
 

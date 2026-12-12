@@ -5,6 +5,7 @@
 #include <QPainter>
 #include <algorithm>
 #include <cmath>
+#include <utility>
 
 namespace {
 
@@ -90,6 +91,12 @@ void TactileGloveCanvas::mapPressureSurface(HousingLayer &layer, const TactilePr
     const int interior = std::min(255, int(std::ceil(3 * feather + rim)));
     const auto *depth = layer.inverseDepth.constData();
     const auto *foreground = m_focusId && !focusedLayer ? m_digit.owners.constData() : nullptr;
+    QVector<int> offsetsInScanOrder;
+    const auto taps = [](const PointWeights &p, float scale) {
+        HousingLayer::HeatTaps result{p.weights, {}, scale};
+        for (int i = 0; i < 4; ++i) result.nodes[i] = quint8(p.nodes[i]);
+        return result;
+    };
     // Unproject the foremost housing surface, so color follows the curved mesh even at grazing angles.
     for (int y = 0; y < height; ++y) {
         for (int x = 0; x < width; ++x) {
@@ -106,7 +113,13 @@ void TactileGloveCanvas::mapPressureSurface(HousingLayer &layer, const TactilePr
             const auto surface = projection.unproject(screen, 1.f / depth[at]) - offsets[hand];
             PressureSample sample;
             if (locatePressureSample(Hand(hand), finger, surface, m_options.fullFingerCoverage, sample) && sample.opacity) {
-                layer.heatPixels[hand].append({sample, at, quint8(shade - 1)});
+                const int a = arrayIndex(Hand(hand), sample.nearRegion);
+                const int side = sample.heatFarWeight ? sample.farRegion - sample.nearRegion : 0;
+                Q_ASSERT(side >= -1 && side <= 1);
+                auto &batch = layer.heatBatches[3 * a + 1 + side];
+                batch.sites.append({taps(sample.nearPoints, sample.heatNearWeight), at, quint8(shade - 1), sample.opacity});
+                if (side) batch.blend.append({taps(sample.farPoints, sample.heatFarWeight), 1.f - sample.between});
+                offsetsInScanOrder.append(at);
                 distance[at] = quint8(interior);
             }
         }
@@ -127,38 +140,79 @@ void TactileGloveCanvas::mapPressureSurface(HousingLayer &layer, const TactilePr
         }
         distance[at] = quint8(d);
     };
-    for (auto &sites : layer.heatPixels) {
-        for (const auto &site : sites) relax(site.offset, 1);
-        for (auto it = sites.rbegin(); it != sites.rend(); ++it) {
-            relax(it->offset, -1);
-            const float t = std::clamp((distance[it->offset] - rim) / (3 * feather), 0.f, 1.f);
-            it->sample.opacity = quint8(qRound(it->sample.opacity * t * t * (3.f - 2.f * t)));
+    for (const int at : std::as_const(offsetsInScanOrder)) relax(at, 1);
+    for (auto it = offsetsInScanOrder.crbegin(); it != offsetsInScanOrder.crend(); ++it) relax(*it, -1);
+    for (auto &batch : layer.heatBatches) {
+        for (auto &site : batch.sites) {
+            // A fixed four-pixel fade can swallow an entire outer taxel in the
+            // two-hand view. Preserve peaks close to a physical site, keeping
+            // the silhouette clear and the full feather on extrapolated tails.
+            const auto &w = site.local.weights;
+            const float support = site.local.scale * std::max({w[0], w[1], w[2], w[3]});
+            const float core = std::clamp((support - .45f) * 2.f, 0.f, 1.f);
+            const float width = feather * (1.f - .5f * core * core * (3.f - 2.f * core));
+            const float t = std::clamp((distance[site.offset] - rim) / (3 * width), 0.f, 1.f);
+            site.opacity = quint8(qRound(site.opacity * t * t * (3.f - 2.f * t)));
         }
     }
 }
 
 void TactileGloveCanvas::drawPressureSurface(QPainter &painter, HousingLayer &layer)
 {
-    if (layer.heatImage.isNull() || (layer.heatPixels[0].isEmpty() && layer.heatPixels[1].isEmpty())) return;
+    using namespace tactileGlove;
+    if (layer.heatImage.isNull()) return;
     const auto range = heatmapRange(m_options);
-    if (m_options.modelColorAtRest && std::none_of(m_values.cbegin(), m_values.cend(), [&range](const auto &array) {
-        return std::any_of(array.cbegin(), array.cend(), [&range](const auto &v) { return v.z > range.idle; });
-    })) return;
+    const bool recolor = layer.lastGain != m_options.heatmapGain || layer.lastRestColor != m_options.modelColorAtRest;
+    layer.lastGain = m_options.heatmapGain;
+    layer.lastRestColor = m_options.modelColorAtRest;
     auto *pixels = reinterpret_cast<QRgb *>(layer.heatImage.bits());
     const auto &colors = pressurePalette();
-    for (const auto hand : {tactileGlove::Hand::Left, tactileGlove::Hand::Right}) {
-        const auto &sites = layer.heatPixels[int(hand)];
-        if (sites.isEmpty()) continue;
-        for (const auto &site : sites) {
-            const auto &s = site.sample;
-            const auto values = coverageReadings(hand, s, true);
-            if (!values.nearValues) {
-                pixels[site.offset]=0;
-                continue;
+    bool visible = false;
+    for (int id = 0; id < layer.heatBatches.size(); ++id) {
+        auto &batch = layer.heatBatches[id];
+        if (batch.sites.isEmpty()) continue;
+        const int array = id / 3, side = id % 3 - 1;
+        // Update alignment once for an entire region or directed gap, never per pixel.
+        PressureSample sample;
+        sample.nearRegion = array % RegionsPerHand;
+        sample.farRegion = sample.nearRegion + side;
+        sample.heatFarWeight = side ? 1.f : 0.f;
+        const auto values = coverageReadings(Hand(array / RegionsPerHand), sample, true);
+        if (!values.nearValues) {
+            if (batch.visible)
+                for (const auto &p : std::as_const(batch.sites)) pixels[p.offset] = 0;
+            batch.valid = batch.visible = false;
+            continue;
+        }
+        const bool paired = side && values.farValues;
+        bool dirty = recolor || !batch.valid || paired != batch.paired;
+        const auto remember = [&](HousingLayer::NormalValues &z, const ArrayReadings &readings) {
+            for (int i = 0; i < WireSlots; ++i) {
+                const auto value = float(readings[i].z);
+                dirty |= z[i] != value;
+                z[i] = value;
             }
-            const float value = s.heatValue(*values.nearValues, values.farValues);
+        };
+        remember(batch.local, *values.nearValues);
+        if (paired) remember(batch.opposite, *values.farValues);
+        if (!dirty) {
+            visible |= batch.visible;
+            continue;
+        }
+        batch.valid = true;
+        batch.paired = paired;
+        batch.visible = false;
+        const auto *sites = batch.sites.constData();
+        const auto *blend = batch.blend.constData();
+        for (qsizetype i = 0; i < batch.sites.size(); ++i) {
+            const auto &site = sites[i];
+            float value = site.local.apply(batch.local);
+            if (side) {
+                if (paired) value += blend[i].opposite.apply(batch.opposite);
+                else value *= blend[i].fallback;
+            }
             const float pressure = std::isfinite(value) ? std::max(0.f, value) : 0.f;
-            int alpha = s.opacity;
+            int alpha = site.opacity;
             if (m_options.modelColorAtRest && pressure < range.fullyColored) {
                 if (pressure <= range.idle) {
                     pixels[site.offset] = 0;
@@ -169,7 +223,9 @@ void TactileGloveCanvas::drawPressureSurface(QPainter &painter, HousingLayer &la
             const float level = std::min(1.f, pressure / range.maximum);
             const QRgb color = colors[site.shade][qRound(level * (ColorSteps - 1))];
             pixels[site.offset] = alpha == 255 ? color : qPremultiply(qRgba(qRed(color), qGreen(color), qBlue(color), alpha));
+            batch.visible |= alpha > 0;
         }
+        visible |= batch.visible;
     }
-    painter.drawImage(rect(), layer.heatImage);
+    if (visible) painter.drawImage(rect(), layer.heatImage);
 }

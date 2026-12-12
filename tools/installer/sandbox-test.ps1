@@ -70,24 +70,23 @@ try {
     Check 'application_local_vc_runtime' (Test-Path (Join-Path $app 'VCRUNTIME140.dll'))
     Check 'desktop_shortcut' ((Test-Path -LiteralPath $shortcut) -and
         (New-Object -ComObject WScript.Shell).CreateShortcut($shortcut).TargetPath -eq $exe)
-    $glove=Join-Path $app 'TouchGloveRuntime'
-    $gloveFiles=@($expected.files.PSObject.Properties | Where-Object { $_.Name -like 'TouchGloveRuntime/*' })
+    $glove=Join-Path $app 'cxwl-glove-sdk'
+    $gloveFiles=@($expected.files.PSObject.Properties | Where-Object { $_.Name -like 'cxwl-glove-sdk/*' })
     if($customer){
         Check 'customer_without_glove_capture' ($gloveFiles.Count -eq 0 -and -not (Test-Path -LiteralPath $glove))
     }else{
         $installed=@(Get-ChildItem -LiteralPath $glove -Recurse -File)
-        $gloveMatches=$installed.Count -eq $gloveFiles.Count -and $gloveFiles.Name -contains 'TouchGloveRuntime/capture.py' -and
-            $gloveFiles.Name -contains 'TouchGloveRuntime/touchglove_udp.py'
+        $gloveMatches=$installed.Count -eq $gloveFiles.Count -and $gloveFiles.Name -contains 'cxwl-glove-sdk/CxwlGlove.dll' -and
+            $gloveFiles.Name -contains 'cxwl-glove-sdk/Third-Party-Notices.txt'
         foreach($file in $gloveFiles){
             $gloveMatches=$gloveMatches -and (Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $app $file.Name)).Hash -eq $file.Value
         }
-        Check 'installed_glove_scripts_and_license' $gloveMatches
+        Check 'installed_glove_sdk_and_notices' $gloveMatches
     }
-    $allowedScripts=@($gloveFiles | Where-Object { $_.Name -like '*.py' } | ForEach-Object { [IO.Path]::GetFullPath((Join-Path $app $_.Name)) })
     $forbidden=@(Get-ChildItem -LiteralPath $app -Recurse -File | Where-Object {
         $_.Extension -match '^\.(onnx|ovm|engine|safetensors|dctsm|pdb|rknn|pyd|pyc)$' -or
             $_.Name -match '^python(w|3[0-9.]*)?\.(exe|dll|zip|_pth)$' -or
-            ($_.Extension -eq '.py' -and $_.FullName -notin $allowedScripts) -or
+            $_.Extension -eq '.py' -or
             $_.Name -match '^(README|AGENTS)(\..*)?$|^(PackModelCopy|DctsDepthPro2Worker)\.exe$|^(DctsDepthPro2Runtime|nvinfer.*|cudart64_.*)\.dll$|model_key_material'
     })
     Check 'no_plaintext_models_or_development_files' ($forbidden.Count -eq 0)

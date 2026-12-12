@@ -1,4 +1,4 @@
-"""Workbench-owned TouchGlove 1.0.0 acquisition. The parent keeps stdin open."""
+"""Legacy developer UDP sender for TGLV v1. The parent keeps stdin open."""
 import re
 import socket
 import sys
@@ -7,7 +7,7 @@ import time
 from contextlib import ExitStack
 from pathlib import Path
 
-# The desktop uses isolated mode. Load the adjacent protocol and Windows serial modules.
+# Load the adjacent protocol and Windows serial modules even in isolated mode.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import serial
 from serial.tools.list_ports import comports

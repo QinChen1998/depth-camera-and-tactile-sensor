@@ -4,6 +4,8 @@
     <file alias="right_glove_hollow.ply">assets/tactile_glove/right_glove_hollow.ply</file>
   </qresource>
   <qresource prefix="/tactile-glove-data">
+    <file alias="mapping/left.json">assets/tactile_glove/left.json</file>
+    <file alias="mapping/right.json">assets/tactile_glove/right.json</file>
     <file alias="measured-snapshot.tglv">assets/tactile_glove/measured-snapshot.tglv</file>
     <file alias="one-real-frame.json">tests/fixtures/touchglove/one-real-frame.json</file>
   </qresource>

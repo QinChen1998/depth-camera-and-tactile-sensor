@@ -91,20 +91,24 @@ void Painter::drawArrow(const QVector3D &anchor, const Arrow &arrow, const QColo
     const double extentSquared = QPointF::dotProduct(offset, offset);
     if (extentSquared < .05 * .05) return;
     const double shaft = std::max(.8, m_projection.pixels(width * size * MillimetresPerUnit, end.z()));
-    if (cover) {
-        // The dot is painted after the arrows. Leave a half-pixel margin for its rasterized edge.
-        const double interior = cover->radius - .5;
-        const double room = interior - shaft;
-        const auto shaftOffset = shaftEnd - start;
-        if (room >= 0 && extentSquared <= interior * interior
-            && QPointF::dotProduct(shaftOffset, shaftOffset) <= room * room) return;
-    }
     const auto normal = QPointF(-offset.y(), offset.x()) * (shaft / std::sqrt(extentSquared));
+    if (cover) {
+        // Cull only when the opaque part of the later dot covers the round shaft
+        // and all three vertices of the head, including the wider base corners.
+        const double interior = cover->radius - .5;
+        const double room = interior - .5 * shaft;
+        const auto base = shaftEnd - start;
+        const double length2 = QPointF::dotProduct(base, base);
+        const double corner2 = length2 + shaft * shaft + 2 * std::abs(QPointF::dotProduct(base, normal));
+        if (room >= 0 && length2 <= room * room && std::max(extentSquared, corner2) <= interior * interior)
+            return;
+    }
     m_painter.setPen(QPen(color, shaft, Qt::SolidLine, Qt::RoundCap));
     m_painter.drawLine(start, shaftEnd);
     m_painter.setPen(Qt::NoPen);
     m_painter.setBrush(color);
-    m_painter.drawPolygon(QPolygonF{head, shaftEnd + normal, shaftEnd - normal});
+    const QPointF triangle[]{head, shaftEnd + normal, shaftEnd - normal};
+    m_painter.drawPolygon(triangle, 3);
 }
 
 void drawAxes(QPainter &painter, const TactileProjection &projection, const QVector3D &origin, float length)

@@ -1,5 +1,6 @@
 #pragma once
 #include "TactileGloveStream.h"
+#include <QJsonObject>
 
 namespace tactileGlove {
 // Slot order and local axes for display. Empty entries deliberately have no physical output.
@@ -11,8 +12,11 @@ struct InstallationMap {
         ArrayReadings mapSample(const std::deque<GloveSample> &history, size_t index, int jumpLimit) const;
     };
     std::array<RegionMap, GloveRegions> regions;
-    static InstallationMap sequentialDefault();
+    QString version;
+    static InstallationMap sequentialDefault(bool rightHand = false);
     bool load(const QByteArray &json, bool rightHand);
+    bool load(const QJsonObject &profile, bool rightHand);
+    QJsonObject profile(bool rightHand) const;
     bool mapped(int region) const { return !regions[region].slotsByPoint.isEmpty(); }
 };
 } // namespace tactileGlove

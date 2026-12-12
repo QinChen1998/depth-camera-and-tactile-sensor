@@ -1025,6 +1025,30 @@ void measureGloveRendering(QTextStream &out, bool interpolated)
             << " points per array, " << image.width() << 'x' << image.height()
             << " physical pixels, median " << timings[timings.size() / 2] << " ms" << Qt::endl;
     }
+    if (!interpolated || !qEnvironmentVariableIsSet("CXWL_GLOVE_TEST_DIR")) return;
+    options.mode = DisplayMode::NormalHeatmapShear;
+    options.fullFingerCoverage = true;
+    view.setOptions(options);
+    view.frontView();
+    for (int changed : {0, 1, ArrayCount}) {
+        QVector<double> timings;
+        Readings values{};
+        for (auto &region : values)
+            for (auto &point : region) point.z = 700;
+        for (int frame = 0; frame < 37; ++frame) {
+            for (int r = 0; r < changed; ++r)
+                for (auto &point : values[r]) point.z = 700 + 30 * frame;
+            QElapsedTimer timer;
+            timer.start();
+            view.setReadings(values, {}, 0);
+            view.render(&image);
+            if (frame >= 5) timings.append(timer.nsecsElapsed() * 1e-6);
+        }
+        std::sort(timings.begin(), timings.end());
+        out << "Glove heatmap fixed, changed regions " << changed << "/" << ArrayCount << ", "
+            << image.width() << 'x' << image.height() << " physical pixels, median "
+            << timings[timings.size() / 2] << " ms" << Qt::endl;
+    }
 }
 
 bool hasSolidColor(const QImage &image, const QColor &color)
@@ -2685,6 +2709,26 @@ int runPortSmokeTests(SensorMainWindow &window,LanguageManager &language,const Q
                 &&snapshot.metadata["depth_K"].toArray()==RvCameraView::intrinsics(profile));
         }
     }
+    // Clean installations exclude the research runtime. Its real preflight,
+    // disabled menu and fallback were checked above. For the following injected
+    // depth frames only, supply a successful preflight result to this one test
+    // controller. Never fake the worker or change the result for reopened sessions.
+    const auto initialErrors = session->m_hostInferenceStartupErrors;
+    const auto restoreErrors = qScopeGuard([&] { session->m_hostInferenceStartupErrors = initialErrors; });
+    if (!hostAvailable && qEnvironmentVariable("RV_TEST_OFFLINE_ONLY") == "1") {
+        session->m_hostInferenceStartupErrors.insert(visibleHostModel, QString());
+        session->selectImagingScheme(visibleHostScheme, {});
+        check("OFFLINE_SYNTHETIC_DEPTH_VIEW_WITHOUT_INFERENCE_RUNTIME",
+              session->currentImagingScheme() == visibleHostScheme && session->userStopped()
+              && !RvAssistDepth::preflightError(visibleHostModel).isEmpty());
+    }
+    // A stored host preference survives fallback. A fresh controller may
+    // activate it only when the actual runtime is available.
+    const auto restoredHostPreference = [&](const RvSessionController &reopened) {
+        return QSettings().value("depth/imagingScheme") == visibleHostScheme
+            && reopened.currentImagingScheme() == (hostAvailable ? visibleHostScheme : ordinaryScheme)
+            && reopened.assistDepthEnabled() == hostAvailable && reopened.assistExperiment() == "B";
+    };
     {
         auto *dock = window.findChild<QDockWidget *>("pointCloudDock");
         auto *depthDock = window.findChild<QDockWidget *>("depthMapDock");
@@ -3402,7 +3446,7 @@ int runPortSmokeTests(SensorMainWindow &window,LanguageManager &language,const Q
         QSettings().setValue("depth/imagingScheme",retired);
         QSettings().setValue("depth/boardLiteSrHostHoleMode",2);
         RvSessionController reopened;
-        check(QString("RETIRED_SCHEME_MIGRATES_TO_G_")+retired,reopened.currentImagingScheme()==visibleHostScheme&&reopened.userStopped()&&reopened.assistDepthEnabled()&&reopened.dtofCandidateMode()==RvDtofCandidates::Native48&&!QSettings().contains("depth/boardLiteSrHostHoleMode"));
+        check(QString("RETIRED_SCHEME_MIGRATES_TO_G_")+retired,restoredHostPreference(reopened)&&reopened.userStopped()&&reopened.dtofCandidateMode()==RvDtofCandidates::Native48&&!QSettings().contains("depth/boardLiteSrHostHoleMode"));
     }
     for(const auto &migration : {
             std::pair{"board_native_tof48", RvSessionController::Native48ExtendedIntegrationScheme},
@@ -3534,7 +3578,7 @@ int runPortSmokeTests(SensorMainWindow &window,LanguageManager &language,const Q
         &&window.depth()->selectedWidth()==480&&window.depth()->selectedHeight()==640);
     {
         RvSessionController reopened;
-        check("B_SCHEME_PERSISTS",reopened.currentImagingScheme()==visibleHostScheme&&reopened.assistExperiment()=="B");
+        check("B_SCHEME_PERSISTS",restoredHostPreference(reopened));
         constexpr qint64 rgbNs=20000000000LL;
         const QString boot="12345678-1234-1234-1234-123456789abc";
         const QString generation(32,'a');
@@ -3567,7 +3611,7 @@ int runPortSmokeTests(SensorMainWindow &window,LanguageManager &language,const Q
         QSettings().setValue("depth/imagingScheme",QLatin1String(old));
         RvSessionController reopened;
         check(QString("OLD_ASSISTED_SCHEME_MIGRATES_")+QLatin1String(old),
-              reopened.currentImagingScheme()==visibleHostScheme&&reopened.assistExperiment()=="B");
+              restoredHostPreference(reopened));
     }
     {
         const auto model=QLatin1String(RvCameraView::UniDepthVgaNative48);

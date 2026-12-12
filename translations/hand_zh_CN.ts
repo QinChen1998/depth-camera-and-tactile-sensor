@@ -3897,31 +3897,11 @@ SSH 指纹：%2
 </context>
   <context>
     <name>TactileGloveWidget</name>
-    <message><source>Starting glove capture…</source><translation>正在启动手套采集…</translation></message>
-    <message><source>Cannot start glove capture: %1</source><translation>无法启动手套采集：%1</translation></message>
-    <message><source>Glove capture exited (%1). Retrying…</source><translation>手套采集已退出（%1），正在重试…</translation></message>
-    <message><source>Glove capture scripts are missing from %1.</source><translation>缺少手套采集脚本，请检查 %1。</translation></message>
-    <message><source>Python 3.7 or later was not found. Install Python 3, then click Connect sensor.</source><translation>缺少 Python 3.7 或更高版本的环境。请安装 Python 3 后点击「连接传感器」。</translation></message>
     <message><source>Connect sensor</source><translation>连接传感器</translation></message>
     <message><source>Disconnect sensor</source><translation>断开传感器</translation></message>
-    <message><source>More than one glove reports USB channel %1.</source><translation>检测到多个手套 USB 通道 %1，请核对连接。</translation></message>
-    <message><source>Waiting for glove serial ports: %1</source><translation>正在等待手套串口：%1</translation></message>
-    <message><source>Glove disconnected. Waiting for reconnection…</source><translation>手套已断开，正在等待重新接入…</translation></message>
     <message>
       <source>Invalid region sequence or time</source>
       <translation>区域样本序号、时间或载荷不一致</translation>
-    </message>
-    <message>
-      <source>Cross-region reply window</source>
-      <translation>跨区回包时间窗</translation>
-    </message>
-    <message>
-      <source> (outside reply window)</source>
-      <translation>（超过回包时间窗）</translation>
-    </message>
-    <message>
-      <source>Published %1 µs · last reply %2 µs</source>
-      <translation>发布时间 %1 µs · 最近回包 %2 µs</translation>
     </message>
     <message>
       <source>ms</source>
@@ -4032,16 +4012,8 @@ SSH 指纹：%2
       <translation>串口断开</translation>
     </message>
     <message>
-      <source>frame %1 · gaps %2 · invalid %3 · skew %4 ms</source>
-      <translation>快照 %1 · 缺包 %2 · 无效包 %3 · 跨区时差 %4 ms</translation>
-    </message>
-    <message>
       <source>%1 · seq %2 · age %3 ms · reused %4 · skipped %5</source>
       <translation>%1 · 区域序号 %2 · 帧龄 %3 ms · 复用 %4 · 跳样 %5</translation>
-    </message>
-    <message>
-      <source>UDP stream interrupted</source>
-      <translation>UDP 数据流中断</translation>
     </message>
     <message>
       <source>Recorded time · paused</source>
@@ -4050,10 +4022,6 @@ SSH 指纹：%2
     <message>
       <source>Receiving</source>
       <translation>正在接收</translation>
-    </message>
-    <message>
-      <source>Reply rate %1 Hz · consecutive intervals P95 / P99 / max %2 / %3 / %4 ms</source>
-      <translation>回包率 %1 Hz · 连续回包间隔 P95／P99／最大 %2／%3／%4 ms</translation>
     </message>
     <message>
       <source>Duplicate %1 · out of order %2 · restarts %3</source>
@@ -4146,6 +4114,76 @@ SSH 指纹：%2
     <message><source> · holding last accepted frame</source><translation> · 保留上一合格帧</translation></message>
     <message><source>Point</source><translation>测点</translation></message>
     <message><source>Simulated Fz / counts</source><translation>模拟 Fz / counts</translation></message>
+    <message><source> (outside update window)</source><translation>（超过更新时间窗）</translation></message>
+    <message><source>%1 / %2 s</source><translation>%1 / %2 秒</translation></message>
+    <message><source>%1/%2 active</source><translation>有效区域 %1/%2</translation></message>
+    <message><source>A USB port is busy. Close other readers. Retrying in 3 s.</source><translation>USB 端口被占用，请关闭其他采集程序。3 秒后重试。</translation></message>
+    <message><source>A recording needs a bound hand and a valid point map.</source><translation>录制需要绑定手别并使用有效的点位表。</translation></message>
+    <message><source>CSV export failed: %1</source><translation>CSV 导出失败：%1</translation></message>
+    <message><source>CSV files (*.csv)</source><translation>CSV 文件 (*.csv)</translation></message>
+    <message><source>CSV saved to %1</source><translation>CSV 已保存至 %1</translation></message>
+    <message><source>Cancel</source><translation>取消</translation></message>
+    <message><source>Choose a CSV file name.</source><translation>请选择以 .csv 结尾的文件名。</translation></message>
+    <message><source>Choose a recording folder</source><translation>选择录制保存目录</translation></message>
+    <message><source>Close recording</source><translation>关闭回放</translation></message>
+    <message><source>Connecting to USB channels A–G…</source><translation>正在连接 USB 通道 A–G…</translation></message>
+    <message><source>Connection</source><translation>连接方式</translation></message>
+    <message><source>Could not finish the recording. Partial data kept at %1</source><translation>未能完成录制，部分原始数据保存在 %1</translation></message>
+    <message><source>Could not start recording: %1</source><translation>无法开始录制：%1</translation></message>
+    <message><source>Duplicate USB channels: %1. Connect one glove.</source><translation>USB 通道 %1 重复，请只连接一只手套。</translation></message>
+    <message><source>Export CSV…</source><translation>导出 CSV…</translation></message>
+    <message><source>Export all physical points</source><translation>导出全部物理测点</translation></message>
+    <message><source>Exporting physical points…</source><translation>正在导出物理测点…</translation></message>
+    <message><source>Frame %1 · gaps %2 · invalid %3 · update spread %4 ms</source><translation>帧 %1 · 缺帧 %2 · 无效包 %3 · 区域更新时间差 %4 ms</translation></message>
+    <message><source>Glove SDK error: %1</source><translation>手套 SDK 异常：%1</translation></message>
+    <message><source>Glove disconnected. Retrying in 3 s.</source><translation>手套已断开，3 秒后重试。</translation></message>
+    <message><source>Index</source><translation>食指</translation></message>
+    <message><source>Invalid or incomplete TGLV recording.</source><translation>TGLV 录制无效或不完整。</translation></message>
+    <message><source>Invalid session.json. Check the hand, mapping, zero and frame count.</source><translation>session.json 无效，请核对手别、映射、零点和帧数。</translation></message>
+    <message><source>L</source><translation>左</translation></message>
+    <message><source>Little</source><translation>小指</translation></message>
+    <message><source>Locate peak · %1 · P%2</source><translation>定位峰值 · %1 · P%2</translation></message>
+    <message><source>Missing USB channels: %1. Retrying in 3 s.</source><translation>未找到 USB 通道 %1，3 秒后重试。</translation></message>
+    <message><source>Open a glove recording</source><translation>打开手套录制</translation></message>
+    <message><source>Open recording…</source><translation>打开录制文件…</translation></message>
+    <message><source>Pause</source><translation>暂停</translation></message>
+    <message><source>Peak Fz  %1</source><translation>Fz 峰值  %1</translation></message>
+    <message><source>Play</source><translation>继续播放</translation></message>
+    <message><source>Published %1 µs · last update %2 µs</source><translation>发布时间 %1 µs · 最近更新 %2 µs</translation></message>
+    <message><source>R</source><translation>右</translation></message>
+    <message><source>Record</source><translation>录制</translation></message>
+    <message><source>Recorded gaps · %1 frames</source><translation>录制缺帧 · %1 帧</translation></message>
+    <message><source>Recording</source><translation>回放</translation></message>
+    <message><source>Recording contained no frames.</source><translation>本次录制没有收到帧。</translation></message>
+    <message><source>Recording timeline</source><translation>回放时间轴</translation></message>
+    <message><source>Recording · %1 frames</source><translation>录制中 · %1 帧</translation></message>
+    <message><source>Region update window</source><translation>跨区更新时间窗</translation></message>
+    <message><source>Replay</source><translation>重新播放</translation></message>
+    <message><source>Ring</source><translation>无名指</translation></message>
+    <message><source>Sample rate %1 Hz · update intervals P95 / P99 / max %2 / %3 / %4 ms</source><translation>有效更新率 %1 Hz · 更新间隔 P95／P99／最大 %2／%3／%4 ms</translation></message>
+    <message><source>Saved %1 frames to %2</source><translation>已保存 %1 帧至 %2</translation></message>
+    <message><source>Stop recording</source><translation>停止录制</translation></message>
+    <message><source>Stream interrupted</source><translation>数据流中断</translation></message>
+    <message><source>The source restarted. Start a new recording for the new stream.</source><translation>数据源已重启，请对新数据流重新录制。</translation></message>
+    <message><source>Touch glove recordings (*.tglv)</source><translation>手套录制 (*.tglv)</translation></message>
+    <message><source>USB capture stopped.</source><translation>USB 采集已停止。</translation></message>
+    <message><source>USB is disabled in offline mode.</source><translation>离线模式下已禁用 USB 采集。</translation></message>
+    <message><source>Unbound hand</source><translation>该手未绑定</translation></message>
+    <message><source> · %1 with alerts</source><translation> · %1 区有提示</translation></message>
+    <message><source>Highlighted points · %1</source><translation>高亮测点 · %1</translation></message>
+    <message><source>Offline channels: %1</source><translation>离线通道：%1</translation></message>
+    <message><source>P%1 · %2</source><translation>P%1 · %2</translation></message>
+    <message><source>Require all seven USB channels</source><translation>要求七路 USB 全部在线</translation></message>
+    <message><source>Saturated</source><translation>量程饱和</translation></message>
+    <message><source>Sudden change</source><translation>读数突变</translation></message>
+    <message><source>USB %1 offline · reconnecting these channels</source><translation>USB 通道 %1 离线，正在自动重连</translation></message>
+    <message><source>Unchanged XYZ</source><translation>三轴持续不变</translation></message>
+    <message><source>Frame %1 / %2</source><translation>第 %1 帧 / 共 %2 帧</translation></message>
+    <message><source>Next frame</source><translation>下一帧</translation></message>
+    <message><source>Previous frame</source><translation>上一帧</translation></message>
+    <message><source>No recent glove frames. Check the connection and try again.</source><translation>未收到近期手套数据，请检查连接后重试。</translation></message>
+    <message><source>Playback speed</source><translation>回放速度</translation></message>
+    <message><source>Chart time range</source><translation>曲线时间范围</translation></message>
   </context>
   <context>
     <name>TactileGloveCanvas</name>
