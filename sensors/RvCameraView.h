@@ -13,6 +13,8 @@
 // Immutable virtual cameras. Physical K/D/M/R/t and native rays are shared;
 // each inference graph, rectification map and projection uses one whole profile.
 namespace RvCameraView {
+inline constexpr const char *BenefitModel="unidepth_dual_tof_benefit";
+inline bool isBenefit(const QString &model){return model==QLatin1String(BenefitModel);}
 inline constexpr const char *UniDepthVgaNative48="unidepth_rgb672_vga_fp16_tof48";
 inline constexpr const char *DepthPro2Model="depthpro2_s_480x640_fp16";
 inline constexpr const char *DepthPro2VgaModel="depthpro2_s_vga_fp16";
@@ -50,6 +52,17 @@ inline constexpr Profile Rgb672VgaFp16{260.*480/324,
     "93705cb3295dd7476b44911b8a55f5215bf74e8d5eccd27cecdb1b338270a648",
     "fp16-mixed-trial","UniDepthV2-Small","unidepthv2-small-rgb672-vga.onnx",672,504,-1,"rgb672_vga_crop_v1",.0025,.01,true,
     672,504,640,480};
+// Benefit has its own calibrated optical grid, without the legacy portrait crop.
+inline constexpr Profile BenefitCamera=[] {
+    auto p=Rgb672VgaFp16;
+    p.focal=464.;
+    p.networkProfile="benefit_optical_f464_v1";
+    p.mapSha="e07b94df1d0a66402bc477e80c4116bae69a6c764a839907c593dd6a08252b62";
+    p.graphSha="66ad29e9cfa3f1906582f2a5859d3f62688557875bad3166e5705df275116abb";
+    p.graphFile="Guard_s17/step12000.pt";
+    p.conversion="torch_cuda_graph_fp16";
+    return p;
+}();
 inline constexpr QRect VgaInputRoi{16,12,640,480};
 inline constexpr QRect TofPortraitRoi{156,12,360,480};
 inline constexpr char DepthPro2Grid[]="calibrated_tof_portrait_v1";
@@ -87,12 +100,13 @@ inline const DepthPro2Runtime *recordedDepthPro2Runtime(const QString &model){
 }
 inline bool isDepthPro2(const QString &model){return recordedDepthPro2Runtime(model)!=nullptr;}
 inline bool isUniDepth(const QString &model){return isUniDepthVga(model);}
-inline bool isHostDepth(const QString &model){return isUniDepthVga(model)||isDepthPro2(model);}
+inline bool isHostDepth(const QString &model){return isBenefit(model)||isUniDepthVga(model)||isDepthPro2(model);}
 inline bool isWide(const QString &model){return isUniDepthVga(model);}
 inline bool supportsNativeGrid(const QString &model,int columns,int rows){
     return isHostDepth(model)&&columns==nativeColumns(model)&&rows==nativeRows(model);
 }
 inline const Profile &profile(const QString &model){
+    if(isBenefit(model))return BenefitCamera;
     const auto *runtime=recordedDepthPro2Runtime(model);
     return runtime?runtime->view:Rgb672VgaFp16;
 }
@@ -102,11 +116,17 @@ inline constexpr char PortraitGrid[]="tof_portrait_crop_v1";
 inline constexpr int PortraitCropX=140,PortraitCropY=0,PortraitCropWidth=360,PortraitCropHeight=480;
 inline constexpr Profile Portrait=[] {auto p=Rgb672VgaFp16;p.focal*=4./3.;p.outputWidth=480;p.outputHeight=640;return p;}();
 inline const Profile &outputProfile(const QString &model){
+    if(isBenefit(model))return BenefitCamera;
     const auto *runtime=recordedDepthPro2Runtime(model);
     return runtime?runtime->view:Portrait;
 }
 inline bool isPortrait(const QJsonObject &metadata){return metadata["assist_output_grid"]==QLatin1String(PortraitGrid);}
 inline bool validOutputGrid(const QJsonObject &m){
+    if(isBenefit(m["assist_host_model"].toString()))
+        return m["assist_output_grid"]==QLatin1String(BenefitCamera.networkProfile)
+            &&m["width"]==640&&m["height"]==480&&m["depth_stride"]==2560
+            &&m["assist_experiment"]=="Benefit"&&m["dtof_returns"]==2
+            &&m["depth_K"].toArray()==QJsonArray{464.,464.,319.5,239.5};
     if(const auto *runtime=recordedDepthPro2Runtime(m["assist_host_model"].toString())){
         const auto &view=runtime->view;
         return m["assist_output_grid"]==QLatin1String(view.networkProfile)

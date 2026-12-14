@@ -105,6 +105,9 @@ bool validPayload(const QByteArray &p,int depthBytes,bool allowMissing){
     return true;
 }
 QByteArray monocularDepth(const QByteArray &payload,const QJsonObject &metadata){
+    if(RvCameraView::isBenefit(metadata["assist_host_model"].toString()))
+        return RvCameraView::validOutputGrid(metadata) && metadata["assist_diagnostic_payload"]=="benefit_mono_z"
+            && payload.size()==RvCameraView::BenefitCamera.depthBytes() ? payload : QByteArray{};
     if(!RvCameraView::validOutputGrid(metadata)
         ||metadata["assist_diagnostic_payload"]!="mono_reasons_v1"
         ||payload.size()!=PayloadBytes)return {};

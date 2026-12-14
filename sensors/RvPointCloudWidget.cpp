@@ -457,7 +457,7 @@ void RvPointCloudWidget::acceptAssistedDepth(const QByteArray &depth, const QJso
         return;
     const bool current = fit["dtof_corrected"] == true;
     const bool held = fit["fusion_mode"] == "held_scale" && fit["scale_reference_frame_id"].toInteger() > 0;
-    m_latestDepth = current || held ? depth : QByteArray{};
+    m_latestDepth = current || held || RvCameraView::isBenefit(model) ? depth : QByteArray{};
     m_latestMonocularDepth = RvDepthDiagnostic::monocularDepth(diagnostic, metadata);
     if (displayedDepth().isEmpty()) {
         // Invalidate any conversion still running for the previous frame.

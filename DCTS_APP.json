@@ -16,7 +16,8 @@
     "board_native_tof8",
     "board_native_tof8_high_accuracy",
     "board_native_tof16",
-    "board_native_tof16_high_accuracy"
+    "board_native_tof16_high_accuracy",
+    "host_dual_tof_benefit"
   ],
   "host_assist_correction": "B",
   "measurement_capture": true,

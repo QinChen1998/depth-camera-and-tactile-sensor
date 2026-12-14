@@ -39,6 +39,7 @@ int runLiveValidation(SensorMainWindow &,const QString &,int);
 int runImagingSwitchValidation(SensorMainWindow&,const QString&);
 int runPointCloudLiveValidation(SensorMainWindow &, const QString &);
 int runMeasurementLiveValidation(SensorMainWindow &, const QString &);
+int runBenefitPreviewValidation(SensorMainWindow &,const QString &);
 int runHostAssistLiveValidation(SensorMainWindow &,const QString &);
 int runHostThermalLiveValidation(SensorMainWindow &,const QString &);
 int runUsbEnrollmentLiveValidation(SensorMainWindow &,const QString &);
@@ -171,6 +172,8 @@ int main(int argc,char **argv)
         return app.exec();
     }
 #endif
+    const bool benefitLive=flag=="--benefit-live-validation";
+    if (benefitLive && AppEdition::Customer) return 3;
     const bool hostAssistLive=flag=="--host-assist-live-validation";
     const bool hostThermalLive=flag=="--host-thermal-live-validation";
     const bool usbEnrollmentLive=flag=="--usb-enrollment-live-validation";
@@ -179,9 +182,9 @@ int main(int argc,char **argv)
     const bool measurementLive=flag=="--measurement-live-validation";
     if ((AppEdition::Customer && (hostAssistLive || hostThermalLive))
         || (measurementLive && !AppEdition::measurementCaptureEnabled())) return 3;
-    const bool live=usbEnrollmentLive||hostAssistLive||hostThermalLive||imagingSwitchLive||pointCloudLive||measurementLive||flag=="--live-validation";
+    const bool live=benefitLive||usbEnrollmentLive||hostAssistLive||hostThermalLive||imagingSwitchLive||pointCloudLive||measurementLive||flag=="--live-validation";
     if(live&&(qEnvironmentVariable("DCTS_LIVE_ENABLE")!="1"||qEnvironmentVariable("DCTS_LIVE_SERIAL").isEmpty()
-        ||(!usbEnrollmentLive&&!hostAssistLive&&!hostThermalLive&&qEnvironmentVariable("DCTS_ALLOW_SAVED_TOF_SWITCH")!="1")||qEnvironmentVariable("RV_TEST_OFFLINE_ONLY")=="1")){
+        ||(!benefitLive&&!usbEnrollmentLive&&!hostAssistLive&&!hostThermalLive&&qEnvironmentVariable("DCTS_ALLOW_SAVED_TOF_SWITCH")!="1")||qEnvironmentVariable("RV_TEST_OFFLINE_ONLY")=="1")){
         qWarning("Live validation requires explicit enablement, a device identity, and the applicable mode-switch authorization.");
         return 3;
     }
@@ -199,7 +202,7 @@ int main(int argc,char **argv)
             return 3;
         }
     }
-    if(live){
+    if(live && (!benefitLive || qEnvironmentVariable("DCTS_ALLOW_SAVED_TOF_SWITCH")=="1")){
         qputenv("CXWL_DEPTH_USB_SERIAL", qgetenv("DCTS_LIVE_SERIAL"));
         // Explicitly gated live tests may read an existing development profile
         // while keeping installed user settings and credentials untouched.
@@ -279,6 +282,7 @@ int main(int argc,char **argv)
     }
     if(testing&&flag!="--port-ui-smoke-test"&&!live)return 3;
     SensorMainWindow window(&language);window.show();
+    if(benefitLive)return runBenefitPreviewValidation(window,report);
     if(usbEnrollmentLive)return runUsbEnrollmentLiveValidation(window,report);
     if(hostAssistLive)return runHostAssistLiveValidation(window,report);
     if(hostThermalLive)return runHostThermalLiveValidation(window,report);

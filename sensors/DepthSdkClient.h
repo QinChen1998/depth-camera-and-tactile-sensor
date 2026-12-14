@@ -43,7 +43,8 @@ public:
     QJsonArray savedDevices(bool *ok = nullptr) const;
     QString activeDeviceId() const;
     QJsonObject captureDiagnostics() const;
-    bool canManageDevices() const { return m_managerState["can_manage"].toBool() && !m_request && !m_stopping && !m_shuttingDown; }
+    void setExternalCapture(bool reserved) { m_externalCapture = reserved; }
+    bool canManageDevices() const { return !m_externalCapture && m_managerState["can_manage"].toBool() && !m_request && !m_stopping && !m_shuttingDown; }
     CxwlDepthResult selectDevice(const QString &id);
     CxwlDepthResult removeDevice(const QString &id);
     CxwlDepthResult maintainBoardFiles(const QString &id, uint32_t operation);
@@ -124,5 +125,6 @@ private:
     bool m_clearDepth = false, m_clearVideo = false, m_devicesDirty = false;
     bool m_maintenanceDirty = false;
     bool m_recoveryDirty = false;
+    bool m_externalCapture = false;
     bool m_scanning = false, m_suppressNextAttachment = false;
 };

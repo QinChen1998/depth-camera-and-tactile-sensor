@@ -96,6 +96,9 @@ SensorMainWindow::SensorMainWindow(LanguageManager *language, QWidget *parent)
             RvImportDiagnostics::showFailure(this, "usb_enrollment", tr("Could not connect the depth camera over USB."), usb);
         else statusBar()->showMessage(sdk->captureStatusText(), 7000);
     }, Qt::QueuedConnection);
+    connect(m_session, &RvSessionController::benefitStopped, this, [this] {
+        if (m_closing) close();
+    }, Qt::QueuedConnection);
     connect(sdk, &DepthSdkClient::closeReady, this, [this] { if (m_closing) close(); });
     auto *usbTimer = new QTimer(this);
     usbTimer->setInterval(2500);
@@ -259,7 +262,7 @@ void SensorMainWindow::offerUsbSetup(const QJsonObject &status)
     auto *sdk = m_session->depthSdk();
     const auto state = status["state"];
     const auto checkId = status["check_id"].toInteger();
-    if (m_closing || m_session->tuner()->shutdownPending() || !sdk->userStopped() || checkId <= 0) return;
+    if (m_closing || m_session->benefitSelected() || m_session->tuner()->shutdownPending() || !sdk->userStopped() || checkId <= 0) return;
     if (state == "ready") { sdk->connectViaUsb(quint64(checkId)); return; }
     if (state != "registration_required" && state != "network_required" && state != "update_required") return;
     const auto text = state == "registration_required"
@@ -348,6 +351,12 @@ void SensorMainWindow::closeEvent(QCloseEvent *event)
         event->ignore();m_closing=true;m_session->tuner()->stop();return;
     }
     m_closing=true;
+    if (m_session->benefitActive()) {
+        event->ignore();
+        m_session->stop();
+        if (!m_session->benefitActive()) QTimer::singleShot(0,this,&QWidget::close);
+        return;
+    }
     if (!m_session->depthSdk()->shutdown()) { event->ignore(); return; }
     saveLayout();m_tactile->display()->stop();m_session->stop();event->accept();
 }

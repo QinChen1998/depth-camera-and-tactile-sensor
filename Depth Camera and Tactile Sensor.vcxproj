@@ -120,6 +120,8 @@
     <ClCompile Include="sensors\RvDtofBoardStream.cpp"/>
     <ClCompile Include="sensors\RvDtofCandidates.cpp"/>
     <ClCompile Include="sensors\RvSessionController.cpp"/>
+    <ClCompile Include="sensors\RvSessionBenefit.cpp"/>
+    <ClCompile Include="tests\BenefitPreviewValidation.cpp"/>
     <ClCompile Include="sensors\RvSessionSdk.cpp"/>
     <ClCompile Include="sensors\RvTunerController.cpp"/>
     <ClCompile Include="sensors\RvTunerProtocol.cpp"/>

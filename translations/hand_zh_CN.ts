@@ -3,6 +3,9 @@
 <TS version="2.1" language="zh_CN" sourcelanguage="en_US">
   <context>
     <name>DepthMapWidget</name>
+    <message><source>Dual ToF Benefit (preview)</source><translation>双距离 Benefit（预览）</translation></message>
+    <message><source>UniDepth V2 with two ToF returns and SNR. Uses the local GPU and fixed camera calibration.</source><translation>UniDepth V2 融合双距离和逐峰 SNR，使用本机 GPU 和固定相机标定。</translation></message>
+    <message><source>Fixed calibration</source><translation>固定标定</translation></message>
     <message><source>Move ToF points left</source><translation>向左移动 ToF 测点</translation></message>
     <message><source>Move ToF points right</source><translation>向右移动 ToF 测点</translation></message>
     <message><source>Move ToF points up</source><translation>向上移动 ToF 测点</translation></message>
@@ -1266,6 +1269,16 @@ Projected camera-Z %8 m</source>
   </context>
   <context>
     <name>RvSessionController</name>
+    <message><source>Unavailable in this edition.</source><translation>此版本不可用。</translation></message>
+    <message><source>Benefit needs the local GPU runtime and weights on drive F.</source><translation>Benefit 需要 F 盘的本机 GPU 运行环境和权重。</translation></message>
+    <message><source>Waiting for Benefit depth...</source><translation>等待 Benefit 深度图…</translation></message>
+    <message><source>Benefit uses fixed calibration. Click Start to preview.</source><translation>Benefit 使用固定标定，点击开始即可预览。</translation></message>
+    <message><source>Loading Benefit and checking camera calibration...</source><translation>正在加载 Benefit 并核对相机标定…</translation></message>
+    <message><source>Benefit timed out. Check the camera and GPU.</source><translation>Benefit 超时，请检查相机和 GPU。</translation></message>
+    <message><source>Benefit  %1 FPS  |  ToF %2%  |  Second return %3 px  |  Fixed alignment</source><translation>Benefit  %1 FPS  |  ToF 采纳 %2%  |  第二峰 %3 像素  |  固定对齐</translation></message>
+    <message><source>Benefit stopped unexpectedly. Check the camera and GPU.</source><translation>Benefit 异常停止，请检查相机和 GPU。</translation></message>
+    <message><source>Stopping Benefit and restoring the camera...</source><translation>正在停止 Benefit 并恢复相机…</translation></message>
+    <message><source>Benefit unavailable. Check USB/ADB and camera calibration.</source><translation>Benefit 不可用，请检查 USB/ADB 及相机标定。</translation></message>
     <message><source>Waiting for native ToF depth...</source><translation>正在等待原生 ToF 深度…</translation></message>
     <message><source>Native %1×%1 ToF depth</source><translation>原生 %1×%1 ToF 深度</translation></message>
     <message><source>The sensor did not confirm 1200K main integration.</source><translation>传感器未确认主积分为 1200K。</translation></message>

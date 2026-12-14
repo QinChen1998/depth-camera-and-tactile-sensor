@@ -174,21 +174,25 @@ QString DepthSdkClient::activeDeviceId() const
 
 CxwlDepthResult DepthSdkClient::selectDevice(const QString &id)
 {
+    if (m_externalCapture) return CXWL_DEPTH_BUSY;
     return CxwlDepth_SetActiveDevice(m_manager, id.toUtf8().constData());
 }
 
 CxwlDepthResult DepthSdkClient::removeDevice(const QString &id)
 {
+    if (m_externalCapture) return CXWL_DEPTH_BUSY;
     return CxwlDepth_RemoveSavedDevice(m_manager, id.toUtf8().constData());
 }
 
 CxwlDepthResult DepthSdkClient::maintainBoardFiles(const QString &id, uint32_t operation)
 {
+    if (m_externalCapture) return CXWL_DEPTH_BUSY;
     return CxwlDepth_MaintainBoardFiles(m_manager, id.toUtf8().constData(), operation);
 }
 
 void DepthSdkClient::scanUsb()
 {
+    if (m_externalCapture) return;
     if (!m_manager || m_shuttingDown || m_stopping || m_session || m_request || m_scanning
         || qEnvironmentVariable(Offline) == "1") return;
     m_scanning = CxwlDepth_ScanUsb(m_manager) == CXWL_DEPTH_OK;
@@ -213,6 +217,7 @@ CxwlDepthResult DepthSdkClient::connectViaUsb(quint64 checkId)
 
 CxwlDepthResult DepthSdkClient::requestConnection(ConnectionRequest request)
 {
+    if (m_externalCapture) return CXWL_DEPTH_BUSY;
     if (!m_manager || qEnvironmentVariable(Offline) == "1") {
         if (m_manager || m_lastCaptureFailure.isEmpty())
             rememberCaptureFailure("requestConnection", CXWL_DEPTH_UNAVAILABLE, false);

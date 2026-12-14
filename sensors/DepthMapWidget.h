@@ -66,6 +66,7 @@ private:
     int m_nativeTofRotation = 90;
     QPushButton *m_saveButton = nullptr;
     QPushButton *m_monocularButton = nullptr;
+    QLabel *m_benefitStatus = nullptr;
     QWidget *m_diagnosticsRow = nullptr;
     QPushButton *m_tofPointsButton = nullptr, *m_pairedRgbButton = nullptr;
     QWidget *m_projectionControls = nullptr;

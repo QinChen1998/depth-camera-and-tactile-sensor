@@ -78,6 +78,9 @@ public:
     static constexpr char HostAssistImagingScheme[]="host_assisted_depth";
     static constexpr char GlobalRgbImagingScheme[]="host_unidepth_rgb672_vga_fp16_tof48_g";
     static constexpr char ReuseLatestTofImagingScheme[]="host_unidepth_rgb672_vga_fp16_tof48_b";
+    static constexpr char BenefitScheme[]="host_dual_tof_benefit";
+    bool benefitSelected() const { return m_hostAssistScheme==QLatin1String(BenefitScheme); }
+    bool benefitActive() const { return m_benefitPending || m_benefitProcess; }
     static QString hostModelForImagingScheme(const QString &scheme);
     static constexpr char Native48ExtendedIntegrationScheme[]="board_native_tof48_1200k";
     static constexpr char Native48HighAccuracy1200KScheme[]="board_native_tof48_high_accuracy_1200k";
@@ -130,6 +133,7 @@ public slots:
     void setSdkInputRotation(int degrees);
 
 signals:
+    void benefitStopped();
     void hostInferenceUnavailable(const QString &explanation,const QString &detail);
     void boardFilesRequired(const RvDeviceProfile &device);
     void deviceChanged();
@@ -224,6 +228,16 @@ private:
                         quint64 epoch, const QString &generation);
     Configuration m_config;
     RvDeviceProfile m_device;
+    QString benefitPreflight() const;
+    void selectBenefit();
+    void startBenefit();
+    void waitForBenefitLease();
+    void stopBenefit();
+    void finishBenefit(const QString &error);
+    QProcess *m_benefitProcess = nullptr;
+    bool m_benefitPending = false, m_benefitStopping = false;
+    QString m_benefitNext;
+    RvDtofCandidates::Settings m_benefitSettings;
     DepthSdkClient *m_sdk = nullptr;
     QString m_sdkGeneration, m_sdkBoot;
     quint64 m_sdkEpoch = 0;
