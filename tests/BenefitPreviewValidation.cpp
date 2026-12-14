@@ -50,7 +50,7 @@ int runBenefitPreviewValidation(SensorMainWindow &window,const QString &path)
     };
     const auto old=s->tofProjectionOffset();
     int delivered=0,drawn=0,second=0,applied=0,changed=0;
-    qint64 last=0,painted=0;
+    qint64 last=0,painted=0,derived=0;
     bool valid=true,measuring=false;
     QElapsedTimer watch;
     QList<int> bins{0,0,0};
@@ -69,6 +69,12 @@ int runBenefitPreviewValidation(SensorMainWindow &window,const QString &path)
             if (frame==1 || frame==25 || frame%200==0) describe();
             if (!valid || !measuring || watch.elapsed()>=30000) return;
             const auto fit=meta["assist_fusion"].toObject();
+            const int direct=fit["accepted_pixels"].toInt(-1), extra=fit["derived_pixels"].toInt(-1);
+            valid &= fit["surface_policy"]=="surface_v1" && fit["surface_sha256"].toString().size()==64
+                && direct>=0 && extra>=0 && direct+extra<=640*480
+                && fit["second_pixels"].toInt(-1)>=0 && fit["second_pixels"].toInt()<=direct
+                && fit["dtof_corrected"].toBool()==(direct+extra>0);
+            derived+=extra;
             ++delivered;
             if (fit["second_pixels"].toInt()>0) ++second;
             if (fit["accepted_pixels"].toInt()>0) ++applied;
@@ -140,6 +146,7 @@ int runBenefitPreviewValidation(SensorMainWindow &window,const QString &path)
         note(QString("comparison=%1 scale_m=%2..%3").arg(id).arg(canvas->displayMinimum()).arg(canvas->displayMaximum()));
         note(QString("frames=%1 painted=%2 windows=%3,%4,%5 applied=%6 second=%7 changed=%8")
             .arg(delivered).arg(drawn).arg(bins[0]).arg(bins[1]).arg(bins[2]).arg(applied).arg(second).arg(changed));
+        note(QString("surface_v1 derived_pixels=%1").arg(derived));
         ok &= applied>=450 && changed>0 && drawn>=450;
     }
     describe();

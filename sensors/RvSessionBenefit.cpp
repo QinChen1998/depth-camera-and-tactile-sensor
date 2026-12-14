@@ -63,6 +63,7 @@ QString RvSessionController::benefitPreflight() const
 {
     if (AppEdition::Customer) return tr("Unavailable in this edition.");
     if (!QFileInfo::exists(interpreter()) || !QFileInfo::exists(script())
+        || !QFileInfo::exists(QFileInfo(script()).dir().filePath("surface.py"))
         || !QFileInfo::exists(experimentRoot+"/Guard_s17/step12000.pt")
         || !QFileInfo::exists(experimentRoot+"/benefit_train.json")
         || !QFileInfo::exists(experimentRoot+"/candidate.json")
@@ -162,8 +163,11 @@ void RvSessionController::startBenefit()
         const auto seq=latest["seq"].toInteger(), rgb=latest["rgb"].toInteger(-1), tof=latest["tof"].toInteger(-1);
         const auto t=latest["tof_ns"].toInteger(), r=latest["rgb_ns"].toInteger(), done=latest["finished_ns"].toInteger();
         const int used=latest["accepted"].toInt(-1), second=latest["second"].toInt(-1);
+        const int derived=latest["derived"].toInt(-1);
+        const auto policy=latest["policy"].toString(), digest=latest["policy_sha"].toString();
         if (seq<=p->seq || rgb<=p->rgb || tof<=p->tof || t<=0 || r<=0 || done<=0
-            || std::abs(r-t+30000000LL)>33000000LL || used<0 || used>640*480 || second<0 || second>used) return;
+            || std::abs(r-t+30000000LL)>33000000LL || used<0 || used>640*480 || second<0 || second>used
+            || derived<0 || derived>640*480-used || policy!="surface_v1" || digest.size()!=64) return;
         const qint64 now=std::chrono::duration_cast<std::chrono::nanoseconds>(
             std::chrono::steady_clock::now().time_since_epoch()).count();
         if (now-done>1000000000LL || done-now>5000000LL) return;
@@ -175,8 +179,9 @@ void RvSessionController::startBenefit()
         if (++p->received>1 && done>p->firstNs)
             m_videoFps=(p->received-1)*1e9/(done-p->firstNs);
         const auto &v=RvCameraView::BenefitCamera;
-        const QJsonObject fit{{"fusion_mode","dual_benefit"},{"dtof_corrected",used>0},
-                              {"accepted_pixels",used},{"second_pixels",second}};
+        const QJsonObject fit{{"fusion_mode","dual_benefit"},{"dtof_corrected",used+derived>0},
+                              {"accepted_pixels",used},{"second_pixels",second},{"derived_pixels",derived},
+                              {"surface_policy",policy},{"surface_sha256",digest}};
         const QJsonObject meta{{"width",640},{"height",480},{"depth_stride",2560},
             {"depth_unit","camera-Z_m_float32"},{"depth_K",RvCameraView::intrinsics(v)},
             {"benefit_checkpoint_sha256",QLatin1String(v.graphSha)},{"benefit_geometry_sha256",QLatin1String(v.mapSha)},

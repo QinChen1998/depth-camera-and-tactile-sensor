@@ -2,6 +2,8 @@
 
 在本机开发目录运行 START_RELEASE.cmd，在「深度图 → 成像方案」末尾选择「双距离 Benefit（预览）」。播放中切换会先停止 SDK 采集。若已停止，点击「开始」。首次需加载模型、检查相机标定并准备 CUDA，等状态栏出现帧率再观察。切回其他方案或退出时请等待相机释放。重启不会自动打开预览。客户版仍只提供原有两档。
 
+正常版当前默认在原有 Benefit 权重后启用表面校正，见 [校正方法和验收结果](BENEFIT_SURFACE.md)。手动平移保持禁用，选中本方案即可体验。状态栏中直接采纳与邻域推断分开计数，只展示前者。
+
 ## 怎样比较
 
 - 点击「仅显示单目深度」和「恢复校正深度」切换深度图及点云。每帧都包含单目与融合两份数据。切换显示时采集仍在继续，对照时请保持场景稳定，并使用相同的固定 Z 色标。
@@ -19,6 +21,6 @@ RvSessionBenefit.cpp 等待 SDK 释放相机，再启动 tools/benefit/preview.p
 - F:/Datasets/TMF8829_DualSNR_Split_20261214 下的 preview/python311、candidate.json、Guard_s17/step12000.pt、benefit_train.json、rgb15tick 和配套运行文件。入口验证权重、规则、推理代码和设备标定摘要。检查失败时会停止预览。
 - E:/WORK/dToF 中的 tools/dual_snr_round2、tools/dual_snr_fps15、tools/dual_snr_20261214 及 output/tmf8829_returns_20261214，另需 E:/WORK/UniDepthV2-Small 和工作台 x64/Release/platform-tools/adb.exe。
 
-## 验证记录
+## 初版验证记录（启用表面校正前）
 
 2026-12-14 在正常版 Release 上从 SDK 原生档切到预览，预热后测量 30 秒，再切回原生档。工作台收到 487 帧，深度图绘制 486 帧，三个 10 秒窗口分别绘制 163、162、161 帧。20 帧有像素采用第二峰。原生采集恢复成功。该记录覆盖当前相机和场景的实时显示，未评估有真值的测距精度。验收记录和同帧对照图在上述 F 盘目录的 preview/workbench4.txt 及同名前缀 PNG 中。

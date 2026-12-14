@@ -75,6 +75,9 @@ def main():
         check(sh(source/name) == manifest['source'][name], 'Changed inference file ' + name)
     import benchmark as bench
     from benchmark import device, live, raster, torch
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from surface import SurfaceBenefit, DERIVED
+    policy_sha = sh(Path(__file__).with_name('surface.py'))
     expected = os.environ.get('DCTS_LIVE_SERIAL')
     if expected:
         check(expected == device.cap.SER, 'Wrong camera selected')
@@ -86,7 +89,7 @@ def main():
     with torch.no_grad():
         candidate = bench.Candidate('Benefit', 17)
         check(candidate.ck == manifest['weights_sha'], 'Unexpected loaded weights')
-        bench.bind(candidate)
+        bench.bind(SurfaceBenefit(candidate))
         folder = root/'preview'/'sessions'/key
         folder.mkdir(parents=True, exist_ok=False)
         device.ROOT = folder
@@ -142,6 +145,8 @@ def main():
                 buf[start:start+8] = seq
                 notify(seq=count, rgb=last, tof=frame.seq, rgb_ns=stamp, tof_ns=frame.ns,
                        accepted=info['accepted'], second=info['slot2'],
+                       derived=int((machine.mask.numpy() == DERIVED).sum()),
+                       policy='surface_v1', policy_sha=policy_sha,
                        finished_ns=time.perf_counter_ns())
         check(before == device.snapshot(), 'Camera state differs after STOP')
         phase("restored after %d frames" % count)
