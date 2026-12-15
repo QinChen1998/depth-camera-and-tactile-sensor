@@ -1,4 +1,5 @@
 #include "../SensorMainWindow.h"
+#include "../tools/rv_capture/StatusPolicy.h"
 #include "../sensors/RvSessionController.h"
 #include "../sensors/DepthMapWidget.h"
 #include "../sensors/RvDepthView.h"
@@ -18,6 +19,10 @@ int runBenefitPreviewValidation(SensorMainWindow &window,const QString &path)
 {
     QFile report(path);
     if (!report.open(QIODevice::WriteOnly|QIODevice::Text)) return 3;
+    const int seconds=qEnvironmentVariableIsSet("DCTS_BENEFIT_TEST_SECONDS")
+        ? qEnvironmentVariableIntValue("DCTS_BENEFIT_TEST_SECONDS") : 30;
+    if (seconds<30 || seconds>1800 || seconds%10!=0) return 3;
+    const int durationMs=seconds*1000;
     auto *s=window.session();
     auto *w=window.depth();
     auto *dock=window.findChild<QDockWidget*>("depthMapDock");
@@ -53,7 +58,8 @@ int runBenefitPreviewValidation(SensorMainWindow &window,const QString &path)
     qint64 last=0,painted=0,derived=0;
     bool valid=true,measuring=false;
     QElapsedTimer watch;
-    QList<int> bins{0,0,0};
+    QList<int> bins(seconds/10,0);
+    int warnings=0;
     auto describe=[&]{
         note(QString("input=%1 paint=%2 visible=%3 window=%4 frame=%5 drawable=%6 mono=%7 state=%8")
             .arg(last).arg(painted).arg(canvas->isVisible()).arg(window.isVisible())
@@ -62,12 +68,14 @@ int runBenefitPreviewValidation(SensorMainWindow &window,const QString &path)
     const auto conn=QObject::connect(s,&RvSessionController::assistDepthSnapshotReady,w,
         [&](const QByteArray &z,const QJsonObject &meta,const QImage &rgb,const RvTofFrame &,const QByteArray &prior){
             const auto frame=meta["frame_id"].toInteger();
+            const int flags=meta["tof_warning_flags"].toInt(-1);
+            valid &= RvCaptureStatus::accept(unsigned(meta["tof_frame_status"].toInt(-1)),unsigned(flags));
             valid &= frame>last && rgb.size()==QSize(640,480) && z.size()==640*480*4 && prior.size()==z.size()
                 && meta["assist_experiment"]=="Benefit" && meta["dtof_returns"]==2
                 && meta["depth_unit"]=="camera-Z_m_float32" && s->depthSdk()->userStopped();
             last=frame;
             if (frame==1 || frame==25 || frame%200==0) describe();
-            if (!valid || !measuring || watch.elapsed()>=30000) return;
+            if (!valid || !measuring || watch.elapsed()>=durationMs) return;
             const auto fit=meta["assist_fusion"].toObject();
             const int direct=fit["accepted_pixels"].toInt(-1), extra=fit["derived_pixels"].toInt(-1);
             valid &= fit["surface_policy"]=="surface_v1" && fit["surface_sha256"].toString().size()==64
@@ -76,6 +84,7 @@ int runBenefitPreviewValidation(SensorMainWindow &window,const QString &path)
                 && fit["dtof_corrected"].toBool()==(direct+extra>0);
             derived+=extra;
             ++delivered;
+            if (flags) ++warnings;
             if (fit["second_pixels"].toInt()>0) ++second;
             if (fit["accepted_pixels"].toInt()>0) ++applied;
             if (z!=prior) ++changed;
@@ -85,7 +94,7 @@ int runBenefitPreviewValidation(SensorMainWindow &window,const QString &path)
         if (frame<=painted) return;
         painted=frame;
         const auto elapsed=measuring ? watch.elapsed() : -1;
-        if (elapsed>=0 && elapsed<30000) { ++drawn; ++bins[int(elapsed/10000)]; }
+        if (elapsed>=0 && elapsed<durationMs) { ++drawn; ++bins[int(elapsed/10000)]; }
     };
     const auto fail=QObject::connect(s,&RvSessionController::hostInferenceUnavailable,w,
         [&](const QString &what,const QString &why){note(what+" "+why);valid=false;});
@@ -132,7 +141,7 @@ int runBenefitPreviewValidation(SensorMainWindow &window,const QString &path)
     if (ok) {
         note("measuring");
         watch.start();measuring=true;
-        wait([&]{return watch.elapsed()>=30000 || !valid;},31000);
+        wait([&]{return watch.elapsed()>=durationMs || !valid;},durationMs+1000);
         measuring=false;
         // Render one matching pair from the actual Qt canvas, on the same colour scale.
         const auto id=last;
@@ -144,10 +153,13 @@ int runBenefitPreviewValidation(SensorMainWindow &window,const QString &path)
         ok &= last==id && !image.isNull() && !before.isNull() && image.size()==before.size()
             && image.save(path+".depth.png") && before.save(path+".mono.png");
         note(QString("comparison=%1 scale_m=%2..%3").arg(id).arg(canvas->displayMinimum()).arg(canvas->displayMaximum()));
-        note(QString("frames=%1 painted=%2 windows=%3,%4,%5 applied=%6 second=%7 changed=%8")
-            .arg(delivered).arg(drawn).arg(bins[0]).arg(bins[1]).arg(bins[2]).arg(applied).arg(second).arg(changed));
+        QStringList windows;
+        for (int count : bins) windows << QString::number(count);
+        note(QString("duration_s=%1 warnings=%2").arg(seconds).arg(warnings));
+        note(QString("frames=%1 painted=%2 windows=%3 applied=%4 second=%5 changed=%6")
+            .arg(delivered).arg(drawn).arg(windows.join(',')).arg(applied).arg(second).arg(changed));
         note(QString("surface_v1 derived_pixels=%1").arg(derived));
-        ok &= applied>=450 && changed>0 && drawn>=450;
+        ok &= applied>=15*seconds && changed>0 && drawn>=15*seconds;
     }
     describe();
     QObject::disconnect(conn);

@@ -18,8 +18,25 @@ RvSessionBenefit.cpp 等待 SDK 释放相机，再启动 tools/benefit/preview.p
 
 开发机需保留以下外部依赖，权重和采集记录均留在 F 盘，安装包不包含这套预览环境。
 
-- F:/Datasets/TMF8829_DualSNR_Split_20261214 下的 preview/python311、candidate.json、Guard_s17/step12000.pt、benefit_train.json、rgb15tick 和配套运行文件。入口验证权重、规则、推理代码和设备标定摘要。检查失败时会停止预览。
+- F:/Datasets/TMF8829_DualSNR_Split_20261214 下的 preview/python311、candidate.json、Guard_s17/step12000.pt、benefit_train.json、preview/rgb15tick-live-v1 和配套运行文件。入口验证权重、规则、推理代码和设备标定摘要。检查失败时会停止预览。
 - E:/WORK/dToF 中的 tools/dual_snr_round2、tools/dual_snr_fps15、tools/dual_snr_20261214 及 output/tmf8829_returns_20261214，另需 E:/WORK/UniDepthV2-Small 和工作台 x64/Release/platform-tools/adb.exe。
+
+## 连续预览
+
+正常版单独使用 [预览接收器](../tools/benefit/preview_stream.py)。实验中的零警告规则和 110 秒 RGB 采集程序保持原样。预览的数据通路有以下检查。
+
+- 按 [TMF8829 AN001096 第 17 页表 16](https://look.ams-osram.com/m/4e718be661792a2b/original/TMF8829-Host-driver-communication.pdf#page=17) 解析帧尾。两个子帧都必须有效，允许单独或同时出现 SPAD 电荷泵功率告警（0x08）和 VCSEL 功率提示（0x10）。工作台保留 `tof_frame_status` 和 `tof_warning_flags`，测点仍经过原来的有效性、SNR 和融合筛选。持续出现 0x08 时可检查环境光。帧有效不代表每个测点都准确。
+- 错误的会话标识、模式、帧长、子帧状态、序号、时序或丢帧仍会触发保护。RGB 按原有时间戳配对，超过 33 ms 误差的帧对不进入推理，也不重用上一帧画面。
+- 预览专用 RGB 程序仅在相机会话仍有效且持续请求图像时运行。收到停止指令、失去租约或连续 8 秒未成功发送画面时退出。预览结束后检查 STOP 应答和设备状态。运行日志在 `preview/<会话号>.log`，采集异常见 `preview/sessions/<会话号>/stream/reader_errors.json`。为限制内存，原生时序文件只保留最近 1024 至 2048 条记录，短会话按实际数量保存。
+- 如需重建 RGB 程序，在本机 Ubuntu-22.04 的工作台目录执行 `bash tools/benefit/build_rgb_preview.sh`。脚本核对源文件和头文件摘要，在 F 盘缓存中应用补丁并交叉编译，遇到已有目标时只做逐字节比对。预览进程按固定 SHA-256 核对程序及上传的临时副本。相机无需刷机。
+
+正常版实机验收入口 `--benefit-live-validation` 默认测量 30 秒。在既有实机授权条件下可设置 `DCTS_BENEFIT_TEST_SECONDS=300` 做长时验证，支持 30 至 1800 秒、10 秒的整数倍。报告中的 `frames` 为工作台收到的融合帧数，`painted` 为实际绘制的不同帧数，`windows` 为连续 10 秒窗口的绘制帧数，`warnings` 仅统计测量时段内工作台收到的有效警告帧。
+
+### 2026-12-15 正常版 Release 实机复核
+
+在同一台已标定的 RV1103 上由原生档切入，预热后测量 300 秒，再切回原生档并停止。测量期间，工作台收到并绘制 4619 帧，平均 15.40 FPS。30 个连续 10 秒窗口中 29 个达到 15 FPS，最低 14.7 FPS，最高 15.9 FPS。期间 5 帧实际出现与故障一致的 0x08 警告，均继续出图。接收线程异常记录为空，STOP 已应答，ADB 转发恢复。切回原生档确认重新出帧后停止，最终设备空闲，配置、IQ、几何和标定摘要均与采集前一致。此记录仅覆盖本次连续预览和切换，不衡量强光下的测距精度。
+
+[离线接收回归](../tools/benefit/test_preview_stream.py) 按故障日志中的第 226 帧重建帧头并配合合成负载，验证旧接收器会退出、新接收器会继续配对，也覆盖状态异常、短包、序号、时序和旧 RGB 排除。可用本机 dToF 解释器运行 `python -I -B tools/benefit/test_preview_stream.py -v`。
 
 ## 初版验证记录（启用表面校正前）
 

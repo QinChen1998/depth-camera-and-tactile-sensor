@@ -37,14 +37,6 @@ def listen():
             return
 
 
-class Recent(list):
-    # Session diagnostics stay bounded even if the preview runs for hours.
-    def append(self, value):
-        if len(self) == 2048:
-            del self[:1024]
-        super().append(value)
-
-
 def check(condition, reason):
     if not condition:
         raise RuntimeError(reason)
@@ -77,6 +69,7 @@ def main():
     from benchmark import device, live, raster, torch
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     from surface import SurfaceBenefit, DERIVED
+    from preview_stream import PreviewStream, BRIDGE, BRIDGE_SHA256
     policy_sha = sh(Path(__file__).with_name('surface.py'))
     expected = os.environ.get('DCTS_LIVE_SERIAL')
     if expected:
@@ -93,8 +86,13 @@ def main():
         folder = root/'preview'/'sessions'/key
         folder.mkdir(parents=True, exist_ok=False)
         device.ROOT = folder
-        check(sh(root/'rgb15tick') == device.TICK_BRIDGE, 'Invalid RGB helper')
-        shutil.copyfile(root/'rgb15tick', folder/'rgb15tick')
+        # This private worker runs the lease-bound bridge, not the 110 s benchmark.
+        bridge = root/'preview'/BRIDGE
+        check(sh(bridge) == BRIDGE_SHA256, 'Invalid Benefit RGB helper')
+        shutil.copyfile(bridge, folder/'rgb15tick')
+        # Stream.connect verifies the session copy and the uploaded file against
+        # the pinned digest and removes only the matching temporary helper.
+        device.TICK_BRIDGE = BRIDGE_SHA256
         # The validation adapter is pinned to one serial and calibration release.
         # Bind the lease to this particular boot, also after a power cycle.
         boot = device.cap.shell('cat /proc/sys/kernel/random/boot_id')
@@ -113,8 +111,7 @@ def main():
         if stopping.is_set():
             return
         phase("opening live streams")
-        session = device.Stream(folder/'stream', 1000, 60, triggered=True)
-        session.r_log, session.t_log = Recent(), Recent()
+        session = PreviewStream(folder/'stream')
         with mmap.mmap(-1, STRIDE*SLOTS, tagname='Local\\DctsBenefit_'+key) as buf, session.connect():
             last = -1
             count = 0
@@ -144,11 +141,14 @@ def main():
                 buf.write(seq)
                 buf[start:start+8] = seq
                 notify(seq=count, rgb=last, tof=frame.seq, rgb_ns=stamp, tof_ns=frame.ns,
+                       tof_status=frame.status, tof_warnings=frame.warnings,
                        accepted=info['accepted'], second=info['slot2'],
                        derived=int((machine.mask.numpy() == DERIVED).sum()),
                        policy='surface_v1', policy_sha=policy_sha,
                        finished_ns=time.perf_counter_ns())
         check(before == device.snapshot(), 'Camera state differs after STOP')
+        phase('ToF frames=%d warnings ' % session.seen +
+              ' '.join(f'{bits:#04x}={n}' for bits, n in session.observed.items()))
         phase("restored after %d frames" % count)
         notify(stopped=True, frames=count)
 
@@ -158,5 +158,7 @@ if __name__ == '__main__':
         main()
     except Exception as exc:
         traceback.print_exc()
-        notify(error=('{}: {}'.format(type(exc).__name__, str(exc))[:260] or 'Worker failed'))
+        adapter = sys.modules.get('preview_stream')
+        detail = adapter.error_detail(exc) if adapter else f'{type(exc).__name__}: {exc}'
+        notify(error=detail[:512])
         sys.exit(1)

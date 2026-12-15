@@ -3,6 +3,7 @@
 #include "RvAssistDepth.h"
 #include "RvCameraView.h"
 #include "../AppEdition.h"
+#include "../tools/rv_capture/StatusPolicy.h"
 #include "../RuntimeDiscovery.h"
 #include <QtCore/QDir>
 #include <QtCore/QFileInfo>
@@ -64,10 +65,11 @@ QString RvSessionController::benefitPreflight() const
     if (AppEdition::Customer) return tr("Unavailable in this edition.");
     if (!QFileInfo::exists(interpreter()) || !QFileInfo::exists(script())
         || !QFileInfo::exists(QFileInfo(script()).dir().filePath("surface.py"))
+        || !QFileInfo::exists(QFileInfo(script()).dir().filePath("preview_stream.py"))
         || !QFileInfo::exists(experimentRoot+"/Guard_s17/step12000.pt")
         || !QFileInfo::exists(experimentRoot+"/benefit_train.json")
         || !QFileInfo::exists(experimentRoot+"/candidate.json")
-        || !QFileInfo::exists(experimentRoot+"/rgb15tick")
+        || !QFileInfo::exists(experimentRoot+"/preview/rgb15tick-live-v1")
         || !QFileInfo::exists("E:/WORK/dToF/tools/dual_snr_round2/benchmark.py"))
         return tr("Benefit needs the local GPU runtime and weights on drive F.");
     return {};
@@ -164,6 +166,12 @@ void RvSessionController::startBenefit()
         const auto t=latest["tof_ns"].toInteger(), r=latest["rgb_ns"].toInteger(), done=latest["finished_ns"].toInteger();
         const int used=latest["accepted"].toInt(-1), second=latest["second"].toInt(-1);
         const int derived=latest["derived"].toInt(-1);
+        const int rawStatus=latest["tof_status"].toInt(-1), warnings=latest["tof_warnings"].toInt(-1);
+        if (!RvCaptureStatus::accept(unsigned(rawStatus),unsigned(warnings))) {
+            p->failure = tr("Invalid Benefit ToF status.");
+            stopBenefit();
+            return;
+        }
         const auto policy=latest["policy"].toString(), digest=latest["policy_sha"].toString();
         if (seq<=p->seq || rgb<=p->rgb || tof<=p->tof || t<=0 || r<=0 || done<=0
             || std::abs(r-t+30000000LL)>33000000LL || used<0 || used>640*480 || second<0 || second>used
@@ -192,6 +200,7 @@ void RvSessionController::startBenefit()
             {"assist_fusion",fit},{"source_transport","dual_tof_usb_adb"},{"source_generation",p->id},
             {"generation",qint64(epoch)},{"frame_id",seq},{"video_decoder_sequence",rgb},{"tof_sequence",tof},
             {"rgb_timestamp_ns",r},{"tof_timestamp_ns",t},{"pair_delta_ms",(r-t+30000000LL)/1e6},
+            {"tof_frame_status",rawStatus},{"tof_warning_flags",warnings},
             {"dtof_width",48},{"dtof_height",32},{"dtof_returns",2},{"dtof_fov_correction",6}};
         m_currentMetadata=meta;
         m_lastAssistFrame=seq;
@@ -263,7 +272,7 @@ void RvSessionController::finishBenefit(const QString &error)
     if (m_destroying) return;
     stopBenefit();
     if (!error.isEmpty()) {
-        m_assistInfo = tr("Benefit unavailable. Check USB/ADB and camera calibration.");
+        m_assistInfo = tr("Benefit stopped. See details for the cause.");
         setState(tr("Error"),m_assistInfo);
         emit assistStateChanged();
         emit hostInferenceUnavailable(m_assistInfo,error);

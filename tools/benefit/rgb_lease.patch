@@ -1,0 +1,39 @@
+--- rv_rgb.cpp
++++ rv_rgb.cpp
+@@ -43,5 +43,6 @@
+         char auth[32];
+         check(recv(fd,auth,32,MSG_WAITALL)==32 && !memcmp(auth,argv[1],32)&&owned(argv[1]),"RGB token");
+-        const uint64_t stop_at=ns()+110000000000ULL;
++        // Preview runs while subscribed. Keep the startup handshake deadline above.
++        // Expire only when the owner stops requesting frames or the lease is lost.
+         {
+             Camera cam(2);
+@@ -57,5 +58,13 @@
+ #endif
+             unsigned cnt=0;
+-            while(running&&ns()<stop_at) {
++            uint64_t idle_deadline=ns()+8000000000ULL;
++            uint64_t check_lease=0;
++            while(running) {
++                const uint64_t now=ns();
++                if(now>=idle_deadline) { fprintf(stderr,"RGB_IDLE_TIMEOUT\n"); break; }
++                if(now>=check_lease) {
++                    if(!owned(argv[1])) { fprintf(stderr,"RGB_LEASE_LOST\n"); break; }
++                    check_lease=now+500000000ULL;
++                }
+                 pollfd cmd{fd,POLLIN,0};
+ #ifdef TICK_RGB
+@@ -66,5 +75,4 @@
+                 if(poll(&cmd,1,0)>0)break;
+ #endif
+-                if(cnt%10==0&&!owned(argv[1]))break;
+                 v4l2_buffer b{};v4l2_plane plane{};
+                 if(!cam.acquire_latest(b,plane))continue;
+@@ -100,5 +108,6 @@
+                     sendall(fd,&pick,sizeof(pick));sendall(fd,&target,sizeof(target));
+                     sendall(fd,take_prev?previous.data():buf.data(),buf.size());
+-                    sent_stamp=pick.frame_ns;target=0;cnt++;
++                    sent_stamp=pick.frame_ns;target=0;cnt++;
++                    idle_deadline=ns()+8000000000ULL;
+                 }
+                 prev=h;prev.frame_ns=stamp;buf.swap(previous);

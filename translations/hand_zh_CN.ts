@@ -1278,7 +1278,8 @@ Projected camera-Z %8 m</source>
     <message><source>Benefit  %1 FPS  |  ToF %2%  |  Second return %3 px  |  Fixed alignment</source><translation>Benefit  %1 FPS  |  ToF 采纳 %2%  |  第二峰 %3 像素  |  固定对齐</translation></message>
     <message><source>Benefit stopped unexpectedly. Check the camera and GPU.</source><translation>Benefit 异常停止，请检查相机和 GPU。</translation></message>
     <message><source>Stopping Benefit and restoring the camera...</source><translation>正在停止 Benefit 并恢复相机…</translation></message>
-    <message><source>Benefit unavailable. Check USB/ADB and camera calibration.</source><translation>Benefit 不可用，请检查 USB/ADB 及相机标定。</translation></message>
+    <message><source>Benefit stopped. See details for the cause.</source><translation>Benefit 已停止，请查看详细信息。</translation></message>
+    <message><source>Invalid Benefit ToF status.</source><translation>Benefit 收到无效的 ToF 帧状态。</translation></message>
     <message><source>Waiting for native ToF depth...</source><translation>正在等待原生 ToF 深度…</translation></message>
     <message><source>Native %1×%1 ToF depth</source><translation>原生 %1×%1 ToF 深度</translation></message>
     <message><source>The sensor did not confirm 1200K main integration.</source><translation>传感器未确认主积分为 1200K。</translation></message>
