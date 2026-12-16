@@ -288,6 +288,12 @@ DepthMapWidget::DepthMapWidget(QWidget *parent)
     connect(m_rvReconnect, &QPushButton::clicked, this, [this]{if (m_session) m_session->reconnectNow();});
     layout->addWidget(statusRow);
     if (!AppEdition::Customer) {
+        m_benefitStatus = new QLabel(this);
+        m_benefitStatus->setObjectName("benefitStatus");
+        m_benefitStatus->setWordWrap(true);
+        m_benefitStatus->setTextFormat(Qt::PlainText);
+        m_benefitStatus->hide();
+        layout->addWidget(m_benefitStatus);
         m_diagnosticsRow = new QWidget(this);
         auto *diagnostics = UiStyle::wrappingRow(m_diagnosticsRow,ImagePresentation::Spacing);
         m_tofPointsButton = new QPushButton(m_diagnosticsRow);
@@ -374,6 +380,10 @@ void DepthMapWidget::syncProjectionOffset()
 {
     if (!m_projectionControls) return;
     const auto offset = m_session ? m_session->tofProjectionOffset() : QPoint{};
+    if (m_session && m_session->benefitSelected()) {
+        m_projectionOffsetLabel->setText(tr("Fixed calibration"));
+        return;
+    }
     m_projectionOffsetLabel->setText(tr("ToF Δx %1, Δy %2 px").arg(offset.x()).arg(offset.y()));
     m_resetProjectionOffset->setEnabled(!offset.isNull());
 }
@@ -478,6 +488,7 @@ void DepthMapWidget::retranslateUi()
     label(RvSessionController::HostAssistImagingScheme,tr("Host-assisted inference"));
     label(RvSessionController::GlobalRgbImagingScheme,tr("Host-assisted inference G"));
     label(RvSessionController::ReuseLatestTofImagingScheme,tr("Host-assisted inference B"));
+    label(RvSessionController::BenefitScheme,tr("Dual ToF Benefit (preview)"));
     label(RvSessionController::Native48ExtendedIntegrationScheme,tr("Board inference"));
     label(RvSessionController::Native48HighAccuracy1200KScheme,tr("Board inference high accuracy"));
     for (const auto &preset : RvDtofCandidates::SensorDepthPresets)
@@ -680,6 +691,13 @@ void DepthMapWidget::syncSessionControls()
     m_rvReconnect->setEnabled(available && !busy);
     if(m_switchUiActive&&(!m_session||m_session->userStopped()))cancelImagingSwitchUi();
     const bool assisting=m_session&&m_session->hostHdAssist()&&m_session->assistDepthEnabled();
+    if (m_benefitStatus) {
+        const bool preview = m_session && m_session->benefitSelected();
+        m_benefitStatus->setVisible(preview);
+        if (preview) m_benefitStatus->setText(m_session->assistDepthInfoText());
+        if (preview && m_pairedRgbButton->isChecked()) m_pairedRgbButton->setChecked(false);
+        if (preview && m_tofPointsButton->isChecked()) m_tofPointsButton->setChecked(false);
+    }
     const bool monocular=m_session&&m_session->monocularDisplay();
     if (m_monocularButton) {
         m_monocularButton->setVisible(assisting);
@@ -699,6 +717,7 @@ void DepthMapWidget::syncSessionControls()
     // Frame statistics change much more often than configuration. Keep status
     // current without rebuilding combo-box permissions/tooltips on every frame.
     if(key!=m_sessionControlsKey){
+    syncProjectionOffset();
     m_sessionControlsKey=key;
     const QSignalBlocker modelBlocker(m_rvModel);
     const bool offerAssist=m_session&&m_session->controlledSource();
@@ -735,6 +754,8 @@ void DepthMapWidget::syncSessionControls()
                     description = tr("UniDepth V2 uses each eligible ToF measurement once.");
                 else if (id == QLatin1String(RvSessionController::ReuseLatestTofImagingScheme))
                     description = tr("UniDepth V2 reuses the latest eligible ToF measurement.");
+                else if (id == QLatin1String(RvSessionController::BenefitScheme))
+                    description = tr("UniDepth V2 with two ToF returns and SNR. Uses the local GPU and fixed camera calibration.");
                 items->item(i)->setToolTip(error.isEmpty() ? description : error);
             }
         }
@@ -793,7 +814,7 @@ void DepthMapWidget::updateRvPresentation()
     if (!m_saveButton) return;
     if (m_recordButton) {
         const bool assisting=m_session&&m_session->hostHdAssist()&&m_session->assistDepthEnabled();
-        const bool diagnosticsReady=assisting&&m_depthTabs->currentIndex()==1&&!m_switchUiActive;
+        const bool diagnosticsReady=assisting&&!m_session->benefitSelected()&&m_depthTabs->currentIndex()==1&&!m_switchUiActive;
         const bool hasFreshRgb=diagnosticsReady&&!m_assistSnapshot.metresFloat32LE.isEmpty()&&m_assistCanvas->hasPairedRgb();
         const bool viewingRgb=m_pairedRgbButton->isChecked();
         m_diagnosticsRow->setVisible(assisting);

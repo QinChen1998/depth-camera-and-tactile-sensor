@@ -13,6 +13,7 @@
 | 上位机辅助推理 | `host_assisted_depth` | Depth Pro 2-S 480×640 竖幅米制相机 Z，复用最新合格 48×32 ToF 测量 |
 | 上位机辅助推理G | `host_unidepth_rgb672_vga_fp16_tof48_g` | UniDepth V2 480×640 竖幅米制相机 Z，每笔 48×32 ToF 最多参与一次校正 |
 | 上位机辅助推理B | `host_unidepth_rgb672_vga_fp16_tof48_b` | UniDepth V2 480×640 竖幅米制相机 Z，复用最新合格 48×32 ToF 测量 |
+| [双距离 Benefit（预览）](BENEFIT_PREVIEW.md) | `host_dual_tof_benefit` | 正常版开发目录独立采集，UniDepth V2-Small 与 48×32 双距离、逐峰 SNR 融合，输出 640×480 米制相机 Z |
 | 板端推理 | `board_native_tof48_1200k` | 48×32 普通原生 ToF |
 | 板端推理高精度 | `board_native_tof48_high_accuracy_1200k` | 48×32 高精度原生 ToF |
 | 原生 ToF 8×8 普通 | `board_native_tof8` | TMF8829 普通预设原生径向深度 |

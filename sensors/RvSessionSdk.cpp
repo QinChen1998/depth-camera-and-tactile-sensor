@@ -65,7 +65,8 @@ bool RvSessionController::usesDepthSdk() const
 
 bool RvSessionController::busy() const
 {
-    return m_tunerExclusive || m_controlPending || m_waitingForSelectedFrame || m_transitioning
+    return m_benefitPending || m_benefitStopping || (m_benefitProcess && m_assistLoadingState==1)
+        || m_tunerExclusive || m_controlPending || m_waitingForSelectedFrame || m_transitioning
         || (usesDepthSdk() && m_sdk->busy());
 }
 
@@ -101,10 +102,10 @@ void RvSessionController::initializeDepthSdk()
     connect(m_sdk, &DepthSdkClient::depthFrameReady, this, &RvSessionController::acceptSdkDepth);
     connect(m_sdk, &DepthSdkClient::cameraFrameReady, this, &RvSessionController::acceptSdkVideo);
     connect(m_sdk, &DepthSdkClient::streamCleared, this, [this] {
-        if (usesDepthSdk()) resetSdkPresentation(tr("Waiting for SDK camera frames..."));
+        if (usesDepthSdk() && !benefitSelected()) resetSdkPresentation(tr("Waiting for SDK camera frames..."));
     });
     connect(m_sdk, &DepthSdkClient::depthStreamCleared, this, [this](const QString &reason) {
-        if (usesDepthSdk()) resetSdkPresentation(reason);
+        if (usesDepthSdk() && !benefitSelected()) resetSdkPresentation(reason);
     });
     connect(m_sdk, &DepthSdkClient::recoveryDisplayExpired, this, &RvSessionController::recoveryDisplayExpired);
     connect(m_sdk, &DepthSdkClient::imagingSwitchAborted, this, [this] {
@@ -154,6 +155,7 @@ void RvSessionController::setSdkInputRotation(int degrees)
 void RvSessionController::updateSdkState()
 {
     if (!usesDepthSdk() || m_destroying) return;
+    if (benefitSelected()) { updateState(); return; }
     m_userStopped = m_sdk->userStopped() || m_sdk->stopping();
     m_videoFps = m_sdk->videoFps();
     switch (m_sdk->connectionStage()) {
@@ -188,7 +190,7 @@ void RvSessionController::resetSdkPresentation(const QString &reason)
 
 bool RvSessionController::acceptSdkIdentity(const QString &generation, quint64 epoch)
 {
-    if (!usesDepthSdk() || m_userStopped || m_sdk->stopping()
+    if (benefitSelected() || !usesDepthSdk() || m_userStopped || m_sdk->stopping()
         || !sdkGeneration(generation)) return false;
     if (m_sdkGeneration != generation || m_sdkEpoch != epoch) {
         resetSdkPresentation(tr("Waiting for the current SDK capture generation..."));

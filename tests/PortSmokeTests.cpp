@@ -2473,12 +2473,13 @@ int runPortSmokeTests(SensorMainWindow &window,LanguageManager &language,const Q
         out<<"RESULT "<<(pass?"PASS":"FAIL")<<Qt::endl;
         return pass?0:1;
     }
-    check("EXACT_IMAGING_SCHEMES",models&&models->count()==9&&models->itemData(0)==visibleHostScheme
+    check("EXACT_IMAGING_SCHEMES",models&&models->count()==10&&models->itemData(0)==visibleHostScheme
         &&models->itemData(1)==uniDepthG&&models->itemData(2)==uniDepthB
         &&models->itemData(3)==QLatin1String(RvSessionController::Native48ExtendedIntegrationScheme)
         &&models->itemData(4)==QLatin1String(RvSessionController::Native48HighAccuracy1200KScheme)
         &&models->itemData(5)=="board_native_tof8"&&models->itemData(6)=="board_native_tof8_high_accuracy"
-        &&models->itemData(7)=="board_native_tof16"&&models->itemData(8)=="board_native_tof16_high_accuracy");
+        &&models->itemData(7)=="board_native_tof16"&&models->itemData(8)=="board_native_tof16_high_accuracy"
+        &&models->itemData(9)==QLatin1String(RvSessionController::BenefitScheme));
     check("OTHER_IMAGING_SCHEMES_ABSENT",models
         &&models->findData("host_unidepth_wide_576_fp16_tof16")==-1
         &&models->findData("board_litesr_near_full_host_contour_hd")==-1
@@ -3678,7 +3679,7 @@ int runPortSmokeTests(SensorMainWindow &window,LanguageManager &language,const Q
     check("ABOUT_BRANDING",aboutDialog && aboutDialog->windowTitle()==QStringLiteral("关于")
         && aboutName && aboutVersion && aboutLogo && !window.windowIcon().isNull());
     if(aboutDialog)aboutDialog->reject();
-    check("CHINESE_IMAGING_SCHEMES",models&&models->count()==9&&models->itemText(0)==QStringLiteral("上位机辅助推理")
+    check("CHINESE_IMAGING_SCHEMES",models&&models->count()==10&&models->itemText(9)==QStringLiteral("双距离 Benefit（预览）")&&models->itemText(0)==QStringLiteral("上位机辅助推理")
         &&models->itemText(1)==QStringLiteral("上位机辅助推理G")&&models->itemText(2)==QStringLiteral("上位机辅助推理B")
         &&models->itemText(3)==QStringLiteral("板端推理")&&models->itemText(4)==QStringLiteral("板端推理高精度")
         &&models->itemText(5)==QStringLiteral("原生 ToF 8×8 普通")&&models->itemText(6)==QStringLiteral("原生 ToF 8×8 高精度")
@@ -4069,7 +4070,7 @@ int runPortSmokeTests(SensorMainWindow &window,LanguageManager &language,const Q
     language.setLanguage(LanguageManager::Language::English);settle(100);
     check("ENGLISH_WINDOW",window.windowTitle()==QStringLiteral("触想工作台（内测版）"));
     check("ENGLISH_ABOUT_MENU",about && about->text()=="About");
-    check("ENGLISH_IMAGING_SCHEMES",models&&models->count()==9&&models->itemText(0)=="Host-assisted inference"
+    check("ENGLISH_IMAGING_SCHEMES",models&&models->count()==10&&models->itemText(9)=="Dual ToF Benefit (preview)"&&models->itemText(0)=="Host-assisted inference"
         &&models->itemText(1)=="Host-assisted inference G"&&models->itemText(2)=="Host-assisted inference B"
         &&models->itemText(3)=="Board inference"&&models->itemText(4)=="Board inference high accuracy"
         &&models->itemText(5)==QStringLiteral("8×8 ToF standard")&&models->itemText(6)==QStringLiteral("8×8 ToF high accuracy")

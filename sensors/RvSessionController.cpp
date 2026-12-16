@@ -356,6 +356,8 @@ RvSessionController::RvSessionController(QObject *parent,const QString &deviceSt
     // Retired persisted model names never re-enable old inference.
     m_config.model = QStringLiteral("Native");
     auto storedScheme = settings.value("depth/imagingScheme").toString();
+    // The local preview must be explicitly selected on each launch.
+    if (storedScheme == QLatin1String(BenefitScheme)) storedScheme.clear();
     if (const auto *migration = nativeDepthPreset(storedScheme))
         storedScheme = QLatin1String(migration->id);
     if (!AppEdition::imagingSchemes().contains(storedScheme))
@@ -683,6 +685,11 @@ RvSessionController::~RvSessionController()
 {
     // QObject destroys children after member timers. Tear down every callback
     // source first so process/media/network completion cannot enter dead timers.
+    if (m_benefitProcess) {
+        m_benefitProcess->disconnect(this);
+        m_benefitProcess->closeWriteChannel();
+        m_benefitProcess->waitForFinished(-1);
+    }
     m_destroying = true;
     saveTofProjectionOffset();
     if (m_sdk) {
@@ -788,7 +795,7 @@ void RvSessionController::reloadDeviceProfiles()
     emit deviceChanged();emit configurationChanged();
 }
 
-bool RvSessionController::assistDepthEnabled() const {return m_assist&&m_assist->enabled();}
+bool RvSessionController::assistDepthEnabled() const {return benefitSelected() || (m_assist&&m_assist->enabled());}
 
 void RvSessionController::setMonocularDisplay(bool enabled)
 {
@@ -799,12 +806,12 @@ void RvSessionController::setMonocularDisplay(bool enabled)
 
 QPoint RvSessionController::tofProjectionOffset() const
 {
-    return m_assist ? m_assist->projectionOffset() : QPoint{};
+    return m_assist && !benefitSelected() ? m_assist->projectionOffset() : QPoint{};
 }
 
 void RvSessionController::setTofProjectionOffset(QPoint offset)
 {
-    if (m_destroying || AppEdition::Customer || !hostHdAssist() || !assistDepthEnabled()) return;
+    if (m_destroying || AppEdition::Customer || benefitSelected() || !hostHdAssist() || !assistDepthEnabled()) return;
     applyTofProjectionOffset(offset);
 }
 
@@ -827,8 +834,8 @@ void RvSessionController::loadTofProjectionOffset()
 
 void RvSessionController::saveTofProjectionOffset() const
 {
-    if (!m_tofProjectionSettingsKey.isEmpty() && tofProjectionOffset() != m_loadedTofProjectionOffset)
-        QSettings().setValue(m_tofProjectionSettingsKey, tofProjectionOffset());
+    if (m_assist && !m_tofProjectionSettingsKey.isEmpty() && m_assist->projectionOffset() != m_loadedTofProjectionOffset)
+        QSettings().setValue(m_tofProjectionSettingsKey, m_assist->projectionOffset());
 }
 
 void RvSessionController::applyTofProjectionOffset(QPoint offset)
@@ -856,6 +863,7 @@ QImage RvSessionController::cameraInCalibrationFrame(const QImage &image) const 
 int RvSessionController::assistInputRotationDegrees() const {return m_assist?m_assist->inputRotationDegrees():180;}
 QString RvSessionController::hostModelForImagingScheme(const QString &scheme)
 {
+    if (!AppEdition::Customer && scheme == QLatin1String(BenefitScheme)) return QLatin1String(RvCameraView::BenefitModel);
     if (scheme == QLatin1String(GlobalRgbImagingScheme) || scheme == QLatin1String(ReuseLatestTofImagingScheme))
         return QLatin1String(RvCameraView::UniDepthVgaNative48);
     if (scheme == QLatin1String(HostAssistImagingScheme)) return QLatin1String(RvCameraView::DepthPro2Model);
@@ -868,15 +876,18 @@ QString RvSessionController::assistHostModel() const
 QString RvSessionController::hostInferencePreflightError(const QString &scheme) const
 {
     const auto model = scheme.isEmpty() ? assistHostModel() : hostModelForImagingScheme(scheme);
+    if (model==QLatin1String(RvCameraView::BenefitModel)) return benefitPreflight();
     const auto startupError = m_hostInferenceStartupErrors.constFind(model);
     return startupError != m_hostInferenceStartupErrors.constEnd() ? startupError.value() : RvAssistDepth::preflightError(model);
 }
 QString RvSessionController::assistExperiment() const
 {
+    if (benefitSelected()) return QStringLiteral("Benefit");
     return m_hostAssistScheme == QLatin1String(GlobalRgbImagingScheme) ? QStringLiteral("G") : QStringLiteral("B");
 }
 void RvSessionController::setAssistDepthEnabled(bool enabled)
 {
+    if (benefitSelected()) return;
     if(m_destroying||!m_assist)return;
     if(enabled&&(!hostHdAssist()||busy()))return;
     if(!enabled&&m_hdPreparer)m_hdPreparer->cancel();
@@ -978,6 +989,21 @@ void RvSessionController::selectImagingScheme(const QString& scheme,const RvDtof
     if (!AppEdition::imagingSchemes().contains(canonical)
         || (!sensorPreset && !preset && (AppEdition::Customer || hostModelForImagingScheme(scheme).isEmpty()))) return;
     if(m_destroying||busy()||automaticConnecting()||m_imagingSwitchActive||!controlledSource())return;
+    if (scheme==QLatin1String(BenefitScheme)) { selectBenefit(); return; }
+    if (benefitSelected()) {
+        if (!preset && !sensorPreset && !hostInferencePreflightError(scheme).isEmpty()) return;
+        if (benefitActive()) {
+            m_benefitNext=scheme;
+            m_benefitSettings=settings;
+            stopBenefit();
+            return;
+        }
+        m_sdk->setExternalCapture(false);
+        m_hostAssistScheme.clear();
+        setMonocularDisplay(false);
+        m_assistLoadingState=0;
+        emit tofProjectionOffsetChanged(tofProjectionOffset());
+    }
     if (sensorPreset) {
         selectNativeDepth(sensorPreset->id, sensorPreset->mode, settings, true);
         return;
@@ -1203,6 +1229,7 @@ void RvSessionController::retranslateState()
 
 void RvSessionController::start()
 {
+    if (benefitSelected()) { startBenefit(); return; }
     if (usesDepthSdk()) {
         if (m_destroying || m_tunerExclusive || busy() || !m_userStopped) return;
         const auto stopRevision = m_stopRevision;
@@ -1278,6 +1305,7 @@ void RvSessionController::stop()
 {
     ++m_stopRevision;
     if (m_destroying) return;
+    if (benefitSelected()) { m_benefitNext.clear(); stopBenefit(); return; }
     if (usesDepthSdk()) {
         m_sdk->stop();
         cancelImagingSwitch(tr("Camera is not started"));
@@ -1313,6 +1341,11 @@ void RvSessionController::stop()
 
 void RvSessionController::reconnectNow()
 {
+    if (benefitSelected()) {
+        if (benefitActive()) { m_benefitNext = currentImagingScheme(); stopBenefit(); }
+        else startBenefit();
+        return;
+    }
     if (usesDepthSdk() && !m_userStopped && !m_tunerExclusive) { m_sdk->reconnectNow(); return; }
     start();
 }
