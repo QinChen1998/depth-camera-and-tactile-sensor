@@ -5,8 +5,9 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-$package = 'Cxwl-Depth-Camera-SDK-v3.1.0-windows-x64'
-$manifestHash = 'a88713c5063b1083d9d9ce88dd525b2f8c5f66a69960f5a7e9708a5d2feca6ae'
+$pin = Import-PowerShellDataFile -LiteralPath (Join-Path $PSScriptRoot 'depth_sdk.psd1')
+$package = $pin.Package
+$manifestHash = $pin.ManifestSha256
 $SdkRoot = [IO.Path]::GetFullPath($SdkRoot)
 $manifestPath = Join-Path $SdkRoot 'sdk-manifest.json'
 $prepareLocalCopy = !(Test-Path -LiteralPath $manifestPath -PathType Leaf)
@@ -27,12 +28,14 @@ if ((Get-FileHash -LiteralPath $inputManifest -Algorithm SHA256).Hash -ne $manif
 }
 
 $manifest = Get-Content -LiteralPath $inputManifest -Raw -Encoding UTF8 | ConvertFrom-Json
-if ($manifest.sdk_version -ne '3.1.0' -or $manifest.abi_version -ne 3 -or $manifest.platform -ne 'windows-x64') {
-    throw 'The SDK package is not Windows x64 3.1.0 / ABI v3.'
+if ($manifest.sdk_version -cne $pin.Version -or $manifest.abi_version -ne $pin.Abi -or
+    $manifest.platform -cne 'Windows x64' -or $manifest.extensions.usb -cne $pin.Usb) {
+    throw "Expected the Windows x64 SDK $($pin.Version) with USB $($pin.Usb)."
 }
-$ffmpegFiles = @('avcodec-61.dll', 'avformat-61.dll', 'avutil-59.dll', 'swresample-5.dll', 'swscale-8.dll')
-$appFiles = @('CxwlDepthSdk.dll') + $ffmpegFiles
-$sdkFiles = @('SDK/include/DepthSdk.h', 'SDK/include/DepthSdkVersion.h', 'SDK/lib/CxwlDepthSdk.lib')
+$ffmpegFiles = $pin.Decoders
+$appFiles = $pin.Runtime + $ffmpegFiles
+$sdkFiles = @('SDK/include/DepthSdk.h', 'SDK/include/DepthSdkVersion.h', 'SDK/include/DepthUsb.h',
+              'SDK/lib/CxwlDepthSdk.lib', 'SDK/lib/CxwlDepthUsb.lib')
 $sdkFiles += $appFiles | ForEach-Object { "SDK/bin/$_" }
 if ($prepareLocalCopy -or $DeployDirectory) {
     $sdkFiles += $manifest.sha256.PSObject.Properties.Name | Where-Object {

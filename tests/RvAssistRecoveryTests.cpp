@@ -36,11 +36,15 @@ bool sdkNativeMeasurementContract(uint32_t sdkMode) {
     };
     setRange(0, 4001);
     setRange(columns + 3, 65535);
-    const QByteArray generation(32, 'a');
+    const QByteArray generation("sdk-run-opaque");
     CxwlDepthFrameEx frame{};
     frame.size = sizeof(frame);
     frame.frame.size = sizeof(frame.frame);
     frame.frame.mode = sdkMode;
+    frame.frame.stream = CXWL_DEPTH_STREAM_DEPTH;
+    frame.frame.clock_domain = CXWL_DEPTH_CLOCK_BOARD_MONOTONIC;
+    frame.frame.coordinate = CXWL_DEPTH_COORDINATE_SENSOR_RADIAL;
+    frame.frame.device_id_utf8 = "camera-A";
     frame.frame.image = {depth.constData(), quint64(depth.size()), columns, rows, columns * 4, CXWL_DEPTH_PIXEL_F32_LE};
     frame.frame.sequence = 11;
     frame.frame.session_epoch = 3;
@@ -48,15 +52,14 @@ bool sdkNativeMeasurementContract(uint32_t sdkMode) {
     frame.frame.capture_generation_utf8 = generation.constData();
     frame.snr = {snr.constData(), quint64(snr.size()), columns, rows, stride, CXWL_DEPTH_PIXEL_U8};
     frame.valid_mask = {valid.constData(), quint64(valid.size()), columns, rows, stride, CXWL_DEPTH_PIXEL_U8};
-    const QJsonObject metadata{{"work_mode", "dtof_candidate"}, {"protocol", "LSG2"}, {"candidate_mode", boardMode},
-        {"engine", RvCaptureContract::NativeEngine}, {"model_sha256", ""}, {"capture_only", true},
-        {"depth_present", false}, {"photon_enabled", false}, {"boot_id", "11111111-2222-3333-4444-555555555555"},
+    const QJsonObject metadata{{"work_mode", "dtof_candidate"}, {"candidate_mode", boardMode},
         {"generation", 3}, {"source_generation", QString::fromLatin1(generation)}, {"frame_id", 11},
         {"tof_sequence", 11}, {"tof_timestamp_ns", 1'000'000'000}, {"tof_reused", false},
         {"dtof_width", grid.width()}, {"dtof_height", grid.height()}, {"dtof_bytes", depth.size()},
         {"dtof_fov_correction", RvCalibration::Fov},
         {"dtof_format", "range_uq2_u16le_snr_u8_valid_u8"}, {"dtof_range_unit", "0.25_mm"},
         {"dtof_source", "tmf8829_ipc_first_peak"}, {"dtof_coordinate", "sensor_radial_native"}};
+    if (DepthSdkFrames::radialDepth(frame) != depth) return false;
     const auto native = DepthSdkFrames::nativeMeasurement(frame, depth, metadata);
     if (!native.isValid() || native.rangeUq2(0) != 4001 || native.rangeUq2(columns + 3) != 65535
         || native.snr(columns + 3) != 37 || native.valid(2) || native.radialMetres() != depth) return false;
@@ -64,7 +67,78 @@ bool sdkNativeMeasurementContract(uint32_t sdkMode) {
     wrongEpoch["generation"] = 2;
     if (!DepthSdkFrames::nativeMeasurement(frame, depth, wrongEpoch).samples.isEmpty()) return false;
     frame.valid_mask.byte_count = 14;
-    return DepthSdkFrames::nativeMeasurement(frame, depth, metadata).samples.isEmpty();
+    if (!DepthSdkFrames::radialDepth(frame).isEmpty()
+        || !DepthSdkFrames::nativeMeasurement(frame, depth, metadata).samples.isEmpty()) return false;
+    frame.valid_mask = {};
+    return DepthSdkFrames::radialDepth(frame) == depth
+        && DepthSdkFrames::nativeMeasurement(frame, depth, metadata).samples.isEmpty();
+}
+
+bool sdkPaddedFrames(uint32_t mode)
+{
+    const auto grid = RvDtofCandidates::nativeDepthGrid(RvDtofCandidates::modeForSdkMode(mode));
+    const uint32_t width = grid.width(), height = grid.height();
+    // Both planes stop at the final pixel. No padding is readable after it.
+    const uint32_t stride = width * 4 + 5, xyzStride = width * 12 + 7;
+    QByteArray raw(height * stride - 5, 0), mask(height * width, 1), xyz(height * xyzStride - 7, 0);
+    const float samples[] = {0, -1, std::numeric_limits<float>::infinity(),
+        std::numeric_limits<float>::quiet_NaN(), 1.5f, 2.f};
+    std::memcpy(raw.data(), samples, sizeof(samples));
+    mask[4] = 0;
+    const float z = 2.5f;
+    std::memcpy(raw.data() + raw.size() - 4, &z, 4);
+    CxwlDepthFrameEx ex{};
+    ex.size = sizeof(ex);
+    auto &frame = ex.frame;
+    frame.size = sizeof(frame);
+    frame.stream = CXWL_DEPTH_STREAM_DEPTH;
+    frame.mode = mode;
+    frame.coordinate = CXWL_DEPTH_COORDINATE_SENSOR_RADIAL;
+    frame.session_epoch = 2;
+    frame.sequence = 45;
+    frame.timestamp_ns = 123456789;
+    frame.clock_domain = CXWL_DEPTH_CLOCK_BOARD_MONOTONIC;
+    frame.device_id_utf8 = "device";
+    frame.capture_generation_utf8 = "capture";
+    frame.image = {raw.constData(), uint64_t(raw.size()), width, height, stride, CXWL_DEPTH_PIXEL_F32_LE};
+    ex.valid_mask = {mask.constData(), uint64_t(mask.size()), width, height, width, CXWL_DEPTH_PIXEL_U8};
+    const auto depth = DepthSdkFrames::radialDepth(ex);
+    if (depth.size() != width * height * 4 || depth.left(20) != QByteArray(20, 0)
+        || std::memcmp(depth.constData() + 20, &samples[5], 4)
+        || std::memcmp(depth.constData() + depth.size() - 4, &z, 4)) return false;
+    mask.fill(0);
+    ex.valid_mask.data = mask.constData();
+    if (DepthSdkFrames::radialDepth(ex) != QByteArray(depth.size(), 0)) return false;
+    --frame.image.byte_count;
+    if (!DepthSdkFrames::radialDepth(ex).isEmpty()) return false;
+    ++frame.image.byte_count;
+
+    auto cloud = frame;
+    cloud.stream = CXWL_DEPTH_STREAM_POINT_CLOUD;
+    cloud.coordinate = CXWL_DEPTH_COORDINATE_SENSOR_XYZ;
+    const CxwlDepthPoint endPoint{-.1f, .2f, z}, invalid{samples[2], 1.f, 1.f};
+    std::memcpy(xyz.data(), &invalid, sizeof(invalid));
+    std::memcpy(xyz.data() + xyz.size() - sizeof(endPoint), &endPoint, sizeof(endPoint));
+    cloud.image = {xyz.constData(), uint64_t(xyz.size()), width, height, xyzStride, CXWL_DEPTH_PIXEL_XYZ_F32_LE};
+    const auto points = DepthSdkFrames::sensorPoints(frame, cloud);
+    if (points.size() != width * height || points.first() != RvTofFrame::SensorPoint{}) return false;
+    for (int test = 0; test < 9; ++test) {
+        auto wrong = cloud;
+        switch (test) {
+        case 0: ++wrong.sequence; break;
+        case 1: ++wrong.session_epoch; break;
+        case 2: ++wrong.timestamp_ns; break;
+        case 3: wrong.device_id_utf8 = "other"; break;
+        case 4: wrong.capture_generation_utf8 = "other"; break;
+        case 5: --wrong.image.byte_count; break;
+        case 6: --wrong.image.width; break;
+        case 7: ++wrong.mode; break;
+        case 8: wrong.clock_domain = CXWL_DEPTH_CLOCK_HOST_MONOTONIC; break;
+        }
+        if (!DepthSdkFrames::sensorPoints(frame, wrong).isEmpty()) return false;
+    }
+    xyz.fill(0);
+    return points.last() == RvTofFrame::SensorPoint{-.1f, .2f, z};
 }
 
 std::vector<float> decode(const QByteArray &b){
@@ -106,6 +180,7 @@ int runRvAssistRecoveryTests(const QString &path){
     for (const auto mode : {CXWL_DEPTH_BOARD, CXWL_DEPTH_BOARD_HIGH_ACCURACY, CXWL_DEPTH_BOARD_8X8,
                             CXWL_DEPTH_BOARD_8X8_HIGH_ACCURACY, CXWL_DEPTH_BOARD_16X16, CXWL_DEPTH_BOARD_16X16_HIGH_ACCURACY}) {
         check(QString("SDK_MODE_%1_RETAINS_CODES_QUALITY_AND_IDENTITY").arg(int(mode)), sdkNativeMeasurementContract(mode));
+        check(QString("SDK_MODE_%1_PADDED_DEPTH_MASK_AND_SAME_FRAME_XYZ").arg(int(mode)), sdkPaddedFrames(mode));
     }
     {
         const auto &view=RvCameraView::Portrait;

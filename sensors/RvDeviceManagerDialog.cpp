@@ -70,6 +70,9 @@ RvDeviceManagerDialog::RvDeviceManagerDialog(RvSessionController *session, QWidg
     });
     connect(m_session, &DepthSdkClient::deviceChanged, this, [this] { refresh(m_session->activeDeviceId()); });
     connect(m_session, &DepthSdkClient::usbStatusChanged, this, &RvDeviceManagerDialog::updateUsbOperation);
+    connect(m_session, &DepthSdkClient::usbNetworkFailed, this, [this](const QString &reason) {
+        message(reason, true);
+    });
     connect(m_session, &DepthSdkClient::maintenanceChanged, this, [this](const QJsonObject &status) {
         if (m_operation != BoardOperation::Recovery) updateBoardOperation(status);
     });

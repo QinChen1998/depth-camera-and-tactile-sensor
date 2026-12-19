@@ -84,17 +84,19 @@ try {
         Check 'installed_glove_sdk_and_notices' $gloveMatches
     }
     $forbidden=@(Get-ChildItem -LiteralPath $app -Recurse -File | Where-Object {
-        $_.Extension -match '^\.(onnx|ovm|engine|safetensors|dctsm|pdb|rknn|pyd|pyc)$' -or
+        $_.Extension -match '^\.(onnx|ovm|engine|safetensors|dctsm|cxm|pdb|rknn|pyd|pyc)$' -or
             $_.Name -match '^python(w|3[0-9.]*)?\.(exe|dll|zip|_pth)$' -or
-            $_.Extension -eq '.py' -or
+            $_.Name -in 'CxwlDepthHost.dll','CxwlHostWorker.exe' -or $_.Extension -eq '.py' -or
             $_.Name -match '^(README|AGENTS)(\..*)?$|^(PackModelCopy|DctsDepthPro2Worker)\.exe$|^(DctsDepthPro2Runtime|nvinfer.*|cudart64_.*)\.dll$|model_key_material'
     })
     Check 'no_plaintext_models_or_development_files' ($forbidden.Count -eq 0)
     Check 'no_bundled_inference_models' (@(Get-ChildItem -LiteralPath $app -Directory | Where-Object {
-        $_.Name -match '^(UniDepthRuntime.*|DepthPro2Runtime)$'
+        $_.Name -match '^(UniDepthRuntime.*|DepthPro2Runtime|host-assist)$'
     }).Count -eq 0)
-    Check 'sdk_3_1_0_abi_3' ($info.sdk_version -ceq '3.1.0' -and $info.sdk_abi -eq 3)
-    Check 'installed_sdk_runtime' (Test-Path (Join-Path $app 'CxwlDepthSdk.dll'))
+    Check 'sdk_3_1_2_abi_3' ($info.sdk_version -ceq '3.1.2' -and $info.sdk_abi -eq 3)
+    foreach($file in 'CxwlDepthSdk.dll','CxwlDepthUsb.dll','CxwlDepthUsbConfig.exe','cxwl-depth-sdk/sdk-manifest.json'){
+        Check "installed_sha256_$file" ((Get-FileHash -LiteralPath (Join-Path $app $file) -Algorithm SHA256).Hash -eq $expected.files.$file)
+    }
     Check 'installed_sdk_decoder' (Test-Path (Join-Path $app 'cxwl-depth-sdk/avformat-61.dll'))
     $retired=@(Get-ChildItem -LiteralPath $app -Recurse -Directory | Where-Object {$_.Name -in 'rv_control','platform-tools','vlc'})
     Check 'usb_direct_without_legacy_runtime' ($retired.Count -eq 0 -and

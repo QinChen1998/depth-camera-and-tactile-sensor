@@ -224,7 +224,7 @@ void MeasurementCaptureDialog::acceptNative(const RvTofFrame &frame)
         {"imaging_scheme", m_scheme}, {"source_clock", "rv_board_monotonic"},
         {"sensor_fov", meta["sensor_fov_correction"]}, {"processing_fov", RvCalibration::Fov},
         {"calibration_release", meta["calibration_release"].toString(QLatin1String(RvCalibration::Release))}};
-    const bool sdk = meta["native_range_source"] == "sdk_radial_f32_and_quality";
+    const bool sdk = frame.fromSdk();
     const auto sensor = meta["tof_sensor_readback"].toObject();
     if (m_session->native48ExtendedIntegration()
         && (!sdk || sensor.contains("main_iterations_k"))
@@ -234,8 +234,12 @@ void MeasurementCaptureDialog::acceptNative(const RvTofFrame &frame)
     }
     if (!sensor.isEmpty())
         format["sensor_readback"] = sensor;
-    if (sdk) format["native_range_source"] = meta["native_range_source"];
-    submitRv({frame.samples, format, fields(meta, {"generation", "tof_warning_flags", "raw_age_ms"}),
+    if (sdk) {
+        format["native_range_source"] = meta["native_range_source"];
+        format["sdk_version"] = meta["sdk_version"];
+        format["sdk_mode"] = meta["sdk_mode"];
+    }
+    submitRv({frame.samples, format, fields(meta, {"generation", "sdk_session_epoch", "tof_warning_flags", "raw_age_ms"}),
               meta["tof_sequence"].toInteger(), meta["tof_timestamp_ns"].toInteger(), DepthMeasurement::nowNs()});
 }
 

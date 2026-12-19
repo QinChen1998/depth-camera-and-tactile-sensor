@@ -9,14 +9,14 @@ This project retains the provenance and license material belonging to its sensor
 | dToF tuner payload | `tools/dtof_tuner/payload/LICENSE-MIT.TXT`, `provenance.json`; the same files are hashed in the deployed worker manifest |
 | FFmpeg 7.1.3 headers and provenance | `third_party/ffmpeg_7_1_3/` |
 | Qt 6.11.1 Widgets, multimedia and serial runtime | `windeployqt` collects the required DLLs and plugins. The installer includes the corresponding notices and SBOM files. |
-| CXWL Depth Camera SDK for Windows x64, 3.1.0 | The app dynamically links `CxwlDepthSdk.dll`. The Windows runtime, product license and third-party notices come from the official SDK package. |
+| CXWL Depth Camera SDK for Windows x64, 3.1.2 with USB 1.0.0 | The app dynamically links `CxwlDepthSdk.dll` and `CxwlDepthUsb.dll` and ships `CxwlDepthUsbConfig.exe`. The Windows runtime, product license and third-party notices come from the official SDK package. |
 | Adapted CXWL SDK Qt Viewer examples | The MIT notice in `third_party/cxwl-depth-sdk-example/LICENSE` applies to the adapted capture client, device manager and point-cloud canvas. |
 | Orbbec SDK v2 (Gemini 335 measurement) | Uses the separately installed Windows SDK and its own license materials |
 | CXWL Glove SDK (Normal edition) | The normal application dynamically loads the Windows x64 ABI 2 library. The SDK component notice is deployed as `cxwl-glove-sdk/Third-Party-Notices.txt`. The left and right mapping profiles come from the SDK. The recording and mapping code adapts the SDK's example workbench. The development-only UDP sender under `tools/touchglove/` keeps its pySerial 3.5 BSD-3-Clause notice locally. |
 
 Retired UniDepth model, ONNX Runtime, DirectML and OpenVINO notices remain with their historical runtime copies. The desktop installer stages SDK capture components. The local Depth Pro 2-S engine is subject to the Apple research model license.
 
-USB enrollment uses the camera's preinstalled device service through SDK 3.1.0. The SDK product license and third-party notices travel with the dynamically linked Windows runtime in `cxwl-depth-sdk/`.
+USB enrollment uses the camera's preinstalled device service through SDK 3.1.2. The SDK product license and third-party notices travel with the dynamically linked Windows runtime in `cxwl-depth-sdk/`.
 
 The SPI driver build helper `tools/rv_control/prepare_spi_driver.py` copies the local vendor source into an isolated build directory and retains its notices and source SHA256 manifest. The wrapper adds explicit software ray-table selection and an atomic per-generation calibration receipt, preserving the independently read sensor FOV. It does not modify vendor originals, model weights, sensor EEPROM or saved settings. The product driver accepts the informational bits `0x08` and `0x10` individually and together under `observe-0x08`.
 
