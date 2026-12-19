@@ -84,6 +84,23 @@ SensorMainWindow::SensorMainWindow(LanguageManager *language, QWidget *parent)
         const auto revision = sdk->stopRevision();
         QTimer::singleShot(0, this, [this, id, revision] { offerBoardImport(id, revision); });
     });
+    connect(sdk, &DepthSdkClient::usbNetworkRequired, this, [this, sdk](const QByteArray &serial, quint64 revision) {
+        if (m_closing || revision != sdk->stopRevision()) return;
+        QMessageBox prompt(QMessageBox::Question, tr("USB camera network"),
+            tr("Allow the SDK to set a fixed IPv4 address on the USB adapter for camera %1?")
+                .arg(QString::fromLatin1(serial)),
+            QMessageBox::Yes | QMessageBox::Cancel, this);
+        prompt.setObjectName("rvUsbNetworkPrompt");
+        prompt.setTextFormat(Qt::PlainText);
+        prompt.setInformativeText(tr("Windows may request administrator permission and disable DHCP on this adapter. "
+                                     "The address persists after restart. Gateway and DNS settings stay unchanged."));
+        prompt.setDefaultButton(QMessageBox::Cancel);
+        const bool approved = prompt.exec() == QMessageBox::Yes;
+        sdk->confirmUsbNetwork(serial, revision, approved && !m_closing && !m_session->tuner()->shutdownPending());
+    }, Qt::QueuedConnection);
+    connect(sdk, &DepthSdkClient::usbNetworkFailed, this, [this](const QString &reason) {
+        if (!m_closing) statusBar()->showMessage(reason, 7000);
+    });
     connect(sdk, &DepthSdkClient::usbDiscovered, this, [this, sdk](const QJsonObject &status) {
         const auto revision = sdk->stopRevision();
         QTimer::singleShot(0, this, [this, sdk, status, revision] {

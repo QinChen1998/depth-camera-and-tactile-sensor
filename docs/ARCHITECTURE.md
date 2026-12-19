@@ -63,13 +63,13 @@ flowchart TD
 | `sensors/RvAssistDepth.*` | 原生模型会话、worker IPC、模型输入方向、预测逆恢复和融合调用 |
 | `sensors/RvAssistFusion.*`、`RvDepthDiagnostic.*`、`RvDepthCoverage.*` | 米制融合、尺度连续性、校正点和同帧诊断 |
 | `sensors/RvDepthView.*`、`DepthMapWidget.*`、`RtspCameraPage.*` | 深度与视频显示、悬停数值、显示设置和快照 |
-| `sensors/RvPointCloudWidget.*`、`RvPointCloudCanvas.*` | 辅助深度和原生 ToF 反投影、点云显示和视角操作 |
+| `sensors/RvPointCloudWidget.*`、`RvPointCloudCanvas.*` | 辅助深度反投影、SDK 原生点云显示和视角操作 |
 | `sensors/RvDeviceStore.*`、`RvDeviceManagerDialog.*` | 受信任设备档案、固定默认标定和输入方向 |
 | `sensors/RvTunerController.*`、`RvTunerWidget.*`、`RvTunerProtocol.*` | 历史调参的离线协议、独占和停止回归 |
 | `RvControlWorker.cpp`、`RvControlProtocol.*` | 历史独立工具源码 |
 | `RuntimeDiscovery.*` | 应用根目录、运行时覆盖路径、worker 清单和依赖校验 |
 
-点云与深度图共享成像会话。板端档订阅 `tofFrameReady`，通过 F6 GEO2 射线和相机平移得到原生测点的 XYZ。上位机辅助推理档订阅 `assistDepthSnapshotReady`，用 480×640 相机 Z 和对应内参逐像素反投影。后台一次转换一帧，转换期间保留最新待处理帧。Qt Widgets 视口用深度缓冲绘制彩色点与三角网格，上位机点径按屏幕像素设置，Z 色标使用点云自己的设置。两种数据源都使用 X 向右、Y 向上、前方为负 Z 的场景坐标。停采、切档或过期时清空数据并保留视角。
+点云与深度图共享成像会话。板端档订阅 `tofFrameReady`。48×32 SDK 帧使用 `CxwlDepth_GetFramePointCloud` 返回的同帧传感器 XYZ，按 `(X, −Y, −Z) × 1000` 从米转换为场景毫米。旧的本地原生帧仍按 F6 GEO2 射线和相机平移投影。上位机辅助推理档订阅 `assistDepthSnapshotReady`，用 480×640 相机 Z 和对应内参逐像素反投影。后台一次转换一帧，转换期间保留最新待处理帧。Qt Widgets 视口用深度缓冲绘制彩色点与三角网格，上位机点径按屏幕像素设置，Z 色标使用点云自己的设置。两种数据源都使用 X 向右、Y 向上、前方为负 Z 的场景坐标。停采、切档或过期时清空数据并保留视角。
 
 `DctsDepthPro2Worker.exe` 与正常版的 UniDepth 子进程通过同一二进制协议接收 RGB，各自检查模型指纹及张量布局。主机推理子进程单独配置 DLL 搜索路径。
 
@@ -101,9 +101,11 @@ RGB 与 ToF 的软件配对总预算为 200 ms。复用还核对原始测量的�
 
 ## SDK 采集与板端准入
 
-设备枚举、USB 登记、选定设备、连接、停采和受管维护调用 SDK 3.1.0 的公开 C ABI v3。SDK 在相机的 USB RNDIS 网卡上与 CX2 设备服务通信，固定地址为 `172.32.0.93/16`。自动发现将 SDK 的 USB 检查 ID 传给连接请求，停止会撤销待执行的确认。两种软件版本的成像均共用一个 SDK 会话。
+设备枚举、USB 登记、选定设备、连接、停采和受管维护调用 SDK 3.1.2 的公开 C ABI v3。相机通过 USB RNDIS 在 `172.32.0.93/16` 提供 CX2 服务。USB 扩展 1.0.0 通过 `CxwlDepth_ConfigureUsbNetwork` 异步检查目标网卡。只有用户确认后，才允许 SDK 对指定序列号的网卡申请提权并配置固定地址。自动发现保留 SDK 的 USB 检查 ID。停止会撤销待执行的确认。SDK 连接和设备管理使用其返回的登记 ID。会话建立后，从 `CxwlDepth_GetDeviceInfo` 核对序列号以匹配本地档案和输入朝向，避免混用两套档案 ID。
 
-普通和高精度板端档请求 mode24 和 mode25，传感器设置由配套设备服务管理。原生深度通过扩展回调取得径向米制数据、SNR 和有效图，重建测量采集和点云需要的同帧距离码。SDK 将缺测径向距离置零。使用本项目已有的 F6 射线和 RGB 校正表进行点云投影与模型校正。
+普通和高精度板端档请求 mode24 和 mode25。工作台用 `CxwlDepth_ConnectWithOptions` 建立共享会话，通过 `CxwlDepth_SubscribeEx` 接收视频和深度。扩展回调期间从原始帧指针获取点云，按行跨度复制数据，回调结束后仅使用自有副本。按设备、会话、模式和采集代次隔离帧，采集代次作为不透明标识使用。
+
+径向米制值须有限且为正，提供有效图时还须标记有效。零距离即便带有有效标记也按缺测处理。只有同帧 SNR 和有效图齐全才重建原生距离码，供测量采集和上位机校正使用。主机推理仍使用本地 F6 射线和 RGB 校正表。
 
 SDK 回调的 RGB 解码时间属于主机单调时钟。ToF 采集时间属于板端单调时钟。主机从 ToF 请求往返和板端帧龄估计 ToF 在主机时钟的区间，再选择同代次的合格测量。诊断保留 SDK 配对来源。这个时间窗口用于软件融合，RGB 曝光同步需要单独的实测依据。
 

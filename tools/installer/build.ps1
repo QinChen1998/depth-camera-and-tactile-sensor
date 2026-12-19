@@ -11,6 +11,7 @@ param(
 )
 $ErrorActionPreference='Stop'
 $project=(Resolve-Path (Join-Path $PSScriptRoot '../..')).Path
+$depthSdk=Import-PowerShellDataFile -LiteralPath (Join-Path $project 'tools/depth_sdk.psd1')
 . (Join-Path $project 'tools/resolve_vs2022_toolchain.ps1')
 $work=[IO.Path]::GetFullPath($BuildDirectory)
 $validation=Join-Path $project 'x64\validation'
@@ -74,7 +75,7 @@ function Get-SourceSnapshot {
 
 function Assert-EditionInfo($Info){
     if($Info.edition -cne $Edition -or ($Info.imaging_schemes -join ',') -cne ($imagingSchemes -join ',') -or
-        $Info.version -cne $product.version -or $Info.sdk_version -cne '3.1.0' -or $Info.sdk_abi -ne 3 -or
+        $Info.version -cne $product.version -or $Info.sdk_version -cne $depthSdk.Version -or $Info.sdk_abi -ne $depthSdk.Abi -or
         $Info.default_imaging_scheme -cne $imagingSchemes[0] -or $Info.measurement_capture -isnot [bool] -or
         $Info.measurement_capture -cne $profile.measurement_capture){
         throw 'The desktop edition or its compiled features do not match the requested installer.'
@@ -85,25 +86,28 @@ function Get-DesktopFiles {
     $sdk=Join-Path $payload 'cxwl-depth-sdk'
     $manifest=Join-Path $sdk 'sdk-manifest.json'
     if(!(Test-Path -LiteralPath $manifest -PathType Leaf) -or
-        (Digest $manifest) -cne 'a88713c5063b1083d9d9ce88dd525b2f8c5f66a69960f5a7e9708a5d2feca6ae'){
-        throw 'The staged SDK must match the published Windows SDK 3.1.0 manifest.'
+        (Digest $manifest) -cne $depthSdk.ManifestSha256){
+        throw "The staged SDK must match the pinned Windows SDK $($depthSdk.Version) manifest."
     }
     $hashes=(Get-Content -LiteralPath $manifest -Raw | ConvertFrom-Json -AsHashtable).sha256
     $files=@($exe,'cxwl-depth-sdk/sdk-manifest.json')
-    foreach($entry in $hashes.GetEnumerator()){
-        $path=$entry.Key
-        $installed = switch -Regex ($path) {
-            '^SDK/bin/CxwlDepthSdk\.dll$' { 'CxwlDepthSdk.dll'; break }
-            '^SDK/bin/(avcodec-61|avformat-61|avutil-59|swresample-5|swscale-8)\.dll$' {
-                'cxwl-depth-sdk/'+(Split-Path $path -Leaf); break
-            }
-            '^SDK/bin/(networkinformation|tls)/' { $path.Substring('SDK/bin/'.Length); break }
-            '^(LICENSE$|Licenses/)' { 'cxwl-depth-sdk/'+$path; break }
+    $sdkFiles=[ordered]@{}
+    foreach($name in $depthSdk.Runtime + $depthSdk.Decoders){
+        $sdkFiles[$name]="SDK/bin/$name"
+    }
+    # Qt loads the root DLLs. The SDK resolves a second copy from its runtime directory.
+    foreach($name in $depthSdk.Decoders){$sdkFiles["cxwl-depth-sdk/$name"]="SDK/bin/$name"}
+    foreach($path in $hashes.Keys){
+        if($path -match '^SDK/bin/(networkinformation|tls)/'){
+            $sdkFiles[$path.Substring('SDK/bin/'.Length)]=$path
+        }elseif($path -match '^(LICENSE$|Licenses/)'){
+            $sdkFiles["cxwl-depth-sdk/$path"]=$path
         }
-        if(!$installed){continue}
+    }
+    foreach($installed in $sdkFiles.Keys){
         $file=Join-Path $payload $installed
-        if(!(Test-Path -LiteralPath $file -PathType Leaf) -or (Digest $file) -cne $entry.Value){
-            throw "The staged runtime does not match the Windows SDK 3.1.0 file: $installed"
+        if(!(Test-Path -LiteralPath $file -PathType Leaf) -or (Digest $file) -cne $hashes[$sdkFiles[$installed]]){
+            throw "The staged runtime does not match the Windows SDK $($depthSdk.Version) file: $installed"
         }
         $files+=$installed
     }
@@ -174,7 +178,7 @@ if(-not $UseStagedPayload){
     Copy-Item -LiteralPath (Join-Path $desktop $exe) -Destination $payload
     Invoke-Native (Join-Path $qt 'bin/windeployqt.exe') @(
         '--release','--no-translations','--no-compiler-runtime',(Join-Path $payload $exe))
-    Copy-Relative $desktop $payload 'CxwlDepthSdk.dll'
+    foreach($name in $depthSdk.Runtime + $depthSdk.Decoders){Copy-Relative $desktop $payload $name}
     Copy-Item -LiteralPath (Join-Path $desktop 'cxwl-depth-sdk') -Destination $payload -Recurse
     if($Edition -eq 'Normal'){
         Copy-Item -LiteralPath (Join-Path $desktop 'cxwl-glove-sdk') -Destination $payload -Recurse
@@ -185,9 +189,6 @@ if(-not $UseStagedPayload){
         }
     }
     Get-ChildItem -LiteralPath $toolchain.RedistDirectories[0] -Filter '*.dll' | Copy-Item -Destination $payload
-    foreach($name in 'avcodec-61.dll','avformat-61.dll','avutil-59.dll','swresample-5.dll','swscale-8.dll'){
-        if(-not (Test-Path -LiteralPath (Join-Path $payload $name) -PathType Leaf)){throw "Missing Qt FFmpeg library $name"}
-    }
     $editionReport=Join-Path $work 'compiled-edition.json'
     $infoProcess=Start-Process -FilePath (Join-Path $payload $exe) -WorkingDirectory $payload -WindowStyle Hidden -Wait -PassThru `
         -ArgumentList ('--edition-info "{0}"' -f $editionReport)
@@ -218,13 +219,14 @@ if(-not $UseStagedPayload){
 }
 
 # The research model is prepared locally with tools/depthpro2/build.ps1.
-$legacyInference = Get-ChildItem -LiteralPath $payload -Directory | Where-Object { $_.Name -match '^(UniDepthRuntime.*|DepthPro2Runtime)$' }
+$legacyInference = Get-ChildItem -LiteralPath $payload -Directory -Recurse | Where-Object { $_.Name -match '^(UniDepthRuntime.*|DepthPro2Runtime|host-assist)$' }
 if ($legacyInference) { throw 'Build the installer from a fresh payload without local inference assets.' }
 $unexpected=Get-ChildItem -LiteralPath $payload -File -Recurse | Where-Object {
     $_.Name -match '^(README|AGENTS)(\..*)?$|^(PackModelCopy|DctsInferenceWorker|DctsDepthPro2Worker|RvControlWorker|adb)\.exe$|^libssh2\.dll$|model_key_material' -or
     $_.Name -match '^(onnxruntime_providers_cuda|cudnn.*|cublas.*|cufft.*|nvrtc.*|zlibwapi|RvAssistTensorRtRtx)\.(dll|exe)$' -or
     $_.Name -match '^(DctsDepthPro2Runtime|nvinfer.*|cudart64_.*)\.dll$' -or
-    $_.Extension -match '^\.(onnx|ovm|rknn|pt|pth|engine|safetensors|dctsm|pdb|ilk|lib|exp|vcxproj)$' -or
+    $_.Name -in 'CxwlDepthHost.dll','CxwlHostWorker.exe' -or
+    $_.Extension -match '^\.(onnx|ovm|rknn|pt|pth|engine|safetensors|dctsm|cxm|pdb|ilk|lib|exp|vcxproj)$' -or
     $_.Name -match '^python(w|3[0-9.]*)?\.(exe|dll|zip|_pth)$' -or $_.Extension -in '.pyd','.pyc' -or
     $_.Extension -eq '.py'
 }

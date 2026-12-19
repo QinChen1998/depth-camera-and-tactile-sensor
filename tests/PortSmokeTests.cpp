@@ -2822,6 +2822,24 @@ int runPortSmokeTests(SensorMainWindow &window,LanguageManager &language,const Q
                     && instances->instanceColor(0).rgb() == PointCloudColorScale::color(-expected(2).z() / 1000.)
                     && instances->instanceColor(0).rgb() != PointCloudColorScale::color(frame.distanceMm(2) / 1000.));
 
+                auto sdkFrame = frame;
+                sdkFrame.metadata["native_range_source"] = "sdk_radial_f32_and_quality";
+                sdkFrame.metadata["generation"] = "sdk-run-opaque";
+                sdkFrame.metadata["source_generation"] = "sdk-run-opaque";
+                sdkFrame.metadata.remove("boot_id");
+                sdkFrame.metadata.remove("tof_calibration");
+                sdkFrame.sensorXyz.resize(sdkFrame.sampleCount());
+                sdkFrame.sensorXyz[2] = {.125f, -.25f, .5f};
+                sdkFrame.sensorXyz[3] = {.1f, .2f, 1.f}; // Invalid mask
+                sdkFrame.sensorXyz[4] = {.2f, .1f, 1.f}; // Missing range
+                emit session->tofFrameReady(sdkFrame);
+                check("POINT_CLOUD_SDK_SENSOR_XYZ_IN_SCENE_MM", instances->count() == 1
+                    && instances->instancePosition(0) == QVector3D(125, 250, -500));
+                sdkFrame.sensorXyz.clear();
+                emit session->tofFrameReady(sdkFrame);
+                check("POINT_CLOUD_SDK_MISSING_XYZ_CLEARS_PREVIOUS_FRAME", instances->count() == 0);
+                emit session->tofFrameReady(frame);
+
                 const auto cameraDistance = [&] { return view->property("cameraDistance").toDouble(); };
                 const double initialDistance = cameraDistance();
                 const auto initialTarget = view->property("cameraTarget").value<QVector3D>();
@@ -4056,7 +4074,7 @@ int runPortSmokeTests(SensorMainWindow &window,LanguageManager &language,const Q
         const auto *maintain=devices.findChild<QPushButton *>("rvDeviceMaintainCapture");
         const auto sdk=session->depthSdk()->captureDiagnostics();
         check("SDK_DEVICE_MANAGER_READY",session->depthSdk()->available()
-            &&sdk["sdk_version"]=="3.1.0"&&sdk["abi_version"]==3);
+            &&sdk["sdk_version"]=="3.1.2"&&sdk["abi_version"]==3);
         check("SDK_DEVICE_MANAGER_HAS_USB_AND_REPAIR",usb&&!grid&&recover&&maintain);
         check("DEVICE_MANAGER_NO_MANUAL_TRUST_FIELDS",!devices.findChild<QWidget *>("rvDeviceConfirm")
             &&!devices.findChild<QWidget *>("rvDeviceCameraMount")&&!devices.findChild<QWidget *>("rvDeviceTemporaryFov"));
@@ -4087,6 +4105,45 @@ int runPortSmokeTests(SensorMainWindow &window,LanguageManager &language,const Q
         else settings.remove("camera/streamUrlV4");
     }
     if (qEnvironmentVariable("RV_TEST_OFFLINE_ONLY")=="1") {
+        auto *sdk = session->depthSdk();
+        const QByteArray fakeSerial("0123456789abcdef");
+        const auto prepareConfirmation = [&] {
+            sdk->m_request = DepthSdkClient::ConnectionRequest{CXWL_DEPTH_TARGET_USB, 0, {}, fakeSerial};
+            sdk->m_usbConfirming = true;
+        };
+        prepareConfirmation();
+        const auto revision = sdk->stopRevision();
+        sdk->confirmUsbNetwork("fedcba9876543210", revision, true);
+        sdk->confirmUsbNetwork(fakeSerial, revision + 1, true);
+        check("USB_NETWORK_CONSENT_BOUND_TO_CAMERA_AND_REQUEST", sdk->m_usbConfirming
+            && sdk->m_request && !sdk->m_usbChecking && !sdk->canManageDevices()
+            && sdk->selectDevice("other") == CXWL_DEPTH_BUSY && sdk->removeDevice("other") == CXWL_DEPTH_BUSY);
+        bool promptedForCamera = false;
+        QTimer responder;
+        QObject::connect(&responder, &QTimer::timeout, &window, [&] {
+            auto *prompt = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
+            if (!prompt || prompt->objectName() != "rvUsbNetworkPrompt") return;
+            promptedForCamera = prompt->defaultButton() == prompt->button(QMessageBox::Cancel)
+                && prompt->text().contains(QString::fromLatin1(fakeSerial))
+                && prompt->informativeText().contains("DHCP");
+            prompt->button(QMessageBox::Cancel)->click();
+        });
+        responder.start(10);
+        emit sdk->usbNetworkRequired(fakeSerial, revision);
+        settle(80);
+        responder.stop();
+        check("USB_NETWORK_DEFAULT_CANCEL_NO_WRITE", promptedForCamera && !sdk->m_usbConfirming
+            && !sdk->m_usbChecking && sdk->userStopped());
+        prepareConfirmation();
+        sdk->stop();
+        sdk->confirmUsbNetwork(fakeSerial, revision, true);
+        settle(120);
+        check("USB_NETWORK_STOP_REVOKES_CONSENT", sdk->stopRevision() != revision
+            && !sdk->m_usbChecking && !sdk->m_usbConfirming && sdk->userStopped());
+        prepareConfirmation();
+        sdk->confirmUsbNetwork(fakeSerial, sdk->stopRevision(), true);
+        check("USB_NETWORK_OFFLINE_NEVER_APPLIES", !sdk->m_usbChecking && sdk->userStopped());
+
         const auto answerUsbSetup=[&](bool existing,bool network,QMessageBox::StandardButton answer,bool cancelPending=false){
             bool prompted=false,noParameters=false;
             QTimer responder;

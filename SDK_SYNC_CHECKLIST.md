@@ -1,8 +1,18 @@
 # Windows SDK 同步及接口整理
 
-## Windows SDK 3.1.0
+## Windows SDK 3.1.2
 
-正常版和客户版共用 SDK 3.1.0（ABI v3），通过 USB RNDIS 和 CX2 访问设备服务。构建固定校验官方 Windows x64 SDK 的 `sdk-manifest.json` SHA-256 `a88713c5063b1083d9d9ce88dd525b2f8c5f66a69960f5a7e9708a5d2feca6ae`。接入和验证见 [SDK 发布页](https://github.com/QinChen1998/Cxwl-Depth-Camera-SDK/releases/tag/v3.1.0)、[项目说明](README.md#rv1103-设备管理) 和 [测试文档](docs/TESTING.md)。
+正常版和客户版使用 `CXWL-Depth-Camera-SDK-3.1.2-Viewer-Host-1.2.0-Windows-x64.zip`（2026-12-16）。解包后将 `DCTS_DEPTH_SDK_DIR` 指向含 `sdk-manifest.json` 的 `Windows-x64` 目录。构建和打包共用 [版本及文件清单](tools/depth_sdk.psd1)，逐项检查头文件、导入库、运行库、USB 配置助手、解码器、插件与许可。源码仓库不包含 SDK 二进制。
+
+| 校验对象 | SHA-256 |
+|---|---|
+| Windows x64 ZIP | `369723a136adefea208cba5446118410c7c1c5e2d8395860029899d043d56544` |
+| `sdk-manifest.json` | `080cd7089569a1ac36866511d77222dc630f0721d9984d504557151def51092f` |
+
+- 主 SDK 3.1.2（ABI v3）负责设备服务、采集、同帧质量数据和原生点云。USB 扩展 1.0.0（ABI v1）检查网卡，经用户确认后可配置地址。仅有相同主版本号、缺少该扩展的包无法用于本工程。
+- Host 1.2.0 是独立的上位机推理扩展。它提供校正深度与对齐 RGB。正常版沿用现有推理链路，以保留单目结果、手动偏移和筛点诊断。客户版保留两档 48×32 板端成像和测量采集。两版均不打包 Host、模型或示例界面。
+
+接入和验证见 [项目说明](README.md#rv1103-设备管理)、[架构](docs/ARCHITECTURE.md#sdk-采集与板端准入) 和 [测试文档](docs/TESTING.md)。
 
 ## 历史版本
 

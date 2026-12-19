@@ -3533,6 +3533,9 @@ Range %6 mm (radial) | SNR %7 | slot %8 | Signal %9 | Noise encoded %10</source>
   </context>
   <context>
     <name>SensorMainWindow</name>
+    <message><source>USB camera network</source><translation>USB 相机网络</translation></message>
+    <message><source>Allow the SDK to set a fixed IPv4 address on the USB adapter for camera %1?</source><translation>允许 SDK 为相机 %1 的 USB 网卡设置固定 IPv4 地址吗？</translation></message>
+    <message><source>Windows may request administrator permission and disable DHCP on this adapter. The address persists after restart. Gateway and DNS settings stay unchanged.</source><translation>Windows 可能请求管理员权限并关闭此网卡的 DHCP。重启后仍保留该地址，网关和 DNS 设置保持不变。</translation></message>
     <message><source>Tactile Glove</source><translation>触觉手套</translation></message>
     <message>
       <source>Measurement Capture...</source>
@@ -3895,6 +3898,13 @@ SSH 指纹：%2
   </context>
 <context>
     <name>DepthSdkClient</name>
+    <message><source>No USB camera found. Check the cable and power.</source><translation>未检测到 USB 相机，请检查数据线和供电。</translation></message>
+    <message><source>Connect only the camera you want to register.</source><translation>请只连接需要登记的那台相机。</translation></message>
+    <message><source>Check the camera's USB RNDIS driver and link.</source><translation>请检查相机的 USB RNDIS 驱动和网络连接。</translation></message>
+    <message><source>Check the camera adapter for an IPv4 address conflict.</source><translation>请检查相机网卡是否存在 IPv4 地址冲突。</translation></message>
+    <message><source>The USB camera changed. Try connecting again.</source><translation>USB 相机已变化，请重新连接。</translation></message>
+    <message><source>USB network setup was not authorized.</source><translation>USB 网络配置未获授权。</translation></message>
+    <message><source>USB network is not ready (SDK error %1). Check the adapter and retry.</source><translation>USB 网络尚未就绪（SDK 错误 %1），请检查网卡后重试。</translation></message>
     <message><source>Starting capture...</source><translation>正在开始采集…</translation></message>
     <message><source>Stopping capture...</source><translation>正在停止采集…</translation></message>
     <message><source>Capture stopped</source><translation>采集已停止</translation></message>

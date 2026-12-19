@@ -6,7 +6,7 @@
 - 正常版触觉手套默认通过 CXWL Glove SDK 直连 USB，每手显示 13 个区域、162 个物理测点。运行手套模块无需安装 Python。双击 `START_GLOVE_OFFLINE.cmd` 可模拟操作或打开录制，执行 `.\START_RELEASE.cmd --glove-only` 可打开独立实机窗口。
 - 深度图通过 SDK 提供 **上位机辅助推理**、**上位机辅助推理G**、**上位机辅助推理B**、**板端推理**和**板端推理高精度**，另提供 **原生 ToF 8×8 普通／高精度**和 **原生 ToF 16×16 普通／高精度**。上位机三档由正常版提供。第一档使用 Depth Pro 2-S，G/B 两档使用 UniDepth V2-Small。
 - 正常版开发目录另提供 [双距离 Benefit（预览）](docs/BENEFIT_PREVIEW.md)。本机 GPU 根据 UniDepth V2-Small 和 48×32 双距离、逐峰 SNR 生成 640×480 深度。该方案独占相机，原视频页显示同帧标定裁剪图。
-- 其他成像方案的摄像头原视频与深度共用 CXWL Depth Camera SDK 3.1.0（ABI v3）的 USB 直连成像会话，视频为 2304×1296 H.265。
+- 其他成像方案的摄像头原视频与深度共用 CXWL Depth Camera SDK 3.1.2（ABI v3）的 USB 直连成像会话，视频为 2304×1296 H.265。
 - 点云可从「视图 → 点云」或「深度图」旁的标签页打开。480×640 上位机辅助深度和 48×32 原生 ToF 均支持点状与网格，按相机 Z 共用 Jet 色标。默认「固定 Z 色标」使用 0.01–3 m，可在点云下方调整范围。切换到「动态＋直方图均衡」后，颜色按单帧深度分布映射。上位机辅助点径默认 2.4 px。点状与网格使用当前帧。左键拖动旋转，中键拖动平移，滚轮手动缩放。帧刷新和切档时保留视角，点击「重置视角」可恢复默认。
 主窗口由成像方案自动选择 dToF 模式。工程调参使用专项工具。默认标定和 USB 接入见 [默认标定与原生 ToF 模式](docs/DEFAULT_CALIBRATION_NATIVE_TOF.md)。
 
@@ -125,7 +125,7 @@ XYZ 三轴和点阵模式沿用磁触觉的箭头和点阵抬升缩放规则，�
 
 ### RV1103 设备管理
 
-正常版和客户版均通过 USB 数据线连接预装 USB 直连设备服务的 RV1103。相机在 USB RNDIS 网卡上的地址固定为 `172.32.0.93/16`。首次配置网卡可按 SDK 说明运行 `Script/configure_cxwl_depth_camera_usb.ps1`，再从「设置 → 设备管理」点击「USB 一键连接」。已有旧版档案的设备也需完成设备服务登记。深度图、点云和原视频共用采集会话。参见 [CXWL Windows SDK 3.1.0](https://github.com/QinChen1998/Cxwl-Depth-Camera-SDK/releases/tag/v3.1.0)。
+正常版和客户版均通过 USB 数据线连接预装直连设备服务的 RV1103。相机在 USB RNDIS 网卡上的地址为 `172.32.0.93/16`。在「设置 → 设备管理」中点击「USB 一键连接」。工作台先通过 SDK 检查网卡。如需为所选相机设置固定 IPv4 地址，会先请求确认，Windows 可能再提示管理员授权。该设置重启后仍生效，可能关闭对应网卡的 DHCP。取消后可手动配置再重试。首次使用或只有旧档案的相机需完成设备服务登记。深度图、点云和原视频共用采集会话。
 
 设备列表可以切换或移除登记设备。具备设备授权时，可经 SDK 检查板端文件或执行恢复。正常版可调整主机推理的 0°／180° 输入方向。SC3336 双绿校正使用 SDK 提供的独立校正工具。
 
@@ -141,7 +141,7 @@ XYZ 三轴和点阵模式沿用磁触觉的箭头和点阵抬升缩放规则，�
 
 ## 开发
 
-VS 2022 v143，Windows SDK 10.0.22621.0，Qt 6.11.1 MSVC x64，QtMsBuild。首次构建时，将 `DCTS_DEPTH_SDK_DIR` 指向官方 Windows x64 SDK 3.1.0 的解包目录。工程校验深度 SDK 清单和所需文件的 SHA-256。
+VS 2022 v143，Windows SDK 10.0.22621.0，Qt 6.11.1 MSVC x64，QtMsBuild。首次构建时，将 `DCTS_DEPTH_SDK_DIR` 指向 [SDK 3.1.2 与 USB 1.0.0 配套包](SDK_SYNC_CHECKLIST.md) 的 `Windows-x64` 解包目录（包含 `sdk-manifest.json` 和 `SDK/`）。工程校验深度 SDK 清单和所需文件的 SHA-256。
 
 正常版另需 CXWL Glove SDK 2.1.0（兼容 2.0.0，ABI 2）。默认从同级 `../CXWL-Glove-SDK` 读取。可将 `DCTS_GLOVE_SDK_DIR` 或 MSBuild 属性 `CxwlGloveSdkRoot` 指向包含 `SDK/include`、`SDK/Mapping` 和 `Licenses` 的 SDK 源码或 Windows x64 发布包。使用源码时需要支持指定 Windows SDK 版本的 CMake 3.27 或更高版本，构建目录位于本项目 `x64/sdk-dependencies/`。仅构建 DLL，不修改 SDK 工作区。程序运行时从可执行文件旁的 `cxwl-glove-sdk/` 加载。客户版不构建手套模块。
 

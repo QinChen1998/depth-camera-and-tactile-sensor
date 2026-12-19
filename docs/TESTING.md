@@ -4,7 +4,7 @@
 
 ## 构建与离线专项
 
-主工程部署 Qt Widgets、CXWL SDK 3.1.0 和视频插件。主机推理依赖独立的 `DepthPro2Runtime/` 运行包。构建命令见 [README](../README.md#开发)。
+主工程部署 Qt Widgets、CXWL SDK 3.1.2、USB 1.0.0 和视频插件。主机推理依赖独立的 `DepthPro2Runtime/` 运行包。构建命令见 [README](../README.md#开发)。
 
 ```powershell
 $qt = 'E:/Qt/6.11.1/msvc2022_64'
@@ -27,8 +27,8 @@ python -B tools/run_offline_tests.py --configuration Debug --qt-root $qt --outpu
 | `tactile-visualization-test` | 触觉显示、面板可见性、选择、曲线和断开 |
 | `tactile-3d-test` | Qt Widgets 三维显示和生命周期 |
 | `tactile-render-test` | 三维渲染、交互、显示刷新和关闭 |
-| `rv-assist-recovery-test` | 480×640/F6 Native48 米制几何、配对边界、有效测点、尺度连续性及旧 H 诊断回放 |
-| `rv-usb-enrollment-test` | SDK 3.1.0 和 ABI v3、六档能力、空设备库、直连档案和离线 USB 禁用 |
+| `rv-assist-recovery-test` | SDK 六档深度、行跨度、缺测与质量图、同帧 XYZ 和身份校验、480×640/F6 Native48 米制几何、配对边界、有效测点、尺度连续性及旧 H 诊断回放 |
+| `rv-usb-enrollment-test` | SDK 3.1.2（ABI v3）、USB 1.0.0（ABI v1）、六档能力、空设备库、直连档案和离线 USB 禁用 |
 
 运行器清理继承的 RV、DCTS、Python 和 Qt 覆盖，并设置 `RV_TEST_OFFLINE_ONLY=1`。历史调参测试使用离线夹具，SDK 加载测试禁止打开硬件，串口使用测试输入。通过需要退出码为 0、有独立 PASS 断言且无 FAIL。`BYPASS` 和 `RESULT PASS` 汇总行不计作断言。历史板端安装和回滚测试使用临时文件系统。在 Windows 上运行其 shell 夹具需要 Git Bash。
 
@@ -62,7 +62,7 @@ Get-Content -LiteralPath $report
 | 主程序参数 | 验证内容 |
 |---|---|
 | `--usb-enrollment-live-validation` | USB 直连登记、同设备复用、采集和停采 |
-| `--imaging-switch-validation` | 上位机辅助及 SDK 48×32 两档往返切换。设置 `DCTS_LIVE_NATIVE_SENSOR=1` 也覆盖 SDK 的四个 8×8 和 16×16 档。各阶段核对 RGB、深度和停采 |
+| `--imaging-switch-validation` | 上位机辅助及 SDK 48×32 两档往返切换。设置 `DCTS_LIVE_NATIVE_SENSOR=1` 也覆盖 SDK 的四个 8×8 和 16×16 档。各阶段核对 RGB、深度、同帧 XYZ 和停采 |
 | `--point-cloud-live-validation` | 正常版三档或客户版两档点云、有效测点、色标、操作及停采清屏 |
 | `--host-assist-live-validation` | Depth Pro 2-S、同帧 ToF 配对、校正、渲染和停采 |
 | `--measurement-live-validation` | RV1103 和 Gemini 335 测量文件的帧序号、时长、索引与有效数据 |
@@ -90,7 +90,7 @@ Get-Content -LiteralPath $report
 
 正常版设置 `DCTS_LIVE_UNIDEPTH=1` 可逐档验证 G/B 的实际推理、配对和停采。该环境变量也可用于 `--imaging-switch-validation` 和 `--point-cloud-live-validation`，将 G/B 纳入与 Depth Pro 2-S、48×32 板端档的切换验证。
 
-测量采集专项默认依次录制 RV1103 普通档 30 秒和 Gemini 335 60 秒。可用 `DCTS_MEASUREMENT_LIVE_SOURCE=rv1103` 或 `gemini335` 单选设备。Gemini 335 使用已安装的 Orbbec SDK v2。设置 `DCTS_MEASUREMENT_LIVE_1200K=1` 验证 RV1103 普通 1200K，设置为 `high_accuracy` 验证高精度 1200K。两档均核对模式、传感器回读主积分及帧序号。录制文件位于报告旁的独立目录。
+测量采集专项默认依次录制 RV1103 普通档 30 秒和 Gemini 335 60 秒。可用 `DCTS_MEASUREMENT_LIVE_SOURCE=rv1103` 或 `gemini335` 单选设备。Gemini 335 使用已安装的 Orbbec SDK v2。设置 `DCTS_MEASUREMENT_LIVE_1200K=1` 验证 RV1103 普通 1200K，设置为 `high_accuracy` 验证高精度 1200K。两档均核对 SDK 版本、模式、网格、帧序号及时间戳，按采集代次和会话逐帧比对保存的距离码、SNR 和有效位。SDK 提供主积分回读时须为 1200K，未提供时报告 `integration_read_back=false`，此时只能确认请求的档位。录制文件位于报告旁的独立目录。
 
 ### 历史 ADB 温升验证入口
 
