@@ -141,8 +141,7 @@ void checkGloveRecordings(const std::function<void(const QString &, bool)> &chec
         return;
     }
     check("GLOVE_SDK_VERSION_MATCHES_DIAGNOSTIC_CAPABILITY",
-          (gloveSdkVersion() == "2.0.0" && !gloveSdkSupportsHealth()) ||
-          (gloveSdkVersion() == "2.1.0" && gloveSdkSupportsHealth()));
+          gloveSdkVersion() == "2.2.0" && gloveSdkSupportsHealth() && CXG_USB_MAX_HZ == 50);
     if (gloveSdkSupportsHealth()) {
         CxgFrame native{};
         auto mapping = InstallationMap::sequentialDefault();

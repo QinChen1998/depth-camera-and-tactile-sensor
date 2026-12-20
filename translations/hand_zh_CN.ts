@@ -3921,6 +3921,32 @@ SSH 指纹：%2
 </context>
   <context>
     <name>TactileGloveWidget</name>
+    <message><source>Open folder</source><translation>打开所在文件夹</translation></message>
+    <message><source>Finger connection issues during the check: %1.</source><translation>期间出现通信异常的指部从站为 %1。</translation></message>
+    <message><source>Offline. No USB access.</source><translation>离线模式，未访问串口。</translation></message>
+    <message><source>No frames. See report.txt.</source><translation>未收到状态帧，请查看 report.txt。</translation></message>
+    <message><source>Last frame: %1/13 finger sensors.</source><translation>末帧指部有效 %1/13。</translation></message>
+    <message><source>Last frame: %1/13 finger sensors, %2/2 optional palm sensors.</source><translation>末帧指部有效 %1/13，掌部可选 %2/2。</translation></message>
+    <message><source>Save an 8 s USB report with port details and raw sensor data locally. No upload.</source><translation>采集 8 秒，在本地保存端口信息和传感器原始读数，不会自动上传。</translation></message>
+    <message><source>Saving diagnostics…</source><translation>正在保存诊断包…</translation></message>
+    <message><source>Save now (%1 s left)</source><translation>提前保存（剩余 %1 秒）</translation></message>
+    <message><source>Diagnose USB connection…</source><translation>诊断 USB 连接…</translation></message>
+    <message><source>Save local USB diagnostics including raw sensor readings</source><translation>保存 USB 诊断包（含传感器原始读数）</translation></message>
+    <message><source>Diagnostic archive (*.zip)</source><translation>诊断压缩包 (*.zip)</translation></message>
+    <message><source>Checking the current USB session. Recording continues.</source><translation>正在检查当前连接，不中断采集和录制。</translation></message>
+    <message><source>Checking each USB channel. Temporary ports close automatically.</source><translation>正在逐路探测，结束后自动释放临时连接。</translation></message>
+    <message><source>Cannot save USB report. %1</source><translation>无法保存诊断包。%1</translation></message>
+    <message><source>Diagnostics saved locally. %1
+%2</source><translation>诊断包已保存在本地。%1
+%2</translation></message>
+    <message><source>USB wiring</source><translation>USB 接线</translation></message>
+    <message><source>Five channels (A–E)</source><translation>五路（A–E）</translation></message>
+    <message><source>Legacy seven (A–G)</source><translation>旧七路（A–G）</translation></message>
+    <message><source>Sample rate</source><translation>采样率</translation></message>
+    <message><source>Select the wiring before connecting. A3 and E3 are optional palm sensors on five-channel boards.</source><translation>请按实物接线选择。五路板的 A3 和 E3 为可选掌部传感器。</translation></message>
+    <message><source>Target per sensor and per frame, 5–50 Hz. Actual rates depend on replies.</source><translation>每个传感器的轮询和整手发布目标为 5–50 Hz，实际更新率取决于回包。</translation></message>
+    <message><source>Not detected</source><translation>未接入</translation></message>
+    <message><source>Optional palm · A3 %1 · E3 %2</source><translation>掌部（可选） · A3 %1 · E3 %2</translation></message>
     <message><source>Connect sensor</source><translation>连接传感器</translation></message>
     <message><source>Disconnect sensor</source><translation>断开传感器</translation></message>
     <message>
@@ -4150,7 +4176,7 @@ SSH 指纹：%2
     <message><source>Choose a CSV file name.</source><translation>请选择以 .csv 结尾的文件名。</translation></message>
     <message><source>Choose a recording folder</source><translation>选择录制保存目录</translation></message>
     <message><source>Close recording</source><translation>关闭回放</translation></message>
-    <message><source>Connecting to USB channels A–G…</source><translation>正在连接 USB 通道 A–G…</translation></message>
+    <message><source>Connecting to USB %1 at %2 Hz…</source><translation>正在连接 USB %1，目标 %2 Hz…</translation></message>
     <message><source>Connection</source><translation>连接方式</translation></message>
     <message><source>Could not finish the recording. Partial data kept at %1</source><translation>未能完成录制，部分原始数据保存在 %1</translation></message>
     <message><source>Could not start recording: %1</source><translation>无法开始录制：%1</translation></message>
@@ -4197,7 +4223,7 @@ SSH 指纹：%2
     <message><source>Highlighted points · %1</source><translation>高亮测点 · %1</translation></message>
     <message><source>Offline channels: %1</source><translation>离线通道：%1</translation></message>
     <message><source>P%1 · %2</source><translation>P%1 · %2</translation></message>
-    <message><source>Require all seven USB channels</source><translation>要求七路 USB 全部在线</translation></message>
+    <message><source>Require all selected USB channels</source><translation>要求所选 USB 通道全部在线</translation></message>
     <message><source>Saturated</source><translation>量程饱和</translation></message>
     <message><source>Sudden change</source><translation>读数突变</translation></message>
     <message><source>USB %1 offline · reconnecting these channels</source><translation>USB 通道 %1 离线，正在自动重连</translation></message>

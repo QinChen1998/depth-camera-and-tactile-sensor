@@ -17,6 +17,8 @@ struct RecordingContext {
     quint64 missingPublishedFrames = 0;
 };
 
+QJsonObject describeRecording(const RecordingContext &context);
+
 // The recording contains unchanged TGLV packets. The sibling JSON is the context for interpreting them.
 class GloveRecordingWriter {
 public:
@@ -51,6 +53,7 @@ private:
     bool readPacket(int index, QByteArray &packet);
     std::unique_ptr<QFile> m_file;
     int m_frames = 0;
+    char m_version = 0;
     quint64 m_firstUs = 0, m_lastUs = 0;
     std::optional<RecordingContext> m_context;
 };

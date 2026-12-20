@@ -116,7 +116,7 @@ def check(script):
                     a = packet[hdr:hdr+2*stride]
                     b_seq = sdk.META.unpack_from(packet, hdr+2*stride)[4]
                     if previous and a == previous[2]:
-                        assert frame == (previous[0] + 1) & 0xffffffff and stamp > previous[1]
+                        assert frame == (previous[0] + 1) & 0xffffffff and stamp - previous[1] >= 19_990
                         held += 1
                         other_advanced |= b_seq != previous[3]
                         if held >= 6 and other_advanced:

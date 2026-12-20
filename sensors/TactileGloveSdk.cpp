@@ -1,4 +1,5 @@
 #include "TactileGloveSdk.h"
+#include "TactileGloveDiagnostics.h"
 #include "TactileGloveMapping.h"
 #include <QCoreApplication>
 #include <QLibrary>
@@ -14,17 +15,15 @@ struct Api {
     QString error;
     decltype(&Cxg_AbiVersion) abi = nullptr;
     decltype(&Cxg_Version) version = nullptr;
-#ifdef CXG_USB_STRICT
-    decltype(&Cxg_OpenUsbEx) openUsbEx = nullptr;
+    decltype(&Cxg_GetUsbDiagnostics) getUsbDiagnostics = nullptr;
     decltype(&Cxg_DefaultHealthConfig) defaults = nullptr;
     decltype(&Cxg_CreateHealthTracker) createHealth = nullptr;
     decltype(&Cxg_UpdateHealth) updateHealth = nullptr;
     decltype(&Cxg_ResetHealthTracker) resetHealth = nullptr;
     decltype(&Cxg_DestroyHealthTracker) destroyHealth = nullptr;
-#endif
     bool diagnostics = false;
     decltype(&Cxg_LastError) lastError = nullptr;
-    decltype(&Cxg_OpenUsb) openUsb = nullptr;
+    decltype(&Cxg_OpenUsbWithRate) openUsb = nullptr;
     decltype(&Cxg_OpenRecording) openRecording = nullptr;
     decltype(&Cxg_Start) start = nullptr;
     decltype(&Cxg_ReadFrame) read = nullptr;
@@ -41,21 +40,18 @@ struct Api {
     Api() {
         if (!library.load() || !bind(abi, "Cxg_AbiVersion") || !bind(version, "Cxg_Version") ||
             !bind(lastError, "Cxg_LastError") ||
-            !bind(openUsb, "Cxg_OpenUsb") || !bind(openRecording, "Cxg_OpenRecording") ||
+            !bind(openUsb, "Cxg_OpenUsbWithRate") || !bind(getUsbDiagnostics, "Cxg_GetUsbDiagnostics") || !bind(openRecording, "Cxg_OpenRecording") ||
             !bind(start, "Cxg_Start") || !bind(read, "Cxg_ReadFrame") || !bind(stop, "Cxg_Stop") ||
             !bind(close, "Cxg_Close") || !bind(decode, "Cxg_DecodeTglv") || !bind(encode, "Cxg_EncodeTglv"))
             error = library.errorString();
         else if (abi() != CXG_ABI_VERSION)
             error = QStringLiteral("CxwlGlove.dll ABI %1 / %2").arg(abi()).arg(CXG_ABI_VERSION);
-#ifdef CXG_USB_STRICT
-        // ABI 2.0 and 2.1 share the packet layout. Never assume new exports from the ABI alone.
-        if (error.isEmpty() && QByteArray(version()) != "2.0.0") {
-            diagnostics = bind(openUsbEx, "Cxg_OpenUsbEx") && bind(defaults, "Cxg_DefaultHealthConfig") &&
+        if (error.isEmpty()) {
+            diagnostics = bind(defaults, "Cxg_DefaultHealthConfig") &&
                 bind(createHealth, "Cxg_CreateHealthTracker") && bind(updateHealth, "Cxg_UpdateHealth") &&
                 bind(resetHealth, "Cxg_ResetHealthTracker") && bind(destroyHealth, "Cxg_DestroyHealthTracker");
             if (!diagnostics) error = library.errorString();
         }
-#endif
     }
 };
 
@@ -72,18 +68,13 @@ bool gloveSdkSupportsHealth() { return api().diagnostics; }
 
 void GloveHealth::Release::operator()(CxgHealthTracker *handle) const noexcept
 {
-#ifdef CXG_USB_STRICT
     if (handle) api().destroyHealth(handle);
-#else
-    Q_UNUSED(handle)
-#endif
 }
 
 void GloveHealth::configure(const InstallationMap &mapping)
 {
     m_tracker.reset();
     reset();
-#ifdef CXG_USB_STRICT
     if (!api().diagnostics) return;
     CxgHealthConfig config{};
     config.size = sizeof(config);
@@ -96,9 +87,6 @@ void GloveHealth::configure(const InstallationMap &mapping)
     }
     CxgHealthTracker *tracker = nullptr;
     if (api().createHealth(&config, &tracker) == CXG_OK) m_tracker.reset(tracker);
-#else
-    Q_UNUSED(mapping)
-#endif
 }
 
 void GloveHealth::reset()
@@ -106,14 +94,11 @@ void GloveHealth::reset()
     valid = false;
     regions = {};
     lostChannels = 0;
-#ifdef CXG_USB_STRICT
     if (m_tracker) api().resetHealth(m_tracker.get());
-#endif
 }
 
 void GloveHealth::observe(const CxgFrame &frame)
 {
-#ifdef CXG_USB_STRICT
     if (!m_tracker) return;
     CxgHealth snapshot{};
     snapshot.size = sizeof(snapshot);
@@ -128,9 +113,6 @@ void GloveHealth::observe(const CxgFrame &frame)
         const auto &r = snapshot.regions[pos];
         regions[SdkToRegion[pos]] = {r.stuck_mask, r.jump_mask, r.saturated_mask};
     }
-#else
-    Q_UNUSED(frame)
-#endif
 }
 
 bool decodeSdkFrame(const QByteArray &packet, CxgFrame &frame)
@@ -148,8 +130,10 @@ QByteArray encodeSdkFrame(const CxgFrame &frame)
     return packet;
 }
 
-GloveReader::GloveReader(QElapsedTimer clock, QObject *parent, const QString &recording, bool strict)
-    : QThread(parent), m_clock(clock), m_recording(recording), m_strict(strict)
+GloveReader::GloveReader(QElapsedTimer clock, QObject *parent, const QString &recording, bool strict,
+                         unsigned wiring, int hz, bool probe)
+    : QThread(parent), m_clock(clock), m_recording(recording),
+      m_flags(wiring | (probe ? CXG_USB_DIAGNOSTIC : strict ? CXG_USB_STRICT : 0u)), m_hz(hz)
 {
 }
 
@@ -167,6 +151,18 @@ std::deque<GloveReader::Sample> GloveReader::takePending()
     return result;
 }
 
+void GloveReader::beginTrace(std::shared_ptr<GloveDiagnostic> trace)
+{
+    QMutexLocker guard(&m_lock);
+    m_trace = std::move(trace);
+}
+
+std::shared_ptr<GloveDiagnostic> GloveReader::endTrace()
+{
+    QMutexLocker guard(&m_lock);
+    return std::move(m_trace);
+}
+
 void GloveReader::run()
 {
     if (m_recording.isEmpty() && qEnvironmentVariable("RV_TEST_OFFLINE_ONLY") == "1") {
@@ -182,21 +178,29 @@ void GloveReader::run()
     }
     if (isInterruptionRequested()) return;
     CxgSession *session = nullptr;
-    // Use the SDK default channel policy. Since 2.1 it also keeps healthy channels running during recovery.
     if (!m_recording.isEmpty())
         result = sdk.openRecording(m_recording.toUtf8().constData(), &session);
-#ifdef CXG_USB_STRICT
-    else if (m_strict && sdk.openUsbEx)
-        result = sdk.openUsbEx(CXG_USB_STRICT, &session);
-#endif
     else
-        result = sdk.openUsb(&session);
+        result = sdk.openUsb(m_flags, m_hz, &session);
     if (result == CXG_OK && !isInterruptionRequested()) result = sdk.start(session);
+    // Only this worker calls the SDK on its session. The bounded capture is detached
+    // under the same lock before a background task writes the support bundle.
+    const auto observe = [&](const CxgFrame *frame, qint64 at) {
+        if (!m_trace || at < m_trace->startUs || at-m_trace->startUs > GloveDiagnostic::DurationMs*1000) return;
+        if (frame) m_trace->append(*frame, at);
+        if (!m_recording.isEmpty()) return;
+        CxgUsbDiagnostics stats{};
+        stats.size = sizeof(stats);
+        if (sdk.getUsbDiagnostics(session, &stats) == CXG_OK) m_trace->snapshot(stats, at);
+        else m_trace->snapshotError = QString::fromUtf8(sdk.lastError());
+    };
     while (result == CXG_OK && !isInterruptionRequested()) {
         CxgFrame frame{};
         frame.size = sizeof(frame);
         result = sdk.read(session, 25, &frame);
         if (result == CXG_TIMEOUT) {
+            QMutexLocker guard(&m_lock);
+            observe(nullptr, m_clock.nsecsElapsed() / 1000);
             result = CXG_OK;
             continue;
         }
@@ -205,6 +209,8 @@ void GloveReader::run()
         bool notify = false;
         {
             QMutexLocker guard(&m_lock);
+            observe(&frame, arrived);
+            if (m_flags & CXG_USB_DIAGNOSTIC) continue;
             notify = m_pending.empty();
             // A blocked UI must not create unbounded queued events. The stream counts
             // missing publications from frame_seq when the consumer resumes.
@@ -215,6 +221,10 @@ void GloveReader::run()
     }
     if (result != CXG_OK) detail = QString::fromUtf8(sdk.lastError());
     if (session) {
+        {
+            QMutexLocker guard(&m_lock);
+            observe(nullptr, m_clock.nsecsElapsed() / 1000);
+        }
         sdk.stop(session);
         sdk.close(session);
     }

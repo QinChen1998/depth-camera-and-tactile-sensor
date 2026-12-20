@@ -87,10 +87,16 @@ bool GloveStream::accept(const CxgFrame &snapshot, qint64 now)
     const auto frame = mapFrame(snapshot);
     if (arrivalUs >= 0) {
         const quint32 step = frame.seq - frameSeq; // Unsigned arithmetic includes natural wrap.
-        const bool restart = frame.publishedUs > publishedUs && frame.seq <= frameSeq &&
-                             (step >= 0x80000000u || (!step && !frame.seq)) && (frame.seq < 1024 || !available(now));
+        const bool changedWiring = (palms[0].status == CXG_RESERVED) !=
+                                   (snapshot.regions[CXG_PALM_THUMB].status == CXG_RESERVED);
+        const bool restart = (changedWiring && (frame.publishedUs > publishedUs || !available(now))) ||
+                             (frame.publishedUs > publishedUs && frame.seq <= frameSeq &&
+                              (step >= 0x80000000u || (!step && !frame.seq)) && (frame.seq < 1024 || !available(now)));
+        if (changedWiring && !restart) { ++unordered; return false; }
         if (restart) {
             regions = {};
+            palms = {};
+            palmUpdateUs = {};
             m_handTared = false;
             health.reset();
             ++restarts;
@@ -109,6 +115,12 @@ bool GloveStream::accept(const CxgFrame &snapshot, qint64 now)
         expire(now);
     }
     health.observe(snapshot);
+    for (size_t i = 0; i < palms.size(); ++i) {
+        const auto &next = snapshot.regions[i ? CXG_PALM_LITTLE : CXG_PALM_THUMB];
+        if (!packets || next.sample_seq != palms[i].sample_seq || palms[i].status != CXG_VALID)
+            palmUpdateUs[i] = frame.publishedUs;
+        palms[i] = next;
+    }
     ++packets;
     frameSeq = frame.seq;
     publishedUs = frame.publishedUs;

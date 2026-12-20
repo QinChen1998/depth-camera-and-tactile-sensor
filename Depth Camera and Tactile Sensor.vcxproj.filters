@@ -56,6 +56,9 @@
     <ClCompile Include="sensors\TactileGloveOverview.cpp"/>
     <ClCompile Include="sensors\TactileGloveCapture.cpp"/>
     <ClCompile Include="sensors\TactileGloveSdk.cpp"/>
+    <ClCompile Include="sensors\TactileGloveDiagnostics.cpp"/>
+    <ClCompile Include="sensors\TactileGloveDiagnosticsUi.cpp"/>
+    <ClInclude Include="sensors\TactileGloveDiagnostics.h"/>
     <QtMoc Include="sensors\TactileGloveSdk.h"/>
     <ClCompile Include="sensors\TactileGloveRecording.cpp"/>
     <ClCompile Include="sensors\TactileGloveRecordingUi.cpp"/>

@@ -33,7 +33,7 @@
     <IntDir Condition="'$(DctsEdition)' == 'Customer'">$(MSBuildProjectDirectory)\x64\Customer\obj_$(Configuration)\</IntDir>
     <TargetName>触想工作台</TargetName>
     <CxwlGloveSdkRoot Condition="'$(CxwlGloveSdkRoot)' == ''">$(DCTS_GLOVE_SDK_DIR)</CxwlGloveSdkRoot>
-    <CxwlGloveSdkRoot Condition="'$(CxwlGloveSdkRoot)' == ''">$(MSBuildProjectDirectory)\..\CXWL-Glove-SDK</CxwlGloveSdkRoot>
+    <CxwlGloveSdkRoot Condition="'$(CxwlGloveSdkRoot)' == ''">$(MSBuildProjectDirectory)\x64\sdk-dependencies\Cxwl-Touch-Glove-SDK-v2.2.0-windows-x64</CxwlGloveSdkRoot>
     <CxwlDepthSdkRoot Condition="'$(CxwlDepthSdkRoot)' == ''">$(MSBuildProjectDirectory)\x64\sdk-dependencies\Cxwl-Depth-Camera-SDK-v3.1.2-usb-1.0.0-windows-x64</CxwlDepthSdkRoot>
   </PropertyGroup>
   <Import Project="$(QtMsBuild)\qt_defaults.props"/>
@@ -217,6 +217,9 @@
     <ClCompile Include="sensors\TactileGloveOverview.cpp"/>
     <ClCompile Include="sensors\TactileGloveCapture.cpp"/>
     <ClCompile Include="sensors\TactileGloveSdk.cpp"/>
+    <ClCompile Include="sensors\TactileGloveDiagnostics.cpp"/>
+    <ClCompile Include="sensors\TactileGloveDiagnosticsUi.cpp"/>
+    <ClInclude Include="sensors\TactileGloveDiagnostics.h"/>
     <QtMoc Include="sensors\TactileGloveSdk.h"/>
     <ClCompile Include="sensors\TactileGloveRecording.cpp"/>
     <ClCompile Include="sensors\TactileGloveRecordingUi.cpp"/>

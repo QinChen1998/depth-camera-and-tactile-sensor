@@ -63,6 +63,9 @@ class GloveStream {
     std::optional<quint64> spanUs(qint64 localUs) const;
     GloveHealth health;
     std::array<PositionState, GloveRegions> regions;
+    // Optional raw sensors do not take part in finger mapping, tare, or availability.
+    std::array<CxgRegion, 2> palms{};
+    std::array<quint64, 2> palmUpdateUs{};
     quint32 frameSeq = 0;
     quint64 publishedUs = 0, packets = 0, gaps = 0, duplicates = 0, unordered = 0, malformed = 0, restarts = 0;
     qint64 arrivalUs = -1;

@@ -9,8 +9,6 @@
 #include <deque>
 #include <memory>
 
-struct CxgHealthTracker; // Opaque tracker type is absent from SDK 2.0 headers.
-
 namespace tactileGlove {
 
 // Resolve the app-local DLL only when the glove is used. The other sensors and simulation
@@ -23,7 +21,7 @@ QByteArray encodeSdkFrame(const CxgFrame &frame);
 
 struct InstallationMap;
 
-// SDK 2.1 diagnostics are advisory. Keep their masks in wire-slot coordinates until
+// SDK health warnings are advisory. Keep their masks in wire-slot coordinates until
 // the UI has selected an installation map and a physical point.
 class GloveHealth {
 public:
@@ -44,6 +42,7 @@ private:
 
 // One owner performs every operation on the session, including stop and close.
 // No USB operation is performed by the UI thread.
+struct GloveDiagnostic;
 class GloveReader final : public QThread {
     Q_OBJECT
 public:
@@ -52,9 +51,12 @@ public:
         qint64 arrivalUs;
     };
 
-    explicit GloveReader(QElapsedTimer clock, QObject *parent = nullptr, const QString &recording = {}, bool strict = false);
+    explicit GloveReader(QElapsedTimer clock, QObject *parent = nullptr, const QString &recording = {}, bool strict = false,
+                         unsigned wiring = 0, int hz = CXG_USB_MAX_HZ, bool probe = false);
     ~GloveReader() override;
     std::deque<Sample> takePending();
+    void beginTrace(std::shared_ptr<GloveDiagnostic> trace);
+    std::shared_ptr<GloveDiagnostic> endTrace();
 
     // Read only after finished(). Copy LastError on the worker before any other SDK call.
     CxgResult result = CXG_OK;
@@ -69,7 +71,9 @@ protected:
 private:
     QElapsedTimer m_clock;
     QString m_recording;
-    bool m_strict;
+    unsigned m_flags;
+    int m_hz;
+    std::shared_ptr<GloveDiagnostic> m_trace;
     QMutex m_lock;
     std::deque<Sample> m_pending;
 };

@@ -797,7 +797,8 @@ bool measureGloveRefresh(QTimer *timer, QWidget *scene, QWidget *curve, int dens
         << density << " points in selected array, viewport "
         << scene->width() << 'x' << scene->height() << ": " << frames / seconds << " samples/s, "
         << sceneCount.paints / seconds << " scene paints/s, " << curveCount.paints / seconds << " curve paints/s" << Qt::endl;
-    return timer->interval() == 10 && timer->timerType() == Qt::PreciseTimer && frames > 0
+    return timer->interval() == 20 && timer->timerType() == Qt::PreciseTimer && frames > 0
+        && frames <= seconds * tactileGlove::MaximumSimulationHz + 2
         && sceneCount.paints >= .85 * frames && curveCount.paints >= .85 * frames;
 }
 
@@ -1986,8 +1987,8 @@ int runPortSmokeTests(SensorMainWindow &window,LanguageManager &language,const Q
         checkGlovePressureSurface(check, path);
         Simulation playable;
         playable.setPreset(Preset::Grip, 0);
-        for (int i = 0; i <= 1010; ++i) playable.tick(i * 10'000'000LL, 5000);
-        check("GLOVE_100HZ_PRESERVES_TEN_SECONDS_OF_ORIGINAL_HISTORY", playable.history().size() == 1001
+        for (int i = 0; i <= 510; ++i) playable.tick(i * 20'000'000LL, 5000);
+        check("GLOVE_50HZ_PRESERVES_TEN_SECONDS_OF_ORIGINAL_HISTORY", playable.history().size() == 501
               && playable.history().back().timeNs - playable.history().front().timeNs == 10'000'000'000);
         playable.setPreset(Preset::Grip, 0);
         const int gripArray = arrayIndex(Hand::Left, 3), gridCenter = patchLayout(3).referencePoint;
@@ -2152,10 +2153,10 @@ int runPortSmokeTests(SensorMainWindow &window,LanguageManager &language,const Q
                     preset->setCurrentIndex(int(Preset::Grip));
                     coverage->setChecked(true);
                     settle(120);
-                    check("GLOVE_100HZ_SAMPLE_SCENE_AND_CURVE_WITH_NATIVE_COVERAGE", measureGloveRefresh(frameTimer, scene, curve, 8, out));
+                    check("GLOVE_50HZ_SAMPLE_SCENE_AND_CURVE_WITH_NATIVE_COVERAGE", measureGloveRefresh(frameTimer, scene, curve, 8, out));
                     density->setCurrentIndex(1);
                     settle(120);
-                    check("GLOVE_100HZ_SAMPLE_SCENE_AND_CURVE_WITH_STANDARD_COVERAGE", measureGloveRefresh(frameTimer, scene, curve, int(patchLayout(5).sites.size()), out));
+                    check("GLOVE_50HZ_SAMPLE_SCENE_AND_CURVE_WITH_STANDARD_COVERAGE", measureGloveRefresh(frameTimer, scene, curve, int(patchLayout(5).sites.size()), out));
                     mode->setCurrentIndex(mode->findData(QStringLiteral("normalHeatmapShear")));
                     check("GLOVE_HEATMAP_LIVE_BOTH_HANDS", measureGloveRefresh(frameTimer, scene, curve, int(patchLayout(5).sites.size()), out));
                     mode->setCurrentIndex(0);

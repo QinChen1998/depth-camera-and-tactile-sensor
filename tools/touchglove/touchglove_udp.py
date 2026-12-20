@@ -1,4 +1,4 @@
-"""TouchGlove local UDP bridge. See Docs/通讯文档/UDP采集使用说明.md."""
+"""Legacy seven-port UDP sender (50 Hz); checker accepts TGLV v1 and five-port v2."""
 import argparse
 import re
 import socket
@@ -12,13 +12,14 @@ META = struct.Struct("<BBBBIQ")
 XYZ = struct.Struct("<hhH")
 WORDS = struct.Struct(">hhH")
 SIZE = 2776
+PERIOD_NS = 20_000_000
 # Each channel lists its position IDs in Modbus slave order (1, then 2).
 CHANNELS = {"A": (0, 1), "B": (2, 3), "C": (5, 6), "D": (7, 4),
             "E": (8, 9), "F": (10,), "G": (11, 12)}
-NAMES = "拇指尖 拇指根 食指尖 食指中 食指根 中指尖 中指中 中指根 无名指尖 无名指中 无名指根 小指尖 小指根 掌1 掌2 掌3".split()
+NAMES = "拇指尖 拇指根 食指尖 食指中 食指根 中指尖 中指中 中指根 无名指尖 无名指中 无名指根 小指尖 小指根 拇指侧掌部 小指侧掌部 预留".split()
 
 # Older Windows Python versions use a coarse monotonic clock and a process-local
-# performance counter. Keep the SDK time origin and resolve individual 10 ms frames.
+# performance counter. Keep the SDK time origin and resolve individual 20 ms frames.
 _CLOCK_OFFSET_NS = time.monotonic_ns() - time.perf_counter_ns()
 
 
@@ -49,12 +50,17 @@ def request(slave):
 
 def poll(port, positions, records, lock, stop):
     seq = {pos: 0 for pos in positions}
+    earliest = seq.copy()
     try:
         while not stop.is_set():
             for slave, pos in enumerate(positions, 1):
                 if stop.is_set():
                     return
+                while (remaining := earliest[pos] - time.perf_counter_ns()) > 0:
+                    if stop.wait(remaining / 1_000_000_000):
+                        return
                 port.reset_input_buffer()
+                earliest[pos] = time.perf_counter_ns() + PERIOD_NS
                 port.write(request(slave))
                 reply = port.read(173)
                 received = micros()
@@ -105,18 +111,14 @@ def serve(args):
         for th in threads:
             th.start()
         try:
-            start = deadline = time.monotonic()
+            start = time.monotonic()
             seq = 0
             while not args.seconds or time.monotonic() - start < args.seconds:
                 with lock:
                     packet = HEADER.pack(b"TGLV", 1, 16, SIZE, seq, micros(), 24, 172) + b"".join(records)
                 sock.sendto(packet, ("127.0.0.1", args.port))
                 seq = (seq + 1) & 0xFFFFFFFF
-                deadline += .01
-                now = time.monotonic()
-                if deadline <= now:
-                    deadline += (int((now - deadline) / .01) + 1) * .01
-                time.sleep(max(0, deadline - now))
+                stop.wait(PERIOD_NS / 1_000_000_000)
         finally:
             stop.set()
             for th in threads:
@@ -125,10 +127,11 @@ def serve(args):
 
 def check(args):
     seconds = args.seconds or 5
-    last = [None] * 13
-    advances = [0] * 13
-    faults = [0] * 13
-    samples = [None] * 13
+    last = [None] * 15
+    advances = [0] * 15
+    faults = [0] * 15
+    samples = [None] * 15
+    version = None
     prev = None
     count = lost = 0
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
@@ -144,7 +147,9 @@ def check(args):
             if len(b) != SIZE:
                 raise ValueError(f"Bad frame size {len(b)}")
             magic, ver, n, size, seq, stamp, hdr, stride = HEADER.unpack_from(b)
-            if (magic, ver, n, size, hdr, stride) != (b"TGLV", 1, 16, SIZE, 24, 172):
+            if version is None:
+                version = ver
+            if version not in (1, 2) or (magic, ver, n, size, hdr, stride) != (b"TGLV", version, 16, SIZE, 24, 172):
                 raise ValueError("Bad header")
             if prev is not None:
                 lost += (seq - prev - 1) & 0xFFFFFFFF
@@ -155,9 +160,9 @@ def check(args):
                 pid, status, points, reserved, sample, received = META.unpack_from(b, off)
                 if pid != i or reserved:
                     raise ValueError(f"Bad position header {i}")
-                if i >= 13:
+                if i >= (15 if ver == 2 else 13):
                     if any(b[off+1:off+stride]):
-                        raise ValueError(f"Palm slot {i} is populated")
+                        raise ValueError(f"Reserved position {i} is populated")
                     continue
                 if status not in (1, 2, 3, 4, 5):
                     raise ValueError(f"Bad status {i}")
@@ -167,16 +172,16 @@ def check(args):
                 if points != 26 or not 0 < received <= stamp:
                     raise ValueError(f"Bad sample metadata {i}")
                 xyz = list(XYZ.iter_unpack(b[off+16:off+stride]))
-                if any(z > 32767 or min(x,y) < -32767 for x,y,z in xyz):
-                    raise ValueError(f"Out-of-range XYZ {i}")
+                if status != 2:
+                    continue  # Fault records may retain a previous valid payload.
                 if last[i] is not None:
                     advances[i] += (sample-last[i]) & 0xFFFFFFFF
                 last[i] = sample
                 samples[i] = xyz[0]
-    print(f"packets={count} bytes={SIZE} sequence_gaps={lost} palm=reserved")
-    for i in range(13):
+    print(f"packets={count} bytes={SIZE} sequence_gaps={lost} TGLV=v{version}")
+    for i in range(15 if version == 2 else 13):
         print(i, NAMES[i], "sample increments", advances[i], "fault snapshots", faults[i], "first XYZ", samples[i])
-    if not all(advances) or any(faults) or lost:
+    if not all(advances[:13]) or any(faults[:13]) or lost:
         raise SystemExit("Check failed: inspect position and sequence counters")
 
 

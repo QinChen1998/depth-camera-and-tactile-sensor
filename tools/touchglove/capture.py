@@ -13,7 +13,7 @@ import serial
 from serial.tools.list_ports import comports
 import touchglove_udp as sdk
 
-PUBLISH_PERIOD_NS = 10_000_000
+PUBLISH_PERIOD_NS = sdk.PERIOD_NS
 
 
 def publish_waiter(resources):
@@ -94,7 +94,6 @@ def send(port_number, ports, closing):
                 readers.append(reader)
             print("READY", flush=True)
             seq = 0
-            deadline_ns = time.perf_counter_ns()
             while not closing.is_set() and not disconnected.is_set():
                 with lock:
                     header = sdk.HEADER.pack(b"TGLV", 1, len(records), sdk.SIZE, seq, sdk.micros(),
@@ -102,12 +101,10 @@ def send(port_number, ports, closing):
                     packet = header + b"".join(records)
                 udp.sendto(packet, ("127.0.0.1", port_number))
                 seq = (seq + 1) & 0xffffffff
-                deadline_ns += PUBLISH_PERIOD_NS
-                now_ns = time.perf_counter_ns()
-                if deadline_ns <= now_ns:
-                    deadline_ns += ((now_ns - deadline_ns) // PUBLISH_PERIOD_NS + 1) * PUBLISH_PERIOD_NS
-                # A publish wait is at most one period before the next stop check.
-                wait_to_publish(deadline_ns - now_ns)
+                deadline_ns = time.perf_counter_ns() + PUBLISH_PERIOD_NS
+                # Do not issue a burst after slow transmission or a timer overrun.
+                while (remaining := deadline_ns - time.perf_counter_ns()) > 0:
+                    wait_to_publish(remaining)
         finally:
             disconnected.set()
             for reader in readers:
