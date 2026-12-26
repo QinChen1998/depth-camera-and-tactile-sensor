@@ -1,5 +1,6 @@
 <RCC>
   <qresource prefix="/camera">
+    <file alias="tof_to_rgb_sdk320.json">assets/camera/tof_to_rgb_sdk320.json</file>
     <file alias="dtof_m48_geometry_f2.bin">assets/camera/dtof_m48_geometry_f2.bin</file>
     <file alias="dtof_m48_geometry.bin">assets/camera/dtof_m48_geometry.bin</file>
     <file alias="nv12_rectify_144.bin">assets/camera/nv12_rectify_144.bin</file>

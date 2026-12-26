@@ -5,6 +5,7 @@
 #include <QJsonObject>
 
 class LanguageManager;
+namespace Motion { class Window; }
 class TactileDockWidget;
 class DepthMapWidget;
 class RtspCameraPage;
@@ -51,6 +52,9 @@ private:
     QMenu *m_file, *m_view, *m_settings, *m_languages, *m_rendering, *m_presets;
     QAction *m_exit, *m_reset, *m_savePreset, *m_deletePreset, *m_deviceAction;
     QAction *m_measurementAction = nullptr;
+    QAction *m_motionAction = nullptr, *m_recordAction = nullptr;
+    QPointer<Motion::Window> m_motionWindow;
+    void showMotion(int page);
     QAction *m_english, *m_chinese, *m_standard, *m_smooth, *m_about;
     QPointer<QMessageBox> m_inferenceWarning;
     bool m_closing=false, m_tunerCloseReady=false;

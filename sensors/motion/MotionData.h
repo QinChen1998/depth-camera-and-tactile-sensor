@@ -1,0 +1,86 @@
+#pragma once
+
+#include <DepthSdk.h>
+#include <QByteArray>
+#include <QImage>
+#include <QQuaternion>
+#include <QVector>
+#include <deque>
+#include <optional>
+
+namespace Motion {
+
+// Immutable after leaving the SDK owner thread. No SDK callback pointer survives.
+enum class Stream { Rgb, Tof, Imu };
+struct Packet {
+    Stream stream = Stream::Imu;
+    QString generation;
+    quint64 sessionEpoch = 0, sequence = 0, sourceNs = 0;
+    qint64 arrivalNs = 0;
+    quint32 mode = 0;
+    QImage rgb;
+    QSize grid;
+    QByteArray radial, snr, mask, xyz;
+    quint32 imuEpoch = 0, discontinuity = 0;
+    quint64 missing = 0;
+    QVector<CxwlDepthImuSample> samples;
+
+    static qint64 nowNs();
+    static Packet fromImu(const CxwlDepthImuBatch &batch, quint32 mode);
+    static Packet fromImage(const CxwlDepthFrame &frame);
+    bool setTof(const CxwlDepthFrameEx &frame, const QByteArray &depth, const CxwlDepthFrame &cloud);
+    bool valid() const;
+    qsizetype memoryCost() const;
+};
+
+struct Pose {
+    QQuaternion orientation; // optical axes (right, down, forward) to a gravity-aligned frame
+    QVector3D acceleration, angularRate, rawGravity;
+    quint64 boardNs = 0;
+    bool valid = false, stationary = false, saturated = false;
+    double roll() const;
+    double pitch() const;
+    double heading() const;
+    QQuaternion levelRotation() const;
+};
+
+// A stationary upright look ahead, followed by a stationary look at the ceiling.
+// Inputs are raw specific force on the chip axes, not gravity-compensated data.
+std::optional<QQuaternion> solveMount(QVector3D forwardPose, QVector3D upwardPose);
+bool validRotation(const QQuaternion &q);
+
+struct AttitudeSeed {
+    QQuaternion orientation;
+    QVector3D bias;
+    quint64 boardNs=0, sequence=0;
+    quint32 imuEpoch=0;
+    bool valid() const;
+};
+
+class Attitude {
+public:
+    void reset();
+    void setMount(QQuaternion sensorToOptical);
+    AttitudeSeed snapshot() const;
+    void restore(const AttitudeSeed &seed);
+    void zeroHeading();
+    void push(const Packet &packet);
+    const Pose &latest() const { return m_pose; }
+    std::optional<Pose> at(quint64 boardNs) const;
+    quint64 resets() const { return m_resets; }
+    quint64 invalidTimes() const { return m_invalidTimes; }
+    const QVector3D &bias() const { return m_bias; }
+private:
+    void loseContinuity();
+    void step(const CxwlDepthImuSample &s);
+    QQuaternion m_mount;
+    QVector3D m_bias, m_restGyro, m_restAccel;
+    Pose m_pose;
+    std::deque<Pose> m_history;
+    quint64 m_lastSequence = 0, m_lastNs = 0, m_resets = 0, m_invalidTimes = 0;
+    quint32 m_lastEpoch = 0;
+    double m_quietSeconds = 0;
+    int m_quietCount = 0;
+};
+
+} // namespace Motion

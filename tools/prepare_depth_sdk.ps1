@@ -5,8 +5,9 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-$package = 'Cxwl-Depth-Camera-SDK-v3.1.0-windows-x64'
-$manifestHash = 'a88713c5063b1083d9d9ce88dd525b2f8c5f66a69960f5a7e9708a5d2feca6ae'
+$package = 'Cxwl-Depth-Camera-SDK-v3.2.0-windows-x64'
+# Workbench runtime built from SDK 830100b (public C ABI), see SDK_SYNC_CHECKLIST.md.
+$manifestHash = '4aa07e465f3810ceea19063a2341e37257d5b6a1423f72b5fcda2bb5613c6dea'
 $SdkRoot = [IO.Path]::GetFullPath($SdkRoot)
 $manifestPath = Join-Path $SdkRoot 'sdk-manifest.json'
 $prepareLocalCopy = !(Test-Path -LiteralPath $manifestPath -PathType Leaf)
@@ -27,8 +28,8 @@ if ((Get-FileHash -LiteralPath $inputManifest -Algorithm SHA256).Hash -ne $manif
 }
 
 $manifest = Get-Content -LiteralPath $inputManifest -Raw -Encoding UTF8 | ConvertFrom-Json
-if ($manifest.sdk_version -ne '3.1.0' -or $manifest.abi_version -ne 3 -or $manifest.platform -ne 'windows-x64') {
-    throw 'The SDK package is not Windows x64 3.1.0 / ABI v3.'
+if ($manifest.sdk_version -ne '3.2.0' -or $manifest.abi_version -ne 3 -or $manifest.platform -ne 'windows-x64') {
+    throw 'The SDK package is not Windows x64 3.2.0 / ABI v3.'
 }
 $ffmpegFiles = @('avcodec-61.dll', 'avformat-61.dll', 'avutil-59.dll', 'swresample-5.dll', 'swscale-8.dll')
 $appFiles = @('CxwlDepthSdk.dll') + $ffmpegFiles

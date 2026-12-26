@@ -93,7 +93,7 @@ try {
     Check 'no_bundled_inference_models' (@(Get-ChildItem -LiteralPath $app -Directory | Where-Object {
         $_.Name -match '^(UniDepthRuntime.*|DepthPro2Runtime)$'
     }).Count -eq 0)
-    Check 'sdk_3_1_0_abi_3' ($info.sdk_version -ceq '3.1.0' -and $info.sdk_abi -eq 3)
+    Check 'sdk_3_2_0_abi_3' ($info.sdk_version -ceq '3.2.0' -and $info.sdk_abi -eq 3)
     Check 'installed_sdk_runtime' (Test-Path (Join-Path $app 'CxwlDepthSdk.dll'))
     Check 'installed_sdk_decoder' (Test-Path (Join-Path $app 'cxwl-depth-sdk/avformat-61.dll'))
     $retired=@(Get-ChildItem -LiteralPath $app -Recurse -Directory | Where-Object {$_.Name -in 'rv_control','platform-tools','vlc'})

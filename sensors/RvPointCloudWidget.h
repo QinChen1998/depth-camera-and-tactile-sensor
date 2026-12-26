@@ -10,6 +10,7 @@
 #include <QWidget>
 
 class QComboBox;
+class QCheckBox;
 class QDoubleSpinBox;
 class QLabel;
 class QPushButton;
@@ -66,6 +67,7 @@ private:
     void refreshColors();
     void updateColorLegend();
     void updateStatus();
+    void applyLevel();
     void retranslate();
 
     RvSessionController *const m_session;
@@ -78,6 +80,10 @@ private:
     QComboBox *const m_colorMode;
     QPushButton *const m_pause;
     QPushButton *const m_reset;
+    QCheckBox *m_autoLevel = nullptr;
+    struct FrameTime { QString generation; quint64 ns=0; };
+    FrameTime m_latestDepthTime, m_conversionTime, m_displayTime;
+    bool m_levelMatched=false;
     QWidget *const m_diameterControls;
     QWidget *const m_rangeControls;
     QLabel *const m_colorLegend;

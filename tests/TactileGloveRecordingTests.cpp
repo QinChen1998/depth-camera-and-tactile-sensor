@@ -1,4 +1,5 @@
 #include "TactileGloveSdkTests.h"
+#include "../sensors/motion/MotionContact.h"
 #include "../sensors/TactileGloveRecording.h"
 #include "../sensors/TactileGloveSdk.h"
 #include "../sensors/TactileGloveWidget.h"
@@ -236,6 +237,15 @@ void checkGloveRecordings(const std::function<void(const QString &, bool)> &chec
           reader.read(0, packet, decoded) && packet == fixture && !reader.read(2, packet, decoded));
     reader.close();
 
+    Motion::ContactReader contact;
+    const bool linked=contact.open(path,error);
+    const auto start=contact.at(250000,250000), next=contact.at(257000,250000);
+    check("MOTION_GLOVE_ACCEPTS_RECORDED_TARE_AND_MANUAL_OFFSET",linked && start && start->index==0
+          && next && next->index==1 && next->right && next->differenceUs==0 && next->thumb
+          && std::abs(*next->thumb-8.)<.01 && !next->pinch(50));
+    check("MOTION_GLOVE_NO_EXTRAPOLATION",!contact.at(249999,250000) && !contact.at(257001,250000));
+    contact.close();
+    check("MOTION_GLOVE_UNLINK_CLEARS_SAMPLE",!contact.at(257000,250000));
     const auto csv = temp.filePath("physical.csv");
     bool ok = exportGloveRecording(path, csv, false, error);
     const auto lines = readAll(csv).trimmed().split('\n');

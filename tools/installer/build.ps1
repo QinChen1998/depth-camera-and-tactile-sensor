@@ -74,7 +74,7 @@ function Get-SourceSnapshot {
 
 function Assert-EditionInfo($Info){
     if($Info.edition -cne $Edition -or ($Info.imaging_schemes -join ',') -cne ($imagingSchemes -join ',') -or
-        $Info.version -cne $product.version -or $Info.sdk_version -cne '3.1.0' -or $Info.sdk_abi -ne 3 -or
+        $Info.version -cne $product.version -or $Info.sdk_version -cne '3.2.0' -or $Info.sdk_abi -ne 3 -or
         $Info.default_imaging_scheme -cne $imagingSchemes[0] -or $Info.measurement_capture -isnot [bool] -or
         $Info.measurement_capture -cne $profile.measurement_capture){
         throw 'The desktop edition or its compiled features do not match the requested installer.'
@@ -85,8 +85,8 @@ function Get-DesktopFiles {
     $sdk=Join-Path $payload 'cxwl-depth-sdk'
     $manifest=Join-Path $sdk 'sdk-manifest.json'
     if(!(Test-Path -LiteralPath $manifest -PathType Leaf) -or
-        (Digest $manifest) -cne 'a88713c5063b1083d9d9ce88dd525b2f8c5f66a69960f5a7e9708a5d2feca6ae'){
-        throw 'The staged SDK must match the published Windows SDK 3.1.0 manifest.'
+        (Digest $manifest) -cne '4aa07e465f3810ceea19063a2341e37257d5b6a1423f72b5fcda2bb5613c6dea'){
+        throw 'The staged SDK must match the pinned Windows SDK 3.2.0 manifest.'
     }
     $hashes=(Get-Content -LiteralPath $manifest -Raw | ConvertFrom-Json -AsHashtable).sha256
     $files=@($exe,'cxwl-depth-sdk/sdk-manifest.json')
@@ -103,7 +103,7 @@ function Get-DesktopFiles {
         if(!$installed){continue}
         $file=Join-Path $payload $installed
         if(!(Test-Path -LiteralPath $file -PathType Leaf) -or (Digest $file) -cne $entry.Value){
-            throw "The staged runtime does not match the Windows SDK 3.1.0 file: $installed"
+            throw "The staged runtime does not match the Windows SDK 3.2.0 file: $installed"
         }
         $files+=$installed
     }

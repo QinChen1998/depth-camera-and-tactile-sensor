@@ -1,0 +1,299 @@
+#include "MotionData.h"
+#include <QMatrix3x3>
+#include <QtMath>
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <cstring>
+#include <limits>
+
+namespace Motion {
+namespace {
+constexpr float Gravity = 9.80665f;
+constexpr quint64 MaxStepNs = 5000000; // Discard long intervals instead of integrating across a gap.
+constexpr quint64 PoseSkewNs = 50000000;
+const QVector3D Up(0, -1, 0);
+const QVector3D Forward(0, 0, 1);
+QVector3D vectorOf(const float a[3]) { return {a[0], a[1], a[2]}; }
+bool finite(const QVector3D &v) {
+    return std::isfinite(v.x()) && std::isfinite(v.y()) && std::isfinite(v.z());
+}
+bool clipped(const QVector3D &a, float limit) {
+    return std::max({std::abs(a.x()), std::abs(a.y()), std::abs(a.z())}) >= limit;
+}
+bool copyPlane(QByteArray &out, const CxwlDepthImage &image, QSize grid, uint32_t format, int bytes) {
+    const auto stride = quint64(grid.width()) * bytes;
+    if (grid.isEmpty() || grid.width() > 48 || grid.height() > 32 || !image.data
+        || image.width != uint32_t(grid.width()) || image.height != uint32_t(grid.height())
+        || image.pixel_format != format || image.row_stride_bytes < stride
+        || image.byte_count < quint64(grid.height() - 1) * image.row_stride_bytes + stride) return false;
+    out.resize(grid.height() * stride);
+    for (int y = 0; y < grid.height(); ++y)
+        std::memcpy(out.data() + y * stride,
+                    static_cast<const char *>(image.data) + quint64(y) * image.row_stride_bytes, stride);
+    return true;
+}
+}
+
+qint64 Packet::nowNs() {
+    return std::chrono::duration_cast<std::chrono::nanoseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+
+Packet Packet::fromImage(const CxwlDepthFrame &frame) {
+    Packet p;
+    p.arrivalNs = nowNs();
+    p.stream = frame.stream == CXWL_DEPTH_STREAM_VIDEO ? Stream::Rgb : Stream::Tof;
+    p.generation = QString::fromUtf8(frame.capture_generation_utf8);
+    p.sessionEpoch = frame.session_epoch;
+    p.sequence = frame.sequence;
+    p.sourceNs = frame.timestamp_ns;
+    p.mode = frame.mode;
+    return p;
+}
+
+bool Packet::setTof(const CxwlDepthFrameEx &frame, const QByteArray &depth, const CxwlDepthFrame &cloud) {
+    const auto &f = frame.frame;
+    grid = QSize(int(f.image.width), int(f.image.height));
+    if (stream != Stream::Tof || f.stream != CXWL_DEPTH_STREAM_DEPTH || cloud.stream!=CXWL_DEPTH_STREAM_POINT_CLOUD
+        || cloud.coordinate!=CXWL_DEPTH_COORDINATE_SENSOR_XYZ || f.clock_domain != CXWL_DEPTH_CLOCK_BOARD_MONOTONIC
+        || f.coordinate != CXWL_DEPTH_COORDINATE_SENSOR_RADIAL
+        || f.image.pixel_format != CXWL_DEPTH_PIXEL_F32_LE || cloud.clock_domain != f.clock_domain
+        || cloud.session_epoch != sessionEpoch || cloud.mode != mode || cloud.sequence != sequence
+        || cloud.timestamp_ns != sourceNs || generation != QString::fromUtf8(cloud.capture_generation_utf8)
+        || !copyPlane(snr, frame.snr, grid, CXWL_DEPTH_PIXEL_U8, 1)
+        || !copyPlane(mask, frame.valid_mask, grid, CXWL_DEPTH_PIXEL_U8, 1)
+        || !copyPlane(xyz, cloud.image, grid, CXWL_DEPTH_PIXEL_XYZ_F32_LE, 12)) return false;
+    radial = depth;
+    return valid();
+}
+
+Packet Packet::fromImu(const CxwlDepthImuBatch &batch, quint32 mode) {
+    Packet p;
+    if (batch.size < sizeof(batch) || !batch.samples || !batch.count || batch.count > 24) return p;
+    p.arrivalNs = nowNs();
+    p.sessionEpoch = batch.session_epoch;
+    p.generation = QString::fromUtf8(batch.capture_generation_utf8);
+    p.mode = mode;
+    p.sequence = batch.first_sequence;
+    p.sourceNs = batch.fifo_done_ns;
+    p.imuEpoch = batch.imu_epoch;
+    p.discontinuity = batch.discontinuity;
+    p.missing = batch.known_missing_before;
+    p.samples = QVector<CxwlDepthImuSample>(batch.samples, batch.samples + batch.count);
+    return p;
+}
+
+bool Packet::valid() const {
+    if (mode < 1 || mode > 6 || !sequence || !sourceNs || arrivalNs <= 0
+        || generation.isEmpty() || generation.size() > 128) return false;
+    if (stream == Stream::Rgb)
+        return !rgb.isNull() && rgb.format() == QImage::Format_RGB888
+            && rgb.width() <= 2304 && rgb.height() <= 1296;
+    if (stream == Stream::Tof) {
+        if (grid != (mode <= 2 ? QSize(48,32) : mode <= 4 ? QSize(8,8) : QSize(16,16))) return false;
+        const qsizetype n = grid.width() * grid.height();
+        if (radial.size()!=4*n || snr.size()!=n || mask.size()!=n || xyz.size()!=12*n) return false;
+        for (qsizetype i=0;i<n;++i) {
+            float range=0;
+            std::memcpy(&range,radial.constData()+4*i,4);
+            if (quint8(mask[i])>1 || !std::isfinite(range) || range<0 || range>16.384f || (!mask[i] && range>0)) return false;
+        }
+        return true;
+    }
+    if (stream!=Stream::Imu || samples.isEmpty() || samples.size() > 24 || sequence > std::numeric_limits<quint64>::max()-24) return false;
+    for (qsizetype i = 0; i < samples.size(); ++i) {
+        const auto &s = samples[i];
+        if (s.sequence != sequence + i || s.tick24 > 0xffffffu
+            || !finite(vectorOf(s.specific_force_m_s2)) || !finite(vectorOf(s.gyro_rad_s))
+            || ((s.flags & CXWL_IMU_TIME_VALID) && !s.timestamp_ns)
+            || ((s.flags & CXWL_IMU_INTERVAL_VALID)
+                && (!(s.flags & CXWL_IMU_TIME_VALID) || s.earliest_ns > s.timestamp_ns || s.latest_ns < s.timestamp_ns)))
+            return false;
+    }
+    return true;
+}
+
+qsizetype Packet::memoryCost() const {
+    return sizeof(Packet) + generation.size()*2 + rgb.sizeInBytes() + radial.size() + snr.size() + mask.size()
+        + xyz.size() + samples.size()*sizeof(CxwlDepthImuSample);
+}
+
+double Pose::roll() const {
+    const auto up = orientation.conjugated().rotatedVector(Up);
+    return qRadiansToDegrees(std::atan2(-up.x(), -up.y()));
+}
+double Pose::pitch() const {
+    const auto up = orientation.conjugated().rotatedVector(Up);
+    return qRadiansToDegrees(std::asin(std::clamp(up.z(), -1.f, 1.f)));
+}
+double Pose::heading() const {
+    const auto front = orientation.rotatedVector(Forward);
+    return qRadiansToDegrees(std::atan2(front.x(), front.z()));
+}
+QQuaternion Pose::levelRotation() const {
+    // Shortest rotation removes tilt, without using the drifting integrated heading.
+    return QQuaternion::rotationTo(orientation.conjugated().rotatedVector(Up), Up).normalized();
+}
+
+bool validRotation(const QQuaternion &q) {
+    return std::isfinite(q.lengthSquared()) && std::abs(q.lengthSquared() - 1.f) < .001f;
+}
+
+std::optional<QQuaternion> solveMount(QVector3D ahead, QVector3D overhead) {
+    if (!finite(ahead) || !finite(overhead) || std::abs(ahead.length() - Gravity) > .65f
+        || std::abs(overhead.length() - Gravity) > .65f) return {};
+    const auto y = -ahead.normalized();
+    if (std::abs(QVector3D::dotProduct(y, overhead.normalized())) > .18f) return {};
+    const auto x = QVector3D::crossProduct(y, overhead).normalized();
+    const auto z = QVector3D::crossProduct(x, y).normalized();
+    QMatrix3x3 transform;
+    for (int i = 0; i < 3; ++i) {
+        transform(0,i) = x[i]; transform(1,i) = y[i]; transform(2,i) = z[i];
+    }
+    auto q = QQuaternion::fromRotationMatrix(transform).normalized();
+    if (!validRotation(q)) return {};
+    return q;
+}
+
+bool AttitudeSeed::valid() const {
+    return sequence && boardNs && validRotation(orientation) && finite(bias) && bias.length()<.2f;
+}
+AttitudeSeed Attitude::snapshot() const {
+    if (!m_pose.valid) return {};
+    return {m_pose.orientation, m_bias, m_lastNs, m_lastSequence, m_lastEpoch};
+}
+void Attitude::restore(const AttitudeSeed &seed) {
+    reset();
+    if (!seed.valid()) return;
+    m_pose.valid=true;
+    m_pose.orientation=seed.orientation.normalized();
+    m_pose.boardNs=m_lastNs=seed.boardNs;
+    m_lastSequence=seed.sequence;
+    m_lastEpoch=seed.imuEpoch;
+    m_bias=seed.bias;
+    m_history.push_back(m_pose);
+}
+void Attitude::reset() {
+    const auto mount = m_mount;
+    *this = Attitude{};
+    m_mount = mount;
+}
+void Attitude::setMount(QQuaternion q) {
+    if (!validRotation(q)) return;
+    m_mount = q.normalized();
+    reset();
+}
+void Attitude::loseContinuity() {
+    if (m_lastNs || m_pose.valid) ++m_resets;
+    m_history.clear();
+    m_lastNs = 0;
+    m_pose = {};
+    m_bias = m_restGyro = m_restAccel = {};
+    m_quietCount = 0;
+    m_quietSeconds = 0;
+}
+void Attitude::zeroHeading() {
+    if (!m_pose.valid || std::abs(m_pose.pitch()) > 88) return;
+    const auto offset = QQuaternion::fromAxisAndAngle(0, 1, 0, -float(m_pose.heading()));
+    m_pose.orientation = (offset * m_pose.orientation).normalized();
+    for (auto &p : m_history) p.orientation = (offset * p.orientation).normalized();
+}
+
+void Attitude::push(const Packet &p) {
+    if (p.stream != Stream::Imu || !p.valid()) return;
+    if (p.discontinuity || p.missing || (m_lastSequence && (m_lastEpoch != p.imuEpoch || p.sequence != m_lastSequence + 1)))
+        loseContinuity();
+    m_lastEpoch = p.imuEpoch;
+    for (const auto &s : p.samples) {
+        m_lastSequence = s.sequence;
+        if (!(s.flags & CXWL_IMU_TIME_VALID) || (s.flags & (CXWL_IMU_CLOCK_RESET | CXWL_IMU_TIME_WARMUP
+                                                        | CXWL_IMU_NO_FIT | CXWL_IMU_TICK_REJECTED))) {
+            ++m_invalidTimes;
+            loseContinuity();
+            continue;
+        }
+        step(s);
+    }
+}
+
+void Attitude::step(const CxwlDepthImuSample &s) {
+    if (m_lastNs && (s.timestamp_ns <= m_lastNs || s.timestamp_ns - m_lastNs > MaxStepNs)) loseContinuity();
+    const double dt = m_lastNs ? (s.timestamp_ns - m_lastNs)*1e-9 : 0.;
+    m_lastNs = s.timestamp_ns;
+    const auto rawAccel = vectorOf(s.specific_force_m_s2);
+    const auto rawGyro = vectorOf(s.gyro_rad_s);
+    if (clipped(rawAccel, 1.999f * Gravity) || clipped(rawGyro, qDegreesToRadians(249.9f))) {
+        loseContinuity();
+        m_pose.saturated = true;
+        return;
+    }
+    m_pose.saturated = false;
+    m_pose.boardNs = m_lastNs;
+    const auto a = m_mount.rotatedVector(rawAccel);
+    const auto w = m_mount.rotatedVector(rawGyro);
+    m_pose.acceleration = a;
+    m_pose.angularRate = w;
+    const float deviation = std::abs(a.length() - Gravity);
+    const bool quiet = deviation < .30f && (w-m_bias).length() < .055f
+        && (!m_quietCount || (rawAccel - m_restAccel).length() < .42f);
+    if (quiet) {
+        m_quietSeconds += dt;
+        m_quietCount=std::min(m_quietCount+1, 500);
+        const float alpha = 1.f / m_quietCount;
+        m_restGyro += (w - m_restGyro) * alpha;
+        m_restAccel += (rawAccel - m_restAccel) * alpha;
+    } else {
+        m_quietCount = 0;
+        m_quietSeconds = 0;
+    }
+    m_pose.stationary = m_quietSeconds >= .32;
+    m_pose.rawGravity = m_restAccel;
+    if (!m_pose.valid) {
+        if (!m_pose.stationary) return;
+        m_bias = m_restGyro;
+        m_pose.orientation = QQuaternion::rotationTo(m_mount.rotatedVector(m_restAccel), Up).normalized();
+        m_pose.valid = true;
+    } else {
+        if (m_pose.stationary)
+            m_bias += (m_restGyro - m_bias) * float(1.-std::exp(-dt/8.));
+        const auto omega = w - m_bias;
+        auto &q = m_pose.orientation;
+        const float rate = omega.length();
+        if (rate > 1e-6f)
+            q = (q * QQuaternion::fromAxisAndAngle(omega/rate, qRadiansToDegrees(float(rate*dt)))).normalized();
+        // Complementary tilt correction. Withhold gravity correction during acceleration.
+        if (deviation < .8f) {
+            const auto predicted = q.rotatedVector(a.normalized());
+            const auto alignment = QVector3D::dotProduct(predicted, Up);
+            if (m_pose.stationary || alignment > .966f) {
+                const auto correction = QQuaternion::rotationTo(predicted, Up);
+                const float gain = float(1.-std::exp(-dt*(m_pose.stationary ? 5. : 1.5))) * (1.f-deviation/.8f);
+                q = (QQuaternion::slerp(QQuaternion(), correction, gain) * q).normalized();
+            }
+        }
+        if (!validRotation(q)) { loseContinuity(); return; }
+    }
+    // Retain fine-grained poses for time matching, independent of UI refresh.
+    if (m_history.empty() || m_pose.boardNs - m_history.back().boardNs >= 2000000)
+        m_history.push_back(m_pose);
+    while (!m_history.empty() && m_pose.boardNs - m_history.front().boardNs > 1500000000)
+        m_history.pop_front();
+}
+
+std::optional<Pose> Attitude::at(quint64 ns) const {
+    if (!ns || m_history.empty() || !m_pose.valid) return {};
+    if (ns >= m_pose.boardNs) return ns - m_pose.boardNs <= PoseSkewNs ? std::optional<Pose>(m_pose) : std::nullopt;
+    const auto hi = std::lower_bound(m_history.cbegin(), m_history.cend(), ns,
+        [](const Pose &p, quint64 t){return p.boardNs < t;});
+    if (hi == m_history.cbegin()) return hi->boardNs - ns <= PoseSkewNs ? std::optional<Pose>(*hi) : std::nullopt;
+    const auto &b = hi == m_history.cend() ? m_pose : *hi;
+    auto p = *std::prev(hi);
+    if (ns - p.boardNs > PoseSkewNs || b.boardNs - ns > PoseSkewNs) return {};
+    p.orientation = QQuaternion::slerp(p.orientation, b.orientation,
+        float(ns - p.boardNs)/float(b.boardNs - p.boardNs)).normalized();
+    p.boardNs = ns;
+    return p;
+}
+
+} // namespace Motion

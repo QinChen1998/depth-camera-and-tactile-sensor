@@ -34,7 +34,7 @@
     <TargetName>触想工作台</TargetName>
     <CxwlGloveSdkRoot Condition="'$(CxwlGloveSdkRoot)' == ''">$(DCTS_GLOVE_SDK_DIR)</CxwlGloveSdkRoot>
     <CxwlGloveSdkRoot Condition="'$(CxwlGloveSdkRoot)' == ''">$(MSBuildProjectDirectory)\..\CXWL-Glove-SDK</CxwlGloveSdkRoot>
-    <CxwlDepthSdkRoot Condition="'$(CxwlDepthSdkRoot)' == ''">$(MSBuildProjectDirectory)\x64\sdk-dependencies\Cxwl-Depth-Camera-SDK-v3.1.0-windows-x64</CxwlDepthSdkRoot>
+    <CxwlDepthSdkRoot Condition="'$(CxwlDepthSdkRoot)' == ''">$(MSBuildProjectDirectory)\x64\sdk-dependencies\Cxwl-Depth-Camera-SDK-v3.2.0-windows-x64</CxwlDepthSdkRoot>
   </PropertyGroup>
   <Import Project="$(QtMsBuild)\qt_defaults.props"/>
   <PropertyGroup Label="QtSettings" Condition="'$(Configuration)' == 'Debug'">
@@ -99,6 +99,25 @@
     <ClCompile Include="TactileDockWidget.cpp"/>
     <ClCompile Include="sensors\DepthMapWidget.cpp"/>
     <ClCompile Include="sensors\DepthSdkClient.cpp"/>
+    <ClInclude Include="tests\MotionTests.h"/>
+    <ClCompile Include="tests\MotionTests.cpp"/>
+    <QtMoc Include="sensors\motion\MotionWindow.h"/>
+    <ClCompile Include="sensors\motion\MotionWindow.cpp"/>
+    <QtMoc Include="sensors\motion\MotionInstrument.h"/>
+    <ClCompile Include="sensors\motion\MotionInstrument.cpp"/>
+    <QtMoc Include="sensors\motion\MotionSpatialView.h"/>
+    <ClCompile Include="sensors\motion\MotionSpatialView.cpp"/>
+    <QtMoc Include="sensors\motion\MotionPlayer.h"/>
+    <ClCompile Include="sensors\motion\MotionPlayer.cpp"/>
+    <ClInclude Include="sensors\motion\MotionGeometry.h"/>
+    <ClCompile Include="sensors\motion\MotionGeometry.cpp"/>
+    <ClInclude Include="sensors\motion\MotionData.h"/>
+    <ClCompile Include="sensors\motion\MotionData.cpp"/>
+    <ClInclude Include="sensors\motion\MotionRecording.h"/>
+    <ClCompile Include="sensors\motion\MotionRecording.cpp"/>
+    <ClInclude Include="sensors\motion\MotionStartup.h"/>
+    <QtMoc Include="sensors\motion\MotionSession.h"/>
+    <ClCompile Include="sensors\motion\MotionSession.cpp"/>
     <ClCompile Include="sensors\DepthMeasurement.cpp"/>
     <ClCompile Include="sensors\GeminiMeasurement.cpp"/>
     <ClCompile Include="sensors\MeasurementCaptureDialog.cpp"/>
@@ -206,6 +225,12 @@
   </ItemGroup>
   <ItemGroup Condition="'$(DctsEdition)' == 'Normal'">
     <ClCompile Include="sensors\RvUniDepthWorker.cpp"/>
+    <ClInclude Include="sensors\motion\MotionContact.h"/>
+    <ClCompile Include="sensors\motion\MotionContact.cpp"/>
+    <ClInclude Include="sensors\motion\MotionAnalysis.h"/>
+    <ClCompile Include="sensors\motion\MotionAnalysis.cpp"/>
+    <QtMoc Include="sensors\motion\MotionReview.h"/>
+    <ClCompile Include="sensors\motion\MotionReview.cpp"/>
     <ClCompile Include="sensors\TactileGloveCanvas.cpp"/>
     <ClCompile Include="sensors\TactileGloveCoverage.cpp"/>
     <ClCompile Include="sensors\TactileGloveHeatmap.cpp"/>

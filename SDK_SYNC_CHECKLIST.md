@@ -1,8 +1,15 @@
 # Windows SDK 同步及接口整理
 
-## Windows SDK 3.1.0
+## Windows SDK 3.2.0
 
-正常版和客户版共用 SDK 3.1.0（ABI v3），通过 USB RNDIS 和 CX2 访问设备服务。构建固定校验官方 Windows x64 SDK 的 `sdk-manifest.json` SHA-256 `a88713c5063b1083d9d9ce88dd525b2f8c5f66a69960f5a7e9708a5d2feca6ae`。接入和验证见 [SDK 发布页](https://github.com/QinChen1998/Cxwl-Depth-Camera-SDK/releases/tag/v3.1.0)、[项目说明](README.md#rv1103-设备管理) 和 [测试文档](docs/TESTING.md)。
+正常版和客户版共用 SDK 3.2.0（ABI v3）。本次未取得官方 3.2.0 Windows 发布包，当前采用 [SDK 源码](https://github.com/QinChen1998/Cxwl-Depth-Camera-SDK) 提交 `830100b7cecfd22178670b5d3604a7906019b6a6` 的本地构建。清单标记为 `workbench-source-build`。普通版开放 IMU 菜单，客户版保留原有入口和采集配置。
+
+- Windows x64、VS 2022 v143、Qt 6.11.1。使用独立源码副本构建 `CxwlDepthSdk.vcxproj`，参数为 `/p:Configuration=Release /p:Platform=x64 /p:CxwlInstallerBuild=true /p:LinkIncremental=false`，设置 `LINK=/Brepro /INCREMENTAL:NO`。核对 `ExpectedExports.h` 的 55 个公开 C 导出，运行 SDK 的 `tests/test_depth_sdk_abi.py`。
+- 头文件、DLL、导入库、产品许可和第三方声明来自 3.2.0。Qt 插件、FFmpeg 7.1.3 和配套许可使用旧包内已校验的相同版本文件，逐件对照旧清单 `a88713c5063b1083d9d9ce88dd525b2f8c5f66a69960f5a7e9708a5d2feca6ae`。RGB-D 参考投影取自 `sdk/examples/RgbdOverlay/parameters/tof_to_rgb.json`。
+- 工作台包 `Cxwl-Depth-Camera-SDK-v3.2.0-windows-x64` 的 `sdk-manifest.json` SHA-256 为 `4aa07e465f3810ceea19063a2341e37257d5b6a1423f72b5fcda2bb5613c6dea`。DLL SHA-256 为 `9140c597ed8b02bb643afbb4492cae497ffbd5a149c65a8c7ce63e289e29ee21`。
+- 本机已准备在 `x64/sdk-dependencies/`。其他机器首次构建时，设置 `DCTS_DEPTH_SDK_DIR` 为上述工作台包解压后含清单的目录。源码不包含运行库。切换为官方发布包或不同工具链构建时，先复核 ABI、导出、运行时依赖和许可，更新 `tools/prepare_depth_sdk.ps1` 和 `tools/installer/build.ps1` 的固定清单，重新执行 [离线回归](docs/TESTING.md)。同名但清单不同的包会被拒绝。
+
+设备协议、独立时钟和接实物检查见 [IMU 与 RGB-D](docs/MOTION_RGBD.md)。
 
 ## 历史版本
 

@@ -3,7 +3,7 @@ https://doc.qt.io/qt-6.11/licensing.html
 https://download.qt.io/archive/qt/6.11/6.11.1/single/
 The desktop uses the Qt Widgets renderer. See qt-sbom for component-specific licensing.
 
-CXWL Depth Camera SDK 3.1.0 is dynamically linked. Its product license is in cxwl-depth-sdk/LICENSE.
+CXWL Depth Camera SDK 3.2.0 is dynamically linked. Its product license is in cxwl-depth-sdk/LICENSE.
 The SDK's bundled H.265 decoder and other third-party notices are documented in cxwl-depth-sdk/Licenses.
 
 CXWL Glove SDK (normal edition only) is dynamically loaded.

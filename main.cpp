@@ -3,6 +3,7 @@
 #include "TactileDockWidget.h"
 #ifndef DCTS_CUSTOMER_BUILD
 #include "sensors/TactileGloveWidget.h"
+#include "sensors/motion/MotionWindow.h"
 #endif
 #include "LanguageManager.h"
 #include "RuntimeDiscovery.h"
@@ -154,7 +155,19 @@ int main(int argc,char **argv)
     app.setApplicationVersion(AppEdition::version());
     app.setWindowIcon(QIcon(QStringLiteral(":/branding/cx.ico")));
     const auto arguments=app.arguments();const QString flag=arguments.value(1),report=arguments.value(2);
+    if (AppEdition::Customer && flag=="--motion-offline") return 3;
 #ifndef DCTS_CUSTOMER_BUILD
+    if (flag=="--motion-offline") {
+        if (arguments.size()>3) return 3;
+        qputenv("RV_TEST_OFFLINE_ONLY","1");
+        configureSettings(configurationDirectory(),true);
+        LanguageManager language;
+        Motion::Window window;
+        app.setQuitOnLastWindowClosed(true);
+        window.show();
+        if (arguments.size()==3) window.play(arguments.at(2));
+        return app.exec();
+    }
     if (flag=="--glove-offline" || flag=="--glove-only") {
         const bool offline = flag == "--glove-offline";
         if (arguments.size() > (offline ? 3 : 2)) return 3;
@@ -242,7 +255,7 @@ int main(int argc,char **argv)
         CxwlDepthVersionInfo version{};version.size=sizeof(version);
         CxwlDepthCapabilities caps{};caps.size=sizeof(caps);
         const bool currentAbi=CxwlDepth_AbiVersion()==3&&CxwlDepth_GetVersionInfo(&version)==CXWL_DEPTH_OK
-            &&QByteArray(version.version_utf8)=="3.1.0"&&version.abi_version==3;
+            &&QByteArray(version.version_utf8)=="3.2.0"&&version.abi_version==3;
         const bool quality=currentAbi&&CxwlDepth_GetCapabilities(&caps)==CXWL_DEPTH_OK&&caps.mode_count==6
             &&caps.depth_width==48&&caps.depth_height==32&&caps.video_width==2304&&caps.video_height==1296
             &&caps.has_snr&&caps.has_valid_mask&&caps.max_sessions==1;
@@ -265,7 +278,7 @@ int main(int argc,char **argv)
         DepthSdkClient sdk(RvDeviceStore::defaultPath());
         bool enumerated=false;
         const bool empty=sdk.savedDevices(&enumerated).isEmpty()&&enumerated;
-        const QJsonObject checks{{"SDK_3_1_0_ABI_3",currentAbi},{"SDK_SIX_MODES_AND_QUALITY",quality},
+        const QJsonObject checks{{"SDK_3_2_0_ABI_3",currentAbi},{"SDK_SIX_MODES_AND_QUALITY",quality},
             {"SDK_DIRECT_PROFILE_ROUND_TRIP",loaded.json()==fixtureData&&loaded.fingerprint().startsWith("SHA256:")},
             {"SDK_MALFORMED_DIRECT_PROFILE_REJECTED",rejected},
             {"SDK_EMPTY_DEVICE_STORE",sdk.available()&&empty},

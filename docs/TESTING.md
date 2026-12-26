@@ -4,7 +4,7 @@
 
 ## 构建与离线专项
 
-主工程部署 Qt Widgets、CXWL SDK 3.1.0 和视频插件。主机推理依赖独立的 `DepthPro2Runtime/` 运行包。构建命令见 [README](../README.md#开发)。
+主工程部署 Qt Widgets、CXWL SDK 3.2.0 和视频插件。主机推理依赖独立的 `DepthPro2Runtime/` 运行包。构建命令见 [README](../README.md#开发)。
 
 ```powershell
 $qt = 'E:/Qt/6.11.1/msvc2022_64'
@@ -28,7 +28,7 @@ python -B tools/run_offline_tests.py --configuration Debug --qt-root $qt --outpu
 | `tactile-3d-test` | Qt Widgets 三维显示和生命周期 |
 | `tactile-render-test` | 三维渲染、交互、显示刷新和关闭 |
 | `rv-assist-recovery-test` | 480×640/F6 Native48 米制几何、配对边界、有效测点、尺度连续性及旧 H 诊断回放 |
-| `rv-usb-enrollment-test` | SDK 3.1.0 和 ABI v3、六档能力、空设备库、直连档案和离线 USB 禁用 |
+| `rv-usb-enrollment-test` | SDK 3.2.0 和 ABI v3、六档能力、空设备库、直连档案和离线 USB 禁用 |
 
 运行器清理继承的 RV、DCTS、Python 和 Qt 覆盖，并设置 `RV_TEST_OFFLINE_ONLY=1`。历史调参测试使用离线夹具，SDK 加载测试禁止打开硬件，串口使用测试输入。通过需要退出码为 0、有独立 PASS 断言且无 FAIL。`BYPASS` 和 `RESULT PASS` 汇总行不计作断言。历史板端安装和回滚测试使用临时文件系统。在 Windows 上运行其 shell 夹具需要 Git Bash。
 

@@ -6,7 +6,9 @@
 #include "RvCaptureCalibration.h"
 #include "RvDepthDiagnostic.h"
 #include "RvSessionController.h"
+#include "DepthSdkClient.h"
 #include "SceneInstanceBuffer.h"
+#include <QCheckBox>
 #include <QComboBox>
 #include <QDoubleSpinBox>
 #include <QEvent>
@@ -214,6 +216,23 @@ RvPointCloudWidget::RvPointCloudWidget(RvSessionController *session, QWidget *pa
     m_reset->setObjectName("rvPointCloudReset");
     auto *toolbar = new QHBoxLayout;
     toolbar->addWidget(m_status, 1);
+    if (!AppEdition::Customer && m_session->depthSdk()) {
+        m_autoLevel = new QCheckBox(this);
+        m_autoLevel->setObjectName("rvPointCloudAutoLevel");
+        m_autoLevel->setChecked(QSettings().value("motion/levelPointCloud", false).toBool());
+        toolbar->addWidget(m_autoLevel);
+        connect(m_autoLevel, &QCheckBox::toggled, this, [this](bool on) {
+            QSettings().setValue("motion/levelPointCloud",on);
+            updateStatus();
+        });
+        connect(m_session->depthSdk()->motion(), &Motion::Session::updated, this, [this] {
+            if (m_autoLevel->isChecked() && m_renderingActive && !m_pause->isChecked()) {
+                const bool matched=m_levelMatched;
+                applyLevel();
+                if (matched!=m_levelMatched) updateStatus();
+            }
+        });
+    }
     toolbar->addWidget(m_pause);
     toolbar->addWidget(m_displayMode);
     toolbar->addWidget(m_reset);
@@ -458,6 +477,11 @@ void RvPointCloudWidget::acceptAssistedDepth(const QByteArray &depth, const QJso
     const bool current = fit["dtof_corrected"] == true;
     const bool held = fit["fusion_mode"] == "held_scale" && fit["scale_reference_frame_id"].toInteger() > 0;
     m_latestDepth = current || held || RvCameraView::isBenefit(model) ? depth : QByteArray{};
+    const auto rgbNs=metadata["rgb_timestamp_ns"].toInteger();
+    const auto uncertainty=metadata["pair_clock_uncertainty_ms"].toDouble(-1);
+    const bool paired=current && metadata["dtof_present"].toBool() && rgbNs>0 && uncertainty>=0
+        && uncertainty<=RvTofFrame::PairClockUncertaintyMs && metadata["pair_clock_source"]==RvTofFrame::SdkPairClock;
+    m_latestDepthTime=paired ? FrameTime{metadata["source_generation"].toString(),quint64(rgbNs)} : FrameTime{};
     m_latestMonocularDepth = RvDepthDiagnostic::monocularDepth(diagnostic, metadata);
     if (displayedDepth().isEmpty()) {
         // Invalidate any conversion still running for the previous frame.
@@ -484,6 +508,8 @@ void RvPointCloudWidget::clearFrames()
 
 void RvPointCloudWidget::clearAssistedDepth()
 {
+    m_latestDepthTime={};
+    if (capturesAssistedDepth(*m_session)) m_displayTime={};
     ++m_depthEpoch;
     if (m_depthConverting)
         m_depthConversion.cancel();
@@ -500,6 +526,7 @@ void RvPointCloudWidget::clearAssistedDepth()
 
 void RvPointCloudWidget::clearTofFrame()
 {
+    if (capturesNative48(*m_session)) m_displayTime={};
     m_latestTof = {};
     m_instances->setEntries({});
     if (capturesNative48(*m_session))
@@ -576,6 +603,8 @@ void RvPointCloudWidget::colorNativeFrame(NativeFrame &frame) const
 
 void RvPointCloudWidget::presentNativeFrame()
 {
+    m_displayTime={m_latestTof.metadata["generation"].toString(),
+                   quint64(m_latestTof.metadata["tof_timestamp_ns"].toInteger())};
     const bool mesh = m_displayMode->currentIndex() == Mesh;
     const auto frame = m_expiry.remainingTime() > 0 ? projectTofFrame(mesh) : NativeFrame{};
     if (!mesh) {
@@ -624,6 +653,7 @@ void RvPointCloudWidget::startDepthConversion()
     m_depthDirty = false;
     m_depthConverting = true;
     m_conversionEpoch = m_depthEpoch;
+    m_conversionTime = m_latestDepthTime;
     m_conversionStep = m_resolution ? m_resolution->currentData().toInt() : 1;
     const auto camera = RvCameraView::outputProfile(m_session->assistHostModel());
     const double minimum = m_depthColorMinimum;
@@ -645,6 +675,7 @@ void RvPointCloudWidget::finishDepthConversion()
             publishMesh(projected.mesh);
             m_displayedStep = m_conversionStep;
             m_hasDepthFrame = true;
+            m_displayTime=m_conversionTime;
             updateStatus();
         }
     }
@@ -742,6 +773,15 @@ void RvPointCloudWidget::projectDepth(QPromise<DepthProjection> &work, const QBy
     work.addResult(std::move(projected));
 }
 
+void RvPointCloudWidget::applyLevel()
+{
+    if (!m_autoLevel) return;
+    const auto q=m_autoLevel->isChecked()
+        ? m_session->depthSdk()->motion()->levelAt(m_displayTime.generation,m_displayTime.ns) : std::nullopt;
+    m_levelMatched=q.has_value();
+    m_view->setLevelRotation(q.value_or(QQuaternion()));
+}
+
 void RvPointCloudWidget::updateStatus()
 {
     const bool paused = m_pause->isChecked();
@@ -792,6 +832,12 @@ void RvPointCloudWidget::updateStatus()
     } else {
         text = tr("Waiting for a fresh 48×32 ToF frame...");
     }
+    applyLevel();
+    if (m_autoLevel && m_autoLevel->isChecked() && ready) {
+        if (m_levelMatched) text+=tr(" · Leveled");
+        else if (!m_session->depthSdk()->motion()->info().calibrated) text+=tr(" · Calibrate IMU first");
+        else text+=tr(" · No matching pose");
+    }
     if (text != m_status->text())
         m_status->setText(text);
 }
@@ -819,6 +865,10 @@ void RvPointCloudWidget::retranslate()
     m_colorMode->setAccessibleName(tr("Point cloud color mode"));
     m_colorMode->setItemData(DynamicColor, tr("Equalize depths from 0.10 to 10.00 m in each frame. Colors can vary across frames."), Qt::ToolTipRole);
     m_reset->setText(tr("Reset view"));
+    if (m_autoLevel) {
+        m_autoLevel->setText(tr("Auto-level"));
+        m_autoLevel->setToolTip(tr("Use calibrated gravity for this frame. Original coordinates and saved depth are unchanged."));
+    }
     m_diameterLabel->setText(tr("Point diameter"));
     m_rangeLabel->setText(tr("Z color range"));
     m_rangeSeparator->setText(QStringLiteral("–"));

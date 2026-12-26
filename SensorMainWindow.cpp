@@ -1,5 +1,6 @@
 #include "SensorMainWindow.h"
 #include "AppEdition.h"
+#include "sensors/motion/MotionWindow.h"
 #include "LanguageManager.h"
 #include "RenderingSettings.h"
 #include "TactileDockWidget.h"
@@ -162,9 +163,20 @@ SensorMainWindow::SensorMainWindow(LanguageManager *language, QWidget *parent)
         });
         m_file->addSeparator();
     }
+    if (!AppEdition::Customer) {
+        m_recordAction=m_file->addAction(QString());
+        m_recordAction->setObjectName("motionRecordingAction");
+        connect(m_recordAction,&QAction::triggered,this,[this]{ showMotion(2); });
+        m_file->addSeparator();
+    }
     m_exit=m_file->addAction(QString());connect(m_exit,&QAction::triggered,this,&QWidget::close);
     m_view=menuBar()->addMenu(QString());m_view->setObjectName("viewMenu");
     for(auto *dock:m_docks)m_view->addAction(dock->toggleViewAction());
+    if (!AppEdition::Customer) {
+        m_motionAction=m_view->addAction(QString());
+        m_motionAction->setObjectName("motionDisplayAction");
+        connect(m_motionAction,&QAction::triggered,this,[this]{ showMotion(0); });
+    }
     m_view->addSeparator();m_reset=m_view->addAction(QString());m_reset->setObjectName("resetLayoutAction");
     connect(m_reset,&QAction::triggered,this,&SensorMainWindow::resetLayout);
     m_presets=m_view->addMenu(QString());m_presets->setObjectName("layoutPresetMenu");
@@ -278,11 +290,19 @@ void SensorMainWindow::offerUsbSetup(const QJsonObject &status)
         && sdk->userStopped() && sdk->stopRevision() == stopRevision) showDeviceManager()->connectViaUsb(quint64(checkId));
 }
 
+void SensorMainWindow::showMotion(int page)
+{
+    if (AppEdition::Customer || m_closing) return;
+    if (!m_motionWindow) m_motionWindow=new Motion::Window(m_session,this);
+    m_motionWindow->showPage(page);
+}
+
 SensorMainWindow::~SensorMainWindow()
 {
     m_closing=true;
     m_tactile->display()->stop();m_session->stop();
     // Destroy subscribers while the session is still alive.
+    if (m_motionWindow) delete m_motionWindow;
     if(m_measurement)delete m_measurement;
     for(auto *dock:m_docks)delete dock;
     if(m_devices)delete m_devices;
@@ -375,6 +395,8 @@ void SensorMainWindow::retranslate()
     m_cameraDock->setWindowTitle(tr("Camera raw video"));
     m_file->setTitle(tr("File"));m_exit->setText(tr("Exit"));m_view->setTitle(tr("View"));
     if (m_measurementAction) m_measurementAction->setText(tr("Measurement Capture..."));
+    if (m_motionAction) m_motionAction->setText(tr("IMU orientation and level..."));
+    if (m_recordAction) m_recordAction->setText(tr("RGB, ToF and IMU recording..."));
     m_reset->setText(tr("Reset layout"));m_presets->setTitle(tr("Layout Presets"));
     m_savePreset->setText(tr("Save layout..."));m_deletePreset->setText(tr("Delete layout..."));
     m_settings->setTitle(tr("Settings"));m_deviceAction->setText(tr("Device Manager..."));

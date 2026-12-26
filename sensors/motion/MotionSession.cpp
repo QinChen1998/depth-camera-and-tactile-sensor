@@ -1,0 +1,182 @@
+#include "MotionSession.h"
+#include <QSettings>
+#include <QCryptographicHash>
+#include <cmath>
+
+namespace Motion {
+namespace {
+QString settingName(const QString &id) {
+    return "motion/chipToOptical/" + QString::fromLatin1(
+        QCryptographicHash::hash(id.toUtf8(), QCryptographicHash::Sha256).toHex());
+}
+}
+
+Session::Session(Source source, QObject *parent) : QObject(parent), m_source(source) {
+    if (source==Source::Simulation) {
+        m_info.simulated=true;
+        m_info.calibrated=true;
+    }
+    m_notify.setInterval(33);
+    connect(&m_notify, &QTimer::timeout, this, &Session::refresh);
+    m_notify.start();
+}
+
+void Session::setLink(Link link) {
+    if (m_link==link) return;
+    m_link=link; m_dirty=true;
+}
+
+void Session::selectDevice(const QString &device) {
+    if (m_source!=Source::Camera || m_device==device) return;
+    clearCapture();
+    m_device=device;
+    const auto values = QSettings().value(settingName(device)).toList();
+    QQuaternion q;
+    if (values.size()==4)
+        q=QQuaternion(values[0].toFloat(),values[1].toFloat(),values[2].toFloat(),values[3].toFloat());
+    const bool calibrated=!device.isEmpty() && values.size()==4 && validRotation(q);
+    applyMount(calibrated?q:QQuaternion(),calibrated);
+}
+void Session::applyMount(QQuaternion q, bool calibrated) {
+    m_info.calibrated=calibrated;
+    m_info.mount=q;
+    m_attitude.setMount(q);
+    m_dirty=true;
+}
+bool Session::setCalibration(QQuaternion q) {
+    if (!validRotation(q) || m_recorder.open() || m_source==Source::Playback
+        || (m_source==Source::Camera && m_device.isEmpty())) return false;
+    if (m_source==Source::Camera) {
+        QSettings settings;
+        settings.setValue(settingName(m_device),QVariantList{q.scalar(),q.x(),q.y(),q.z()});
+        settings.sync();
+        if (settings.status()!=QSettings::NoError) return false;
+    }
+    applyMount(q,true);
+    return true;
+}
+void Session::clearCalibration() {
+    if (m_source==Source::Playback || m_recorder.open()) return;
+    if (m_source==Source::Camera && !m_device.isEmpty()) QSettings().remove(settingName(m_device));
+    applyMount({},m_source==Source::Simulation);
+}
+void Session::zeroHeading() { if (!m_recorder.open()) { m_attitude.zeroHeading(); m_dirty=true; } }
+
+void Session::setStatus(const CxwlDepthMotionStatus &status) {
+    if (!m_info.generation.isEmpty() && status.session_epoch!=m_info.epoch) return;
+    m_status=status; m_dirty=true;
+    if (status.state==CXWL_MOTION_FAULT) {
+        clearCapture(tr("IMU connection lost."));
+        setLink(Link::Failed);
+    }
+}
+
+void Session::resetStreams() {
+    ++m_serial;
+    m_attitude.reset(); m_status={}; m_video={}; m_depth={}; m_pairedVideo={}; m_imagesFresh=false;
+    m_lastSample=m_samples=m_missing=m_firstFifo=m_latestFifo=m_firstCount=0;
+    m_imuArrival=0; m_fresh=false;
+    m_dirty=true;
+}
+void Session::clearCapture(const QString &fault) {
+    if (m_recorder.writing()) m_recorder.stop(fault);
+    resetStreams();
+    m_info.generation.clear();
+    m_info.epoch=0; m_info.mode=0;
+    if (m_link==Link::Receiving) setLink(Link::Starting);
+}
+
+bool Session::push(Packet p) {
+    if (!p.valid()) {
+        if (m_recorder.writing()) m_recorder.stop(tr("Invalid sensor data."));
+        return false;
+    }
+    if (!m_info.accepts(p)) {
+        if (!m_info.generation.isEmpty()) {
+            if (p.sessionEpoch<=m_info.epoch) return false;
+            clearCapture();
+        }
+        m_info.generation=p.generation; m_info.epoch=p.sessionEpoch; m_info.mode=p.mode;
+    }
+    if (p.stream==Stream::Imu) {
+        if (p.sequence<=m_lastSample || p.sourceNs<=m_latestFifo) return false;
+        m_missing+=std::max(m_lastSample?p.sequence-m_lastSample-1:quint64(0),p.missing);
+        m_lastSample=p.samples.back().sequence;
+        if (!m_samples) { m_firstFifo=p.sourceNs; m_firstCount=p.samples.size(); }
+        m_samples+=p.samples.size(); m_latestFifo=p.sourceNs;
+        m_imuArrival=p.arrivalNs;
+        m_attitude.push(p);
+        setLink(Link::Receiving);
+    } else {
+        auto &last = p.stream==Stream::Rgb ? m_video : m_depth;
+        if (p.sequence<=last.sequence || p.sourceNs<last.sourceNs) return false;
+        last=p;
+        if (p.stream==Stream::Tof) m_pairedVideo={};
+        if (m_video.sequence && m_depth.sequence) {
+            const auto delta=std::abs(m_video.arrivalNs-m_depth.arrivalNs);
+            if (delta<=120000000 && (!m_pairedVideo.sequence || delta<std::abs(m_pairedVideo.arrivalNs-m_depth.arrivalNs)))
+                m_pairedVideo=m_video;
+        }
+    }
+    if (m_recorder.writing()) m_recorder.submit(p);
+    m_dirty=true;
+    return true;
+}
+double Session::rate() const {
+    if (m_status.measured_hz>0 && std::isfinite(m_status.measured_hz)) return m_status.measured_hz;
+    return m_latestFifo>m_firstFifo ? (m_samples-m_firstCount)*1.e9/(m_latestFifo-m_firstFifo) : 0.;
+}
+bool Session::imuFresh() const {
+    return m_samples && (m_source!=Source::Camera || Packet::nowNs()-m_imuArrival<250000000);
+}
+bool Session::tripleReady() const {
+    return m_source!=Source::Playback && imuFresh() && imagesFresh();
+}
+bool Session::imagesFresh() const {
+    return m_depth.sequence && m_video.sequence
+        && (m_source!=Source::Camera || (Packet::nowNs()-m_video.arrivalNs<500000000
+                                      && Packet::nowNs()-m_depth.arrivalNs<500000000));
+}
+std::optional<Pose> Session::poseAt(const QString &generation, quint64 ns) const {
+    if (!m_info.calibrated || !imuFresh() || generation.isEmpty() || generation!=m_info.generation) return {};
+    return m_attitude.at(ns);
+}
+std::optional<QQuaternion> Session::levelAt(const QString &generation, quint64 ns) const {
+    const auto matched=poseAt(generation,ns);
+    if (!matched) return {};
+    // Board XYZ is projected into the mirrored SDK image. The workspace cloud
+    // then converts camera +Y down, +Z forward to renderer +Y up, -Z forward.
+    auto up=matched->orientation.conjugated().rotatedVector({0,-1,0});
+    return QQuaternion::rotationTo(-up,{0,1,0}).normalized();
+}
+
+bool Session::startRecording(const QString &parent, bool lossless, QString &error) {
+    if (!tripleReady()) { error=tr("Waiting for RGB, ToF and IMU from one capture."); return false; }
+    auto info=m_info; info.lossless=lossless; info.initial=m_attitude.snapshot();
+    m_dirty=true;
+    return m_recorder.start(parent,info,error);
+}
+void Session::stopRecording() { if (m_recorder.writing()) m_recorder.stop(); m_dirty=true; }
+bool Session::draining() {
+    if (!m_recorder.open()) return false;
+    if (!m_recorder.finished()) return true;
+    m_recorder.join();
+    emit recordingFinished(m_recorder.directory(),m_recorder.error());
+    m_dirty=true;
+    return false;
+}
+void Session::refresh() {
+    if (m_recorder.finished() && m_recorder.open()) draining();
+    const bool fresh=imuFresh();
+    if (m_fresh && !fresh) {
+        m_attitude.reset();
+        if (m_recorder.writing()) m_recorder.stop(tr("IMU stream expired."));
+    }
+    const bool images=imagesFresh();
+    if (m_imagesFresh && !images && m_recorder.writing()) m_recorder.stop(tr("Image stream expired."));
+    if (!m_dirty && fresh==m_fresh && images==m_imagesFresh) return;
+    m_imagesFresh=images;
+    m_fresh=fresh; m_dirty=false;
+    emit updated();
+}
+} // namespace Motion

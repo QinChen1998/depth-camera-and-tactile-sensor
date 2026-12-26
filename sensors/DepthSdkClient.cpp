@@ -1,5 +1,7 @@
 #include "DepthSdkClient.h"
 #include "RvDtofCandidates.h"
+#include "../AppEdition.h"
+#include <QSettings>
 #include <QCoreApplication>
 #include <QEventLoop>
 #include <QJsonDocument>
@@ -81,6 +83,8 @@ DepthSdkClient::DepthSdkClient(const QString &deviceStore, QObject *parent)
     m_dispatch.setSingleShot(true);
     m_drain.setSingleShot(true);
     m_drain.setInterval(30);
+    m_motionRequested = !AppEdition::Customer && QSettings().value("motion/enable",true).toBool();
+    if (!m_motionRequested) m_motion.setLink(Motion::Session::Link::Disabled);
     connect(&m_dispatch, &QTimer::timeout, this, &DepthSdkClient::dispatch);
     connect(&m_drain, &QTimer::timeout, this, [this] {
         if (drain() && m_shuttingDown) emit closeReady();
@@ -117,6 +121,8 @@ bool DepthSdkClient::setMode(uint32_t mode)
 {
     if (RvDtofCandidates::modeForSdkMode(mode) < 0) return false;
     if (mode == m_mode) return true;
+    if (m_motionStart.pending() || (m_motionStart.phase()==Motion::Startup::Phase::Active
+                                    && !m_motionStart.supports(mode))) return false;
     if (m_session) {
         const auto result = CxwlDepth_SetMode(m_session, mode);
         if (result != CXWL_DEPTH_OK) {
@@ -124,14 +130,24 @@ bool DepthSdkClient::setMode(uint32_t mode)
             emit stateChanged();
             return false;
         }
+        m_motion.clearCapture();
     }
     m_mode = mode;
     return true;
 }
 
+bool DepthSdkClient::setMotionRequested(bool enable)
+{
+    if (AppEdition::Customer || busy() || !userStopped() || m_externalCapture) return false;
+    m_motionRequested=enable;
+    m_motion.setLink(enable ? Motion::Session::Link::Idle : Motion::Session::Link::Disabled);
+    QSettings().setValue("motion/enable",enable);
+    return true;
+}
+
 bool DepthSdkClient::busy() const
 {
-    return m_shuttingDown || m_stopping || m_request.has_value()
+    return m_shuttingDown || m_stopping || m_request.has_value() || m_motionStart.pending()
         || m_capture.value("busy").toBool() || (!m_scanning && m_managerState.value("busy").toBool());
 }
 
@@ -252,6 +268,15 @@ CxwlDepthResult DepthSdkClient::connectRequested()
             beginDisconnect();
             return subscription;
         }
+        if (m_motionRequested) {
+            m_motion.setLink(Motion::Session::Link::Checking);
+            const auto prepare=m_motionStart.begin(m_session,request.target==CXWL_DEPTH_TARGET_SAVED,{});
+            if (prepare!=CXWL_DEPTH_OK) {
+                rememberCaptureFailure("CxwlDepth_Stop",prepare);
+                beginDisconnect();
+                return prepare;
+            }
+        }
         m_capture = {{"connection_stage", CXWL_DEPTH_STAGE_CHECKING}, {"busy", true}};
         m_dispatch.start();
     } else rememberCaptureFailure("CxwlDepth_ConnectWithOptions", result);
@@ -274,6 +299,10 @@ void DepthSdkClient::resetPresentation()
 void DepthSdkClient::beginDisconnect()
 {
     m_stopping = true;
+    m_motionStart.cancel();
+    m_motion.clearCapture();
+    if (m_motionRequested && m_motion.link()!=Motion::Session::Link::Failed)
+        m_motion.setLink(Motion::Session::Link::Idle);
     resetPresentation();
     m_drain.start();
 }
@@ -296,12 +325,13 @@ void DepthSdkClient::stop()
 
 void DepthSdkClient::reconnectNow()
 {
-    if (m_shuttingDown || m_stopping || m_request || qEnvironmentVariable(Offline) == "1") return;
+    if (m_shuttingDown || m_stopping || m_request || m_motionStart.pending() || qEnvironmentVariable(Offline) == "1") return;
     if (!m_session) {
         start();
         return;
     }
     const auto result = CxwlDepth_Reconnect(m_session);
+    if (result == CXWL_DEPTH_OK) m_motion.clearCapture();
     if (result != CXWL_DEPTH_OK && result != CXWL_DEPTH_BUSY) {
         rememberCaptureFailure("CxwlDepth_Reconnect", result);
         emit captureError("capture_failed", {});
@@ -312,6 +342,8 @@ bool DepthSdkClient::shutdown()
 {
     if (!m_shuttingDown) {
         m_shuttingDown = true;
+        m_motionStart.cancel();
+        m_motion.stopRecording();
         m_request.reset();
         m_pendingBoardRepair.clear();
         if (m_session) m_stopping = true;
@@ -356,7 +388,66 @@ bool DepthSdkClient::drain()
         }
         m_manager = nullptr;
     }
+    if (m_shuttingDown && m_motion.draining()) {
+        m_drain.start();
+        return false;
+    }
     return true;
+}
+
+void CXWL_DEPTH_CALL DepthSdkClient::receiveImu(void *user, const CxwlDepthImuBatch *batch)
+{
+    auto &client=*static_cast<DepthSdkClient *>(user);
+    if (!batch || client.m_stopping || client.m_shuttingDown
+        || client.m_motionStart.phase()!=Motion::Startup::Phase::Active) return;
+    client.m_motion.push(Motion::Packet::fromImu(*batch,client.m_mode));
+}
+
+bool DepthSdkClient::negotiateMotion(const CxwlDepthSessionStatus &status)
+{
+    using Phase=Motion::Startup::Phase;
+    using Link=Motion::Session::Link;
+    if (!m_motionRequested || m_stopping || m_shuttingDown) return false;
+    if (status.device_id_utf8[0]) m_motion.selectDevice(QString::fromUtf8(status.device_id_utf8));
+    if (status.state==CXWL_DEPTH_STATE_ERROR) {
+        m_motionStart.cancel();
+        m_motion.setLink(Link::Failed);
+        return false;
+    }
+    if (!m_motionStart.pending()) {
+        if (m_motionStart.phase()==Phase::Active) {
+            CxwlDepthMotionStatus stats{}; stats.size=sizeof(stats);
+            if (CxwlDepth_GetMotionStatus(m_session,&stats)==CXWL_DEPTH_OK) m_motion.setStatus(stats);
+        }
+        return false;
+    }
+    const bool stopped=status.state==CXWL_DEPTH_STATE_STOPPED;
+    const auto rc=m_motionStart.advance(m_session,status,m_mode,receiveImu,this,{});
+    if (rc!=CXWL_DEPTH_OK) {
+        rememberCaptureFailure("IMU startup",rc);
+        m_motion.setLink(Link::Failed);
+        m_status=CaptureStatus::Failed;
+        beginDisconnect();
+        emit captureError("capture_failed",{});
+        return true;
+    }
+    switch (m_motionStart.phase()) {
+    case Phase::Active: m_motion.setLink(Link::Starting); break;
+    case Phase::Unsupported: m_motion.setLink(Link::Unsupported); break;
+    case Phase::Unavailable: m_motion.setLink(Link::Failed); break;
+    default: break;
+    }
+    // The state snapshot predates Stop/Start. Never release the initial USB
+    // frames into the next generation. Poll even when a backend sends no event.
+    if (m_motionStart.pending() || stopped) {
+        m_depth.clear(); m_video={}; m_depthMetadata={}; m_native={};
+        m_capture["connection_state"]="connecting";
+        m_capture["connection_stage"]=CXWL_DEPTH_STAGE_STARTING;
+        m_capture["busy"]=true;
+        m_dispatch.start(25);
+        return true;
+    }
+    return false;
 }
 
 void CXWL_DEPTH_CALL DepthSdkClient::receiveFrame(void *user, const CxwlDepthFrame *frame)
@@ -392,6 +483,13 @@ void DepthSdkClient::receive(const CxwlDepthFrame &value, const CxwlDepthFrameEx
         m_depthMetadata["height"] = grid.height();
         m_native = quality && frame->clock_domain == CXWL_DEPTH_CLOCK_BOARD_MONOTONIC
             ? DepthSdkFrames::nativeMeasurement(*quality, m_depth, m_depthMetadata) : RvTofFrame{};
+        if (!AppEdition::Customer && !m_motionStart.pending() && quality && m_native.isValid()) {
+            CxwlDepthFrame cloud{};
+            cloud.size=sizeof(cloud);
+            auto packet=Motion::Packet::fromImage(*frame);
+            if (CxwlDepth_GetFramePointCloud(frame,&cloud)==CXWL_DEPTH_OK && packet.setTof(*quality,m_depth,cloud))
+                m_motion.push(std::move(packet));
+        }
     } else if (frame->stream == CXWL_DEPTH_STREAM_VIDEO && image.pixel_format == CXWL_DEPTH_PIXEL_RGB8
                && frame->clock_domain == CXWL_DEPTH_CLOCK_HOST_MONOTONIC && frame->timestamp_ns <= INT64_MAX
                && validImage(image, 3) && image.width == 2304 && image.height == 1296) {
@@ -406,6 +504,11 @@ void DepthSdkClient::receive(const CxwlDepthFrame &value, const CxwlDepthFrameEx
         m_videoEpoch = frame->session_epoch;
         m_videoTime = qint64(frame->timestamp_ns);
         m_videoGeneration = QString::fromUtf8(frame->capture_generation_utf8);
+        if (!AppEdition::Customer && !m_motionStart.pending()) {
+            auto packet=Motion::Packet::fromImage(*frame);
+            packet.rgb=m_video;
+            m_motion.push(std::move(packet));
+        }
     } else {
         return;
     }
@@ -415,6 +518,8 @@ void DepthSdkClient::receive(const CxwlDepthFrame &value, const CxwlDepthFrameEx
 void CXWL_DEPTH_CALL DepthSdkClient::captureEvent(void *user, uint32_t event)
 {
     auto &client = *static_cast<DepthSdkClient *>(user);
+    if (event==CXWL_DEPTH_EVENT_VIDEO_CLEARED || event==CXWL_DEPTH_EVENT_DEPTH_CLEARED)
+        client.m_motion.clearCapture();
     if (event == CXWL_DEPTH_EVENT_DEPTH_CLEARED) {
         client.m_depth.clear();
         client.m_depthMetadata = {};
@@ -495,6 +600,7 @@ QJsonObject DepthSdkClient::captureDiagnostics() const
 void DepthSdkClient::dispatch()
 {
     if (m_shuttingDown) return;
+    m_dispatch.setInterval(0);
     std::optional<quint64> currentEpoch;
     const auto previous = m_capture;
     const auto previousStatus = m_status;
@@ -516,6 +622,7 @@ void DepthSdkClient::dispatch()
             m_capture["retaining_display"] = bool(status.retaining_display); m_capture["video_fps"] = status.video_fps;
             m_capture["switch_active"] = bool(status.switch_active); m_capture["switch_estimated_ms"] = int(status.switch_estimated_ms);
             m_capture["board_files_device_id"] = QString::fromUtf8(status.board_files_device_id_utf8);
+            if (negotiateMotion(status)) return;
         }
     }
     if (m_status == CaptureStatus::Starting && m_capture.value("connection_state") == "connected")

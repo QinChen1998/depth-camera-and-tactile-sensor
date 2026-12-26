@@ -2,6 +2,8 @@
 
 #include <DepthSdk.h>
 #include "RvTofFrame.h"
+#include "motion/MotionSession.h"
+#include "motion/MotionStartup.h"
 #include <QImage>
 #include <QJsonArray>
 #include <QJsonObject>
@@ -39,6 +41,9 @@ public:
     bool setMode(uint32_t mode);
     quint64 stopRevision() const { return m_stopRevision; }
     bool shutdown();
+    Motion::Session *motion() { return &m_motion; }
+    bool motionRequested() const { return m_motionRequested; }
+    bool setMotionRequested(bool enable);
 
     QJsonArray savedDevices(bool *ok = nullptr) const;
     QString activeDeviceId() const;
@@ -90,6 +95,8 @@ private:
     };
     static void CXWL_DEPTH_CALL receiveFrame(void *user, const CxwlDepthFrame *frame);
     static void CXWL_DEPTH_CALL receiveFrameEx(void *user, const CxwlDepthFrameEx *frame);
+    static void CXWL_DEPTH_CALL receiveImu(void *user, const CxwlDepthImuBatch *batch);
+    bool negotiateMotion(const CxwlDepthSessionStatus &status);
     void receive(const CxwlDepthFrame &frame, const CxwlDepthFrameEx *quality);
     static void CXWL_DEPTH_CALL captureEvent(void *user, uint32_t event);
     static void CXWL_DEPTH_CALL managerEvent(void *user, uint32_t event);
@@ -104,6 +111,9 @@ private:
 
     CxwlDepthDeviceManager *m_manager = nullptr;
     CxwlDepthSession *m_session = nullptr;
+    Motion::Session m_motion{Motion::Session::Source::Camera};
+    Motion::Startup m_motionStart;
+    bool m_motionRequested = false;
     QTimer m_dispatch;
     QTimer m_drain;
     std::optional<ConnectionRequest> m_request;

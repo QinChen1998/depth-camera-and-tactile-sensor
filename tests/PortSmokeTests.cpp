@@ -5,6 +5,7 @@
 #include "../TactileDockWidget.h"
 #include "../RenderingSettings.h"
 #include "RvDeviceFixture.h"
+#include "MotionTests.h"
 #include "../sensors/DepthColorScale.h"
 #include "../sensors/DepthMapWidget.h"
 #include "../sensors/MeasurementCaptureDialog.h"
@@ -4056,7 +4057,7 @@ int runPortSmokeTests(SensorMainWindow &window,LanguageManager &language,const Q
         const auto *maintain=devices.findChild<QPushButton *>("rvDeviceMaintainCapture");
         const auto sdk=session->depthSdk()->captureDiagnostics();
         check("SDK_DEVICE_MANAGER_READY",session->depthSdk()->available()
-            &&sdk["sdk_version"]=="3.1.0"&&sdk["abi_version"]==3);
+            &&sdk["sdk_version"]=="3.2.0"&&sdk["abi_version"]==3);
         check("SDK_DEVICE_MANAGER_HAS_USB_AND_REPAIR",usb&&!grid&&recover&&maintain);
         check("DEVICE_MANAGER_NO_MANUAL_TRUST_FIELDS",!devices.findChild<QWidget *>("rvDeviceConfirm")
             &&!devices.findChild<QWidget *>("rvDeviceCameraMount")&&!devices.findChild<QWidget *>("rvDeviceTemporaryFov"));
@@ -4135,6 +4136,7 @@ int runPortSmokeTests(SensorMainWindow &window,LanguageManager &language,const Q
         check("USB_UPDATE_PROMPT_CHINESE",answerUsbSetup(true,false,QMessageBox::No));
         language.setLanguage(LanguageManager::Language::English);settle(30);
     }
+    runMotionTests(window,language,path,check);
     check("DEPTH_SNAPSHOT_EMPTY_BEFORE_INPUT",window.depth()->snapshot().depthImage.isNull());
     window.resetLayout();settle(100);
     check("RESET_LAYOUT_CAPTURE_STOPPED",session->userStopped());
