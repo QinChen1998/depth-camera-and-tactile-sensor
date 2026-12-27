@@ -177,9 +177,7 @@ function Stage-Desktop([int]$Mask){
         '/m:2','/nologo','/v:minimal',"/flp:logfile=$work/build-$Mask.log;verbosity=normal")
     New-Item -ItemType Directory -Path $payload | Out-Null
     Copy-Item -LiteralPath (Join-Path $desktop $exe) -Destination $payload
-    Invoke-Native (Join-Path $qt 'bin/windeployqt.exe') @(
-        '--release','--no-translations','--no-compiler-runtime',(Join-Path $payload $exe))
-    Get-ChildItem -LiteralPath $toolchain.RedistDirectories[0] -Filter '*.dll' | Copy-Item -Destination $payload
+    & (Join-Path $project 'tools/deploy_desktop_runtime.ps1') -Executable (Join-Path $payload $exe) -QtRoot $qt -CrtDirectory $toolchain.RedistDirectories[0]
     $notices=Join-Path $payload 'licenses'
     if($Mask -band 1){
         Copy-Relative $desktop $payload 'CxwlDepthSdk.dll'
@@ -260,7 +258,8 @@ function Assert-Variant([int]$Mask,$Variant){
         if($Variant.files[$name] -cne $files[$name]){throw "Staged desktop fingerprint mismatch: $name"}
     }
     $required=@($exe,$inventory,'licenses/Third-Party-Notices.txt','licenses/LGPL-3.0-only.txt',
-                'platforms/qwindows.dll','VCRUNTIME140.dll','Qt6Widgets.dll')
+                'platforms/qwindows.dll','Qt6Widgets.dll','msvcp140.dll','vcruntime140.dll','vcruntime140_1.dll',
+                'dxcompiler.dll','dxil.dll')
     foreach($module in Get-QtNotices $Mask){$required+="licenses/qt-sbom/$module-6.11.1.spdx"}
     if($Mask -band 1){
         Assert-DepthRuntime $payload

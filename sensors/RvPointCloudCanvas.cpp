@@ -96,17 +96,19 @@ QImage RvPointCloudCanvas::renderFrame() const {
         }
     } else {
         QVector<ScreenPoint> screen;
-        const auto vertexCount = m_vertices.size() / sizeof(Vertex);
+        constexpr qsizetype vertexBytes = sizeof(Vertex);
+        constexpr qsizetype triangleBytes = 3 * sizeof(quint32);
+        const auto vertexCount = m_vertices.size() / vertexBytes;
         screen.reserve(vertexCount);
         for (qsizetype i = 0; i < vertexCount; ++i) {
             Vertex vertex;
-            std::memcpy(&vertex, m_vertices.constData() + i * sizeof(vertex), sizeof(vertex));
+            std::memcpy(&vertex, m_vertices.constData() + i * vertexBytes, sizeof(vertex));
             auto p = project(vertex.position);
             p.color = vertex.color;
             screen.append(p);
         }
         // Perspective-correct interpolation and a Z buffer preserve occlusion and smooth mesh color.
-        for (qsizetype i = 0; i + 3 * sizeof(quint32) <= m_indices.size(); i += 3 * sizeof(quint32)) {
+        for (qsizetype i = 0; i <= m_indices.size() - triangleBytes; i += triangleBytes) {
             quint32 triangle[3];
             std::memcpy(triangle, m_indices.constData() + i, sizeof(triangle));
             if (std::max({triangle[0], triangle[1], triangle[2]}) >= screen.size()) continue;

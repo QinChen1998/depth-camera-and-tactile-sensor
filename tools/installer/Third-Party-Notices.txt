@@ -20,3 +20,4 @@ https://git.ffmpeg.org/ffmpeg.git
 https://code.qt.io/cgit/qt/qtmultimedia.git/tree/coin?h=v6.11.1
 
 Microsoft Visual C++ x64 runtime is deployed application-locally.
+The Windows SDK provides the DirectX Shader Compiler libraries dxcompiler.dll and dxil.dll.

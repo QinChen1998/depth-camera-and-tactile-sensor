@@ -586,22 +586,31 @@ int runRvAssistRecoveryTests(const QString &path){
     QTemporaryDir temporary(QFileInfo(path).absolutePath()+"/h-diagnostic-SIMULATED-XXXXXX");temporary.setAutoRemove(false);
     QString folder,second;const bool saved=snapshot.save(temporary.path(),&folder);
     check("H_DIAGNOSTIC_EXPLICIT_SAVE",saved&&QFileInfo::exists(folder+"/points.csv")&&QFileInfo::exists(folder+"/tof.bin")&&!QFileInfo::exists(folder+"/legacy.f32"));
-    check("H_DIAGNOSTIC_NEVER_OVERWRITES",snapshot.save(temporary.path(),&second)&&second!=folder);
+    const bool secondSaved=snapshot.save(temporary.path(),&second)&&!second.isEmpty()&&second!=folder;
+    check("H_DIAGNOSTIC_NEVER_OVERWRITES",secondSaved);
     if(saved){
         const auto rp=temporary.filePath("replay.json");
         check("H_DIAGNOSTIC_OFFLINE_REPLAY",RvDepthDiagnostic::replay(folder,rp)==0);
-        QFile f(rp);f.open(QIODevice::ReadOnly);const auto result=QJsonDocument::fromJson(f.readAll()).object();
+        QFile f(rp);
+        const bool opened=f.open(QIODevice::ReadOnly);
+        check("H_DIAGNOSTIC_REPLAY_READABLE",opened);
+        const auto result=opened?QJsonDocument::fromJson(f.readAll()).object():QJsonObject{};
         check("H_DIAGNOSTIC_REPRODUCES_METRES",result["replayed_correction"]=="H"&&result["repaired_vs_saved_max_m"].toDouble(100)<1e-5);
         const auto comparison=temporary.filePath("comparison");
         check("H_DIAGNOSTIC_EXPORT",RvDepthDiagnostic::replay(folder,temporary.filePath("comparison.json"),comparison)==0
             &&QFileInfo(comparison+"/current_depth.f32").size()==scene.view.depthBytes());
         check("H_DIAGNOSTIC_EXPORT_OVERWRITE_REJECTED",RvDepthDiagnostic::replay(folder,temporary.filePath("overwrite.json"),folder)==2
             &&RvDepthDiagnostic::replay(folder,temporary.filePath("existing.json"),comparison)==2);
-        QFile csv(folder+"/points.csv");csv.open(QIODevice::ReadOnly);check("H_DIAGNOSTIC_NATIVE256_CSV",csv.readAll().count('\n')==257);
-        QFile raw(folder+"/tof.bin");raw.open(QIODevice::Append);raw.write("!");raw.close();
-        check("H_DIAGNOSTIC_NATIVE_TAMPER_REJECTED",RvDepthDiagnostic::replay(folder,temporary.filePath("tampered.json"))==2);
-        QFile image(second+"/paired_rgb.png");image.open(QIODevice::Append);image.write("!");image.close();
-        check("H_DIAGNOSTIC_RGB_TAMPER_REJECTED",RvDepthDiagnostic::replay(second,temporary.filePath("rgb_tampered.json"))==2);
+        QFile csv(folder+"/points.csv");
+        check("H_DIAGNOSTIC_NATIVE256_CSV",csv.open(QIODevice::ReadOnly)&&csv.readAll().count('\n')==257);
+        const auto appendByte=[](const QString &name) {
+            QFile file(name);
+            return file.open(QIODevice::Append|QIODevice::ExistingOnly)&&file.write("!",1)==1&&file.flush();
+        };
+        check("H_DIAGNOSTIC_NATIVE_TAMPER_REJECTED",appendByte(folder+"/tof.bin")
+            &&RvDepthDiagnostic::replay(folder,temporary.filePath("tampered.json"))==2);
+        check("H_DIAGNOSTIC_RGB_TAMPER_REJECTED",secondSaved&&appendByte(second+"/paired_rgb.png")
+            &&RvDepthDiagnostic::replay(second,temporary.filePath("rgb_tampered.json"))==2);
     }
     auto mismatch=snapshot;mismatch.native.metadata["tof_sequence"]=8;
     check("H_DIAGNOSTIC_OTHER_MEASUREMENT_REJECTED",!mismatch.valid());

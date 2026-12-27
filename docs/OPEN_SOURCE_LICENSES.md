@@ -9,6 +9,7 @@ This project retains the provenance and license material belonging to its sensor
 | Historical native RV worker, libssh2 and OpenSSL | `tools/rv_control/upstream.lock.json`, `x64/rv_control/<Configuration>/runtime/licenses/`, `implementation.json` |
 | dToF tuner payload | `tools/dtof_tuner/payload/LICENSE-MIT.TXT`, `provenance.json`; the same files are hashed in the deployed worker manifest |
 | FFmpeg 7.1.3 headers and provenance | `third_party/ffmpeg_7_1_3/` |
+| Microsoft Visual C++ 2022 x64 CRT and DirectX Shader Compiler | The desktop deployment uses the VC143 CRT from the selected Visual Studio redistributable directory and `dxcompiler.dll` and `dxil.dll` from the Windows SDK D3D x64 redistributables. |
 | Qt 6.11.1 Widgets, multimedia and serial runtime | `windeployqt` collects the required DLLs and plugins. The installer includes the corresponding notices and SBOM files. |
 | CXWL Depth Camera SDK for Windows x64, 3.4.0 | Camera builds link `CxwlDepthSdk.dll` (ABI v3). Both Base and IMU packages contain the same core library. The installed SDK retains the product license, decoder notices and component licenses in `cxwl-depth-sdk/`. |
 | CXWL USB 1.0.0 extension (ABI 1) | Camera builds use only the standalone USB library and configuration helper from the Windows 3.1.2 package. Its license and manifest are installed under `cxwl-depth-sdk/usb/`. |

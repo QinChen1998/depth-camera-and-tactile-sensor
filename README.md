@@ -172,7 +172,7 @@ XYZ 三轴和点阵模式沿用磁触觉的箭头和点阵抬升缩放规则，�
 ./tools/build_desktop.ps1 -Edition Customer -Configuration Release -QtRoot E:/Qt/6.11.1/msvc2022_64
 ```
 
-构建部署动态链接的 SDK、Qt、FFmpeg 及运行依赖。产物位于 `x64/<配置>/触想工作台.exe`。参见 [SDK 同步记录](SDK_SYNC_CHECKLIST.md)。
+构建脚本部署动态链接的 SDK、Qt、FFmpeg 及运行依赖。Debug 和 Release 都使用 Release 版 Qt 和动态 VC++ 运行库。开发目录与安装暂存目录共用 [桌面运行库部署脚本](tools/deploy_desktop_runtime.ps1)，从构建所用 VS 2022 获取 x64 VC143 CRT，并由 Qt 从 Windows SDK 的 `Redist/D3D/x64` 部署 `dxcompiler.dll` 与 `dxil.dll`。脚本会核对这些文件的 SHA-256。正常版产物位于 `x64/<配置>/触想工作台.exe`。参见 [SDK 同步记录](SDK_SYNC_CHECKLIST.md)。
 
 `-Edition Customer` 生成 `x64/Customer/<配置>/触想工作台.exe`。客户版启用磁触觉、RGB 原视频、设备管理、48×32 普通及高精度 ToF、板端点云、深度保存和测量采集。两种版本的档位和测量菜单由 [产品配置](DCTS_APP.json) 定义。
 

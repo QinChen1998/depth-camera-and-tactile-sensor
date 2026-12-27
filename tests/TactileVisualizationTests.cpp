@@ -1283,10 +1283,15 @@ int runTactileVisualizationTests(const QString &path)
         available={"COM3"};hotplug.m_scanPorts->click();
         check(hotplug.m_port->currentIndex()==-1&&hotplug.m_port->findText("COM9")<0
             &&hotplug.m_port->findText("COM12")<0,"manual refresh removes unplugged entries without silently switching the selected target");
-        hotplug.m_port->setCurrentText("COM3");QApplication::setActiveWindow(&hotplug);hotplug.m_port->setFocus();
+        // The offscreen window must keep its focus target without taking desktop focus.
+        hotplug.m_port->setCurrentText("COM3");hotplug.m_port->setFocus();
+        const auto portFocused=[&] {
+            return hotplug.focusWidget()==hotplug.m_port && (!hotplug.isActiveWindow() || hotplug.m_port->hasFocus());
+        };
+        check(portFocused(),"the serial dropdown has focus before the background scan");
         const int beforeFocused=scans;available={"COM3","COM15"};
         QMetaObject::invokeMethod(&hotplug.m_portScanTimer,"timeout",Qt::DirectConnection);
-        check(hotplug.m_port->hasFocus()&&scans==beforeFocused+1&&hotplug.m_port->currentText()=="COM3"
+        check(portFocused()&&scans==beforeFocused+1&&hotplug.m_port->currentText()=="COM3"
             &&hotplug.m_port->findText("COM15")>=0,
             "background port discovery preserves the focused dropdown selection while adding available ports");
         available={"COM3","COM15","COM18"};hotplug.m_scanPorts->setFocus();hotplug.m_port->setEnabled(false);

@@ -165,9 +165,9 @@ bool pressureColorsContract()
     };
     const auto blue=TactileSceneAdapter::forceColor(0),red=TactileSceneAdapter::forceColor(2500);
     bool okay=TactileSceneAdapter::PressureColorMaximum==2500
-        &&nearColor(blue,QColor::fromRgbF(.28,.54,.8))
-        &&nearColor(TactileSceneAdapter::forceColor(1250),QColor::fromRgbF(.41,.8,.28))
-        &&nearColor(red,QColor::fromRgbF(.8,.28,.28));
+        &&nearColor(blue,QColor::fromRgbF(.28f,.54f,.8f))
+        &&nearColor(TactileSceneAdapter::forceColor(1250),QColor::fromRgbF(.41f,.8f,.28f))
+        &&nearColor(red,QColor::fromRgbF(.8f,.28f,.28f));
     for(double z:{-32767.,-1.,std::numeric_limits<double>::quiet_NaN()})okay &= TactileSceneAdapter::forceColor(z)==blue;
     for(double z:{2500.,2501.,32767.})okay &= TactileSceneAdapter::forceColor(z)==red;
     TactileSceneAdapter adapter;
@@ -185,7 +185,7 @@ bool pressureColorsContract()
             }
             // Interpolate pressure before mapping color; clipping raw colors first
             // would give a different answer around the 2500-count boundary.
-            const auto expected=QColor::fromHsvF((210-210*qBound(0.,z/2500.,1.))/360,.65,.8);
+            const auto expected=QColor::fromHsvF(float((210-210*qBound(0.,z/2500.,1.))/360),.65f,.8f);
             const auto point=points[i].toMap();
             okay &= std::abs(point["fz"].toDouble()-z)<1e-6&&point["color"].value<QColor>()==expected;
         }

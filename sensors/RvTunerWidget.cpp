@@ -37,7 +37,7 @@ protected:
         const QRectF available=QRectF(rect()).adjusted(10,34,-10,-46);QSizeF size=image.size();size.scale(available.size(),Qt::KeepAspectRatio);target=QRectF(available.center()-QPointF(size.width()/2,size.height()/2),size);
         p.drawImage(target,image);
         if(highlight>=0){for(int y=0;y<image.height();++y)for(int x=0;x<image.width();++x)if(RvTuner::displayIndex(x,y,native,aligned,rotation)==highlight){p.setPen(QPen(Qt::magenta,2));p.drawRect(QRectF(target.x()+x*target.width()/image.width(),target.y()+y*target.height()/image.height(),target.width()/image.width(),target.height()/image.height()));}}
-        QLinearGradient gradient(10,0,width()-10,0);gradient.setColorAt(0,QColor::fromHsvF(2./3,1,1));gradient.setColorAt(.5,Qt::green);gradient.setColorAt(1,Qt::red);p.fillRect(QRect(10,height()-37,width()-20,8),gradient);
+        QLinearGradient gradient(10,0,width()-10,0);gradient.setColorAt(0,QColor::fromHsvF(2.f/3.f,1.f,1.f));gradient.setColorAt(.5,Qt::green);gradient.setColorAt(1,Qt::red);p.fillRect(QRect(10,height()-37,width()-20,8),gradient);
         p.setPen(QColor("#dce3ed"));p.drawText(QRect(6,height()-27,width()-12,24),Qt::AlignCenter,scale);
     }
     void mouseMoveEvent(QMouseEvent *e) override {int index=-1;if(!image.isNull()&&target.contains(e->position()))index=RvTuner::displayIndex(int((e->position().x()-target.x())*image.width()/target.width()),int((e->position().y()-target.y())*image.height()/target.height()),native,aligned,rotation);if(hover)hover(index);}

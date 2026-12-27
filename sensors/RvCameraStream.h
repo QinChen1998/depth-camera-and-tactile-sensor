@@ -43,9 +43,10 @@ public:
            ||(source==QSize(2304,1296)&&w==672&&h==504),"Supported map dimensions");
    sourceWidth=source.isEmpty()?w:source.width();
    sourceHeight=source.isEmpty()?h:source.height();
+   const auto stride=quint32(sourceWidth);
    const int n=w*h;require(map.size()==16+n*6,"Map size");pixels.resize(n);
    for(int p=0;p<n;++p){const auto idx=qFromLittleEndian<quint32>(map.constData()+16+p*4);const auto frac=qFromLittleEndian<quint16>(map.constData()+16+n*4+p*2);
-    require(idx<quint32(sourceWidth*(sourceHeight-1)-1)&&idx%sourceWidth<sourceWidth-1&&frac<1024,"Map coordinate");
+    require(idx<stride*quint32(sourceHeight-1)-1&&idx%stride<stride-1&&frac<1024,"Map coordinate");
     const int fx=frac%32,fy=frac/32;
     pixels[p]={idx*3,{quint16((32-fx)*(32-fy)),quint16(fx*(32-fy)),quint16((32-fx)*fy),quint16(fx*fy)}};
    }
@@ -63,7 +64,7 @@ public:
  // inferred depth already use the calibrated reference frame and stay native.
  static QImage correctCameraMounting(const QImage& image,int degrees) {
   require(degrees==0||degrees==180,"Camera mounting angle must be 0 or 180 degrees");
-  return degrees==180?image.mirrored(true,true):image;
+  return degrees==180?image.flipped(Qt::Horizontal | Qt::Vertical):image;
  }
  static QImage process(const QByteArray& nv,const QByteArray& map) {return process(nv,Calibration(map));}
  // Decoded H.265 remains in the original camera geometry. Shrink at the same
