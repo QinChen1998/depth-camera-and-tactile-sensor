@@ -1,8 +1,7 @@
 #pragma once
 
-#include "TactileFrame.h"
 #include "TactileGlyphs.h"
-#include "../UiStyle.h"
+#include "../../UiStyle.h"
 
 #include <QApplication>
 #include <QAbstractItemView>
@@ -304,9 +303,6 @@ public:
         qreal radius = 2.5;
     };
 
-    explicit TactileChoiceButton(int finger=-1,QWidget *parent=nullptr)
-        : TactileChoiceButton(sensorIcon(finger), parent) {}
-
     explicit TactileChoiceButton(const DotIcon &icon, QWidget *parent=nullptr) : QPushButton(parent), m_icon(icon) {
         setCheckable(true);setCursor(Qt::PointingHandCursor);
         setSizePolicy(m_icon.centers.isEmpty()?QSizePolicy::Expanding:QSizePolicy::Fixed,QSizePolicy::Fixed);
@@ -355,15 +351,6 @@ protected:
         if(hasFocus()){p.setBrush(Qt::NoBrush);p.setPen(QPen(accent,1,Qt::DotLine));p.drawRoundedRect(card.adjusted(3,3,-3,-3),12,12);}
     }
 private:
-    static DotIcon sensorIcon(int finger)
-    {
-        DotIcon icon;
-        if (finger >= 0) {
-            for (const auto &point : tactile::sensorLayout(finger).points)
-                icon.centers.append({(point.position.x() - .5) * 65, (point.position.y() - .5) * 65});
-        }
-        return icon;
-    }
     int captionHeight(int width) const
     {
         auto bold = font();

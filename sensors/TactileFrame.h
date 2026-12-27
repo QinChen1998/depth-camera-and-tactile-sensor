@@ -1,14 +1,11 @@
 #pragma once
+#include "shared/TactileForce.h"
 #include <QPointF>
 #include <QStringList>
 #include <QVector>
 #include <QUuid>
 
 namespace tactile {
-struct Force {
-    double x = 0, y = 0, z = 0; // Magnetic tactile raw counts.
-    Force &operator+=(const Force &v) { x += v.x; y += v.y; z += v.z; return *this; }
-};
 struct PointLayout { QString moduleId, pointId; QPointF position; };
 struct Layout {
     QString id = "hardware-tactile-counts-v1";
@@ -34,7 +31,6 @@ struct Frame {
 };
 // Canonical ID order is part of v1. Rejects malformed frames and inconsistent sums.
 bool validateFrame(const Frame &frame, QString *error = nullptr);
-bool sameForce(const Force &a, const Force &b);
 // Per-session gate also rejects stale generations, repeated sequences and timestamps.
 class FrameGate {
 public:

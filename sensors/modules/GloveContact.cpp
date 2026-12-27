@@ -1,13 +1,24 @@
-#include "MotionContact.h"
-#ifndef DCTS_CUSTOMER_BUILD
+#include "TactileGloveModule.h"
+#include "../TactileGloveRecording.h"
 #include <QCoreApplication>
 #include <algorithm>
 #include <cmath>
 
-namespace Motion {
+namespace Workbench {
+namespace {
 using namespace tactileGlove;
 
-bool ContactReader::open(const QString &path,QString &error) {
+class GloveContactReader final : public ContactTimeline {
+public:
+    bool open(const QString &path, QString &error) override;
+    void close() override { m_reader.reset(); }
+    bool isOpen() const override { return bool(m_reader); }
+    std::optional<Contact> at(qint64 cameraUs, qint64 offsetUs) override;
+private:
+    std::unique_ptr<GloveRecordingReader> m_reader;
+};
+
+bool GloveContactReader::open(const QString &path,QString &error) {
     auto reader=std::make_unique<GloveRecordingReader>();
     if (!reader->open(path,error)) return false;
     if (!reader->context() || !reader->context()->zero[1] || !reader->context()->zero[4]) {
@@ -17,7 +28,7 @@ bool ContactReader::open(const QString &path,QString &error) {
     m_reader=std::move(reader);
     return true;
 }
-std::optional<Contact> ContactReader::at(qint64 cameraUs,qint64 offsetUs) {
+std::optional<Contact> GloveContactReader::at(qint64 cameraUs,qint64 offsetUs) {
     if (!m_reader || cameraUs<0 || std::abs(double(offsetUs))>86400000000.) return {};
     const auto elapsed=cameraUs-offsetUs;
     if (elapsed<0 || quint64(elapsed)>m_reader->durationUs()) return {};
@@ -67,5 +78,10 @@ std::optional<Contact> ContactReader::at(qint64 cameraUs,qint64 offsetUs) {
     if (!out.patches) return {};
     return out;
 }
-} // namespace Motion
-#endif
+} // namespace
+
+std::unique_ptr<ContactTimeline> TactileGloveModule::createContactReader()
+{
+    return std::make_unique<GloveContactReader>();
+}
+} // namespace Workbench

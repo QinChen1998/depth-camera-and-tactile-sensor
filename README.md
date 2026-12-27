@@ -16,6 +16,7 @@
 |---|---|
 | 本地 AGENTS.md（不上传） | 新窗口阅读顺序、维护约束、原始权重和交付目录规则 |
 | [项目架构](docs/ARCHITECTURE.md) | 模块与进程边界、RGB/dToF 数据链路、目录、配置、构建和验证入口 |
+| [工作台模块维护](docs/WORKSPACE_MODULES.md) | 深度相机、磁触觉传感器和触觉手套的代码入口、版本限制、可选关联及组合回归 |
 | [安装包构建与模型保护](docs/MODEL_PROTECTION.md) | 当前安装命令、载荷、沙盒验证与历史 UniDepth 保护记录 |
 | [模型权属及第三方材料](docs/OPEN_SOURCE_LICENSES.md) | SDK、Qt、FFmpeg 等依赖材料及本地 Depth Pro 2-S 模型声明 |
 | [测试与源码统计](docs/TESTING.md) | 当前离线、模型、实机及源码检查命令 |

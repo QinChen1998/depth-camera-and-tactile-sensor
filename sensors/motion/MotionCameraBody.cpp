@@ -1,5 +1,5 @@
 #include "MotionCameraBody.h"
-#include "../TactileMesh.h"
+#include "../shared/PlyMesh.h"
 #include <QFile>
 #include <QPainter>
 #include <algorithm>
@@ -30,7 +30,7 @@ Model loadModel() {
         QFile file(QString(":/motion/microrgbd/%1.ply").arg(parts[part]));
         QVector<QVector3D> points;
         QVector<quint32> indices;
-        if (!file.open(QIODevice::ReadOnly) || !readTactilePly(file.readAll(),points,indices)) {
+        if (!file.open(QIODevice::ReadOnly) || !readPlyMesh(file.readAll(),points,indices)) {
             qWarning() << "Missing or invalid MicroRGBD mesh" << file.fileName();
             return {};
         }

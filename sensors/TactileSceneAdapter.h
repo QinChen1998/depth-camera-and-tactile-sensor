@@ -1,6 +1,6 @@
 #pragma once
 #include "TactileFrame.h"
-#include "TactileGlyphs.h"
+#include "shared/TactileGlyphs.h"
 #include <cmath>
 #include <QObject>
 #include <QVariantList>

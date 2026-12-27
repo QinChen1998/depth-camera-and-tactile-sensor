@@ -1,12 +1,12 @@
-#include "TactileMesh.h"
+#include "PlyMesh.h"
 
 #include <QtEndian>
 #include <cmath>
 #include <cstring>
 #include <utility>
 
-bool readTactilePly(const QByteArray &bytes, QVector<QVector3D> &positions, QVector<quint32> &indices,
-                    QVector<quint8> *ambient)
+bool readPlyMesh(const QByteArray &bytes, QVector<QVector3D> &positions, QVector<quint32> &indices,
+                 QVector<quint8> *ambient)
 {
     const auto headerEnd = bytes.indexOf("end_header\n");
     if (headerEnd < 0 || headerEnd > 512) return false;

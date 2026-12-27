@@ -1,5 +1,5 @@
 #include "TactileGloveSdkTests.h"
-#include "../sensors/motion/MotionContact.h"
+#include "../sensors/modules/TactileGloveModule.h"
 #include "../sensors/TactileGloveRecording.h"
 #include "../sensors/TactileGloveSdk.h"
 #include "../sensors/TactileGloveWidget.h"
@@ -237,7 +237,8 @@ void checkGloveRecordings(const std::function<void(const QString &, bool)> &chec
           reader.read(0, packet, decoded) && packet == fixture && !reader.read(2, packet, decoded));
     reader.close();
 
-    Motion::ContactReader contact;
+    auto timeline = Workbench::TactileGloveModule::createContactReader();
+    auto &contact = *timeline;
     const bool linked=contact.open(path,error);
     const auto start=contact.at(250000,250000), next=contact.at(257000,250000);
     check("MOTION_GLOVE_ACCEPTS_RECORDED_TARE_AND_MANUAL_OFFSET",linked && start && start->index==0

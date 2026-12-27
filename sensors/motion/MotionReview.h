@@ -1,6 +1,6 @@
 #pragma once
 #include "MotionAnalysis.h"
-#include "MotionContact.h"
+#include "../shared/ContactTimeline.h"
 #include "MotionPlayer.h"
 #include <QWidget>
 
@@ -19,7 +19,7 @@ class Preview;
 class Review final : public QWidget {
     Q_OBJECT
 public:
-    explicit Review(Player *player,QWidget *parent=nullptr);
+    Review(Player *player,QWidget *parent,std::unique_ptr<Workbench::ContactTimeline> contact);
     ~Review() override;
     bool load(const QString &path);
     void refresh();
@@ -36,15 +36,15 @@ private:
     void feedback(const QString &text);
     Player *m_player;
     Analysis m_analysis;
-    ContactReader m_contact;
+    std::unique_ptr<Workbench::ContactTimeline> m_contact;
     QProcess *m_process;
     QString m_source, m_output, m_runningSource;
     QByteArray m_sessionHash;
     int m_index=-2;
     QJsonObject m_row;
-    QPushButton *m_run,*m_load,*m_glove;
-    QLabel *m_banner,*m_hint,*m_info,*m_contactInfo;
-    QSpinBox *m_offset,*m_threshold,*m_marker;
+    QPushButton *m_run,*m_load,*m_glove=nullptr;
+    QLabel *m_banner,*m_hint,*m_info,*m_contactInfo=nullptr;
+    QSpinBox *m_offset=nullptr,*m_threshold=nullptr,*m_marker;
     QCheckBox *m_detect;
     QComboBox *m_selector;
     Preview *m_preview;

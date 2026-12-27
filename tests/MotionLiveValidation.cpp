@@ -4,6 +4,7 @@
 #include "../sensors/RvSessionController.h"
 #include "../sensors/RvPointCloudWidget.h"
 #include "../sensors/SceneInstanceBuffer.h"
+#include "../sensors/modules/WorkspaceModule.h"
 #include "../sensors/motion/MotionGeometry.h"
 #include "../sensors/motion/MotionReview.h"
 #include "../sensors/motion/MotionWindow.h"
@@ -285,7 +286,7 @@ bool record(Session &s,Result &out,int seconds,bool lossless) {
 }
 
 void replay(Result &out) {
-    Window window;
+    Window window(nullptr, nullptr, Workbench::contactFactoryFor());
     window.resize(1240,800);
     window.showPage(0);
     const auto file=qEnvironmentVariable("DCTS_MOTION_CAPTURE");
@@ -378,7 +379,7 @@ void live(Result &out,const QString &task,int seconds) {
     if (!out.passed) return;
     auto &s=*sdk->motion();
     const bool survey=task=="survey";
-    Window window(&controller);
+    Window window(&controller, nullptr, Workbench::contactFactoryFor());
     window.resize(1240,800);
     window.showPage(0);
     int errors=0;

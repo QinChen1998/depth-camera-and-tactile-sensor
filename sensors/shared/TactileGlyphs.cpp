@@ -1,5 +1,5 @@
 #include "TactileGlyphs.h"
-#include "TactileFrame.h"
+#include "TactileForce.h"
 #include "TactileProjection.h"
 
 #include <QPainter>

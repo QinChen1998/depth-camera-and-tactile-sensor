@@ -1,6 +1,6 @@
 #include "TactileCanvas.h"
-#include "TactileGlyphs.h"
-#include "TactileProjection.h"
+#include "shared/TactileGlyphs.h"
+#include "shared/TactileProjection.h"
 #include "TactileSceneAdapter.h"
 #include "TactileSurfaceModel.h"
 #include <QMouseEvent>

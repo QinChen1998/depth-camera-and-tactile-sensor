@@ -1,6 +1,6 @@
 #include "TactileGloveCanvas.h"
-#include "TactileGlyphs.h"
-#include "TactileProjection.h"
+#include "shared/TactileGlyphs.h"
+#include "shared/TactileProjection.h"
 #include "../RenderingSettings.h"
 
 #include <QApplication>

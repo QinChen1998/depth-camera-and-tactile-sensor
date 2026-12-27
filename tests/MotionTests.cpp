@@ -823,7 +823,7 @@ void cameraBody(const Check &check) {
 void demoAndReplay(const Check &check,LanguageManager &language,const QString &path) {
     const auto original=language.language();
     language.setLanguage(LanguageManager::Language::English,false);
-    Window w;
+    Window w(nullptr, nullptr, Workbench::contactFactoryFor());
     w.player()->pause(true);
     w.show();
     auto *player=w.player();

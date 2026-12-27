@@ -4,7 +4,7 @@
 
 **按用户可独立使用的设备功能划分，现有三组已经覆盖工作台。** 正常版提供深度相机、磁触觉传感器、触觉手套。客户版仅提供深度相机、磁触觉传感器。每版沿用自己的安装器、应用标识和一个工作台快捷方式。向导提供“全部安装”和“自定义安装”，自定义时至少勾选一项。建议新装默认全选，已有安装默认沿用上一次选择。
 
-已用隔离试验程序验证正常版 7 种、客户版 3 种组合，本轮没有修改正式程序、工程或安装器，也没有生成交付包。首轮仅验证相机和磁触觉，原始对照与历史方案见 [首轮记录](MODULAR_INSTALLATION_TWO_MODULES.md)。
+调研阶段用隔离试验程序验证了正常版 7 种、客户版 3 种组合。下文的安装数据和对象清单记录当时的原型。随后完成了[工作台内部的源码解耦](WORKSPACE_MODULES.md)，当前正式安装器仍无选择页。首轮仅验证相机和磁触觉，原始对照与历史方案见 [首轮记录](MODULAR_INSTALLATION_TWO_MODULES.md)。
 
 ## 安装页应该怎么分
 
@@ -32,7 +32,7 @@
 
 ## 有没有遗漏
 
-核对了 [主工程](../Depth%20Camera%20and%20Tactile%20Sensor.vcxproj) 的 85 项 C++ 编译输入（其中 12 项测试）、5 份资源清单、[启动入口](../main.cpp)、[工作台面板与菜单](../SensorMainWindow.cpp#L111) 和安装脚本。按这些入口没有发现需要单列的第四个设备模块。
+调研时核对了 [主工程](../Depth%20Camera%20and%20Tactile%20Sensor.vcxproj) 的 85 项 C++ 编译输入（其中 12 项测试）、5 份资源清单、[启动入口](../main.cpp)、[工作台面板与菜单](../SensorMainWindow.cpp) 和安装脚本。按这些入口没有发现需要单列的第四个设备模块。
 
 - **配置名称容易误读。** [DCTS_APP.json](../DCTS_APP.json) 里列的 `tactile / depth / camera` 把深度和原视频分开，且没有列手套。[AppEdition.cpp](../AppEdition.cpp) 读取 [嵌入资源](../SensorResources.qrc) 中的版本、成像档位和测量开关，没有用这三个字符串控制安装。正常版的五个主面板中有三个共享相机会话，另两个分别是磁触觉和手套。客户版去掉手套面板，保留两档 48×32 板端成像和测量采集。
 - **另有一种可用的相机。** [测量采集](../README.md#L66) 支持 RV1103，也能调用本机另装的 Orbbec SDK v2 使用 Gemini 335。后者是测量来源，仍归深度相机。只为 Gemini 用户单独交付采集工具时才值得再拆。
@@ -45,13 +45,15 @@
 
 当前的 `--glove-only` 和 `--glove-offline` 已能单独开手套窗口。首轮拿两版原 EXE 的隔离副本做过对照，单独移走 `CxwlDepthSdk.dll`、`Qt6Multimedia.dll` 或 `Qt6SerialPort.dll`，连 `--edition-info` 都会以 `0xC0000135` 退出。主程序的启动依赖仍须拆开。参见 [Windows DLL 链接方式](https://learn.microsoft.com/en-us/cpp/build/linking-an-executable-to-a-dll?view=msvc-170)。
 
-### 目前改模块时优先处理
+### 源码解耦进度
 
-1. **把启动和退出交给各模块。** [主窗口](../SensorMainWindow.cpp#L64) 现在直接建相机会话、初始化 SDK、启动 2.5 秒 USB 扫描和创建磁触觉面板。改为由每个已选模块注册面板、菜单和命令行入口，按需启停。相机独占一个共享会话，退出等待预览、调参、测量写盘与 SDK 异步关闭。磁触觉保留普通启动首次可见后的单次串口尝试、有效回包置零和[避开手套 WCH 多串口](../sensors/TactileVisualizationWidget.cpp#L838)。手套保留[关闭面板释放采集](../sensors/TactileGloveCapture.cpp)、停止录制和等待导出。未选设备不枚举、不连接、不提示缺硬件。离线模式不得开启设备。
-2. **让布局允许没有磁触觉和相机。** [重置布局](../SensorMainWindow.cpp#L322) 现在把手套叠到磁触觉上再隐藏，销毁、翻译和恢复布局也直接引用固定面板。单装手套时让手套占满工作区。相机与手套共存时可分列，两个触觉面板同时存在时才叠放。按版本和排序后的模块集合保存布局及预设，恢复失败或全部不可见时回到当前组合默认布局。保留用户偏好、设备档案、标定、凭据和录制。
-3. **解除相机回放对手套的硬依赖。** [MotionReview.h](../sensors/motion/MotionReview.h#L39) 直接持有 `ContactReader`，[MotionContact.cpp](../sensors/motion/MotionContact.cpp) 依赖手套录制、映射和解码。把手套录制读取放到手套侧，向相机提供可选的打开、按时间取样和关闭接口。仅在两者可用时创建关联按钮、偏移和阈值控件。关机先断开关联再释放手套。试验已在隔离副本上跑通这条路径。
-4. **分离共享工具与硬件代码。** 手套和磁触觉共用 `TactileFrame`、`TactileGlyphs` 等，正常版[相机机身显示](../sensors/motion/MotionCameraBody.cpp#L33) 也用 `TactileMesh` 读取 PLY。按能力抽出共享工具，不能按 `Tactile*` 文件名前缀整体划分。公共翻译、语言、渲染设置与布局由外壳统一管理，避免各 DLL 持有不同的全局状态。
-5. **让版本、选择记录与能力各司其职。** [main.cpp](../main.cpp#L63) 在版本报告中直调相机 SDK，启动和初始化会检查成像档位或取首项。无相机时报告空档位、无默认档、无相机 SDK、关闭测量。按模块分别初始化偏好，后增装的模块也能获取默认值。所有普通、独立和测试入口都要在分发前检查模块，包括最早分发的推理子进程。更新 [START_RELEASE.cmd](../START_RELEASE.cmd) 的多媒体库前置检查，否则手套单装仍可能启动失败。
+以下进度对应隔离原型之后的工作台源码。当前仍按版本构建一个 EXE，安装脚本和用户界面保持原样。后续修改设备功能时可直接参照[工作台模块维护](WORKSPACE_MODULES.md)。
+
+1. [主窗口](../SensorMainWindow.cpp) 按版本组合模块。相机拥有共享会话、扫描、菜单和异步关闭流程，磁触觉负责默认串口与设备通知，手套管理停靠面板及独立回放。
+2. 工作台按模块登记的面板布置窗口。完整组合继续使用原配置，内部子集使用隔离的布局与预设。手套只有在与磁触觉共用左列时才默认隐藏。
+3. [运动分析](../sensors/motion/MotionReview.cpp) 依赖可选的[只读接口](../sensors/shared/ContactTimeline.h)。[手套模块](../sensors/modules/GloveContact.cpp) 提供录制解码和按时间取样。只启用相机时不创建关联控件。
+4. [PLY 解析](../sensors/shared/PlyMesh.cpp)、力值与共用绘图工具移入共享目录。手套不再引用磁触觉串口帧，相机不再引用手套录制实现。
+5. 版本信息中的 SDK 和成像字段已由[相机模块](../sensors/modules/DepthCameraCommands.cpp) 提供。正式允许不装相机时，还要处理无 SDK、空档位、首次增装时的默认偏好、全部命令入口的可用性和 [START_RELEASE.cmd](../START_RELEASE.cmd) 的依赖检查。
 
 ### 模块稳定后制作正式安装器
 

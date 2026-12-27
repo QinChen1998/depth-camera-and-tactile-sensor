@@ -30,9 +30,15 @@
 ```mermaid
 flowchart TD
     Main[main.cpp] --> Window[SensorMainWindow]
-    Window --> Tactile[磁触觉显示与串口源]
-    Window --> Glove[触觉手套视口、模拟与 SDK 数据源]
-    Window --> Session[RvSessionController 共享成像会话]
+    Window --> Magnetic[MagneticTactileModule]
+    Magnetic --> Tactile[磁触觉显示与串口源]
+    Window --> Glove[TactileGloveModule · 仅正常版]
+    Glove --> Hand[触觉手套视口、模拟与 SDK 数据源]
+    Window --> Imaging[DepthCameraModule]
+    Imaging --> Session[RvSessionController 共享成像会话]
+    Imaging --> Review[运动回放与离线分析 · 仅正常版]
+    Review -.可选只读接口.-> Contacts[ContactTimeline]
+    Glove --> Contacts
     Session --> Camera[原视频页面]
     Session --> Depth[深度页面]
     Session --> PointCloud[辅助深度和原生 ToF 点云]
@@ -45,12 +51,17 @@ flowchart TD
     Assist --> Session
 ```
 
-`SensorMainWindow` 创建一个共享 `RvSessionController`，深度页面、原视频页面和 dToF 调参模块围绕同一个设备会话工作。不能为每个页面各自启动一套采集服务。板端通过 SDK 使用 F6 的原生 ToF 采集、状态服务和 H.265 视频。单目模型、RGB 校正和融合留在主机。
+正常版在一个工作台程序内组合深度相机、磁触觉传感器和触觉手套。客户版只组合前两项，工程不编译手套实现和资源。模块之间的接口、生命周期和测试入口见[工作台模块维护](WORKSPACE_MODULES.md)。当前安装方式保持不变。
+
+`DepthCameraModule` 创建一个共享 `RvSessionController`，深度、原视频、点云、测量和 dToF 调参均使用同一成像会话。不能为每个页面各自启动一套采集服务。板端通过 SDK 使用 F6 的原生 ToF 采集、状态服务和 H.265 视频。单目模型、RGB 校正和融合留在主机。
 
 | 入口或文件 | 职责 |
 |---|---|
-| `main.cpp` | 应用初始化、独立配置、离线测试分发、主机推理 worker 分发 |
-| `SensorMainWindow.*` | 模块与菜单、布局恢复、异步停止和退出等待 |
+| `main.cpp`、`AppSettings.*` | 应用初始化、独立配置和命令分发 |
+| `SensorMainWindow.*`、`sensors/modules/WorkspaceModule.h` | 组合模块、布置面板与菜单、恢复布局、协调退出 |
+| `sensors/modules/DepthCameraModule.*`、`DepthCameraCommands.cpp` | 共享会话、相机面板和菜单、USB 扫描与提示、推理进程、异步停止和退出等待 |
+| `sensors/modules/MagneticTactileModule.*`、`TactileGloveModule.*` | 分别管理磁触觉和手套的面板、接入与释放 |
+| `sensors/shared/` | 只读触觉时间线、PLY 解析及共用的力值与绘制工具 |
 | `TactileDockWidget.*`、`sensors/TactileVisualizationWidget.*` | 磁触觉操作、曲线、三维显示与串口连接 |
 | `sensors/TactileSerialSource.*` | 串口测量、设备型号识别及有界自动置零 |
 | `sensors/TactileSceneAdapter.*`、`TactileSurfaceModel.*`、`TactileCanvas.*` | 触觉场景、PLY 表面和 Qt Widgets 投影 |

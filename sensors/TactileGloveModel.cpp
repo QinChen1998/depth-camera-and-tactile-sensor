@@ -1,7 +1,7 @@
 #include "TactileGloveModel.h"
-#include "TactileGlyphs.h"
-#include "TactileHistory.h"
-#include "TactileMesh.h"
+#include "shared/TactileGlyphs.h"
+#include "shared/TactileForce.h"
+#include "shared/PlyMesh.h"
 
 #include <QFile>
 #include <QVector2D>
@@ -175,7 +175,7 @@ Model load(Hand hand)
     QFile file(hand == Hand::Left ? QStringLiteral(":/tactile-glove/left_glove_hollow.ply")
                                  : QStringLiteral(":/tactile-glove/right_glove_hollow.ply"));
     QVector<quint8> ambient;
-    if (!file.open(QIODevice::ReadOnly) || !readTactilePly(file.readAll(), model.vertices, model.indices, &ambient)) return {};
+    if (!file.open(QIODevice::ReadOnly) || !readPlyMesh(file.readAll(), model.vertices, model.indices, &ambient)) return {};
     auto low = model.vertices.front() * 1000;
     auto high = low;
     for (auto &vertex : model.vertices) {
@@ -321,9 +321,9 @@ void Simulation::tick(qint64 timeNs, double jumpLimit)
         m_history.push_back({timeNs, m_buffers->latest, m_break});
         m_fresh = m_break = false;
     }
-    constexpr size_t historyCapacity = 1 + tactile::TactileHistory::WindowNs * MaximumSimulationHz / 1'000'000'000;
+    constexpr size_t historyCapacity = 1 + tactile::PlotWindowNs * MaximumSimulationHz / 1'000'000'000;
     while (!m_history.empty() && (m_history.size() > historyCapacity
-           || timeNs - m_history.front().timeNs > tactile::TactileHistory::WindowNs))
+           || timeNs - m_history.front().timeNs > tactile::PlotWindowNs))
         m_history.pop_front();
 }
 

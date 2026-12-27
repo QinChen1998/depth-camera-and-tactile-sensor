@@ -1,5 +1,5 @@
 #include "TactileSurfaceModel.h"
-#include "TactileMesh.h"
+#include "shared/PlyMesh.h"
 #include <QCryptographicHash>
 #include <QFile>
 #include <QJsonArray>
@@ -10,7 +10,7 @@
 
 namespace {
 bool loadHousing(const QByteArray &bytes, TactileSurfaceModel &model) {
-    if (!readTactilePly(bytes, model.meshVertices, model.meshIndices)) return false;
+    if (!readPlyMesh(bytes, model.meshVertices, model.meshIndices)) return false;
     for (auto &position : model.meshVertices)
         position = (model.meshRotation.rotatedVector(position) + model.meshPosition) * 1000;
     return true;

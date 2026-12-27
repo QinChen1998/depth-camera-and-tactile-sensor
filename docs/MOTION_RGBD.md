@@ -126,5 +126,5 @@ python -B tools/run_offline_tests.py --configuration Release --qt-root $qt --loc
 | 设备能力、订阅、帧身份 | [DepthSdkClient.cpp](../sensors/DepthSdkClient.cpp)、[MotionStartup.h](../sensors/motion/MotionStartup.h) |
 | 姿态、会话、录制与离线模拟 | [sensors/motion](../sensors/motion/)，重点看 `MotionData`、`MotionSession`、`MotionRecording`、`MotionPlayer` |
 | 窗口和调平 | [MotionWindow.cpp](../sensors/motion/MotionWindow.cpp)、[RvPointCloudWidget.cpp](../sensors/RvPointCloudWidget.cpp) |
-| 分析与手套关联 | [tools/motion_lab](../tools/motion_lab/)、[MotionReview.cpp](../sensors/motion/MotionReview.cpp)、[MotionContact.cpp](../sensors/motion/MotionContact.cpp) |
+| 分析与手套关联 | [tools/motion_lab](../tools/motion_lab/)、[MotionReview.cpp](../sensors/motion/MotionReview.cpp)、[只读时间线](../sensors/shared/ContactTimeline.h)、[手套录制读取](../sensors/modules/GloveContact.cpp) |
 | 回归检查 | [MotionTests.cpp](../tests/MotionTests.cpp)、[TactileGloveRecordingTests.cpp](../tests/TactileGloveRecordingTests.cpp)、[check_demo.py](../tools/motion_lab/check_demo.py) |

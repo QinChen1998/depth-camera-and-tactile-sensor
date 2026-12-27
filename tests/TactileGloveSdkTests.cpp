@@ -2,7 +2,7 @@
 #include "../sensors/TactileGloveSdk.h"
 #include "../sensors/TactileGloveWidget.h"
 #include "../sensors/TactileGloveCanvas.h"
-#include "../sensors/TactilePlot.h"
+#include "../sensors/shared/TactilePlot.h"
 #include <QComboBox>
 #include <QCoreApplication>
 #include <QDoubleSpinBox>

@@ -1,6 +1,8 @@
 #pragma once
 
-#include "TactileFrame.h"
+#include "shared/TactileForce.h"
+#include <QString>
+#include <QVector>
 #include <QVector2D>
 #include <array>
 

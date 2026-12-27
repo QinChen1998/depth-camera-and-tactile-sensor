@@ -5,8 +5,8 @@
 #include "TactileSceneAdapter.h"
 #include "TactileSurfaceModel.h"
 #include "TactileCanvas.h"
-#include "TactileViewControls.h"
-#include "TactilePlot.h"
+#include "shared/TactileViewControls.h"
+#include "shared/TactilePlot.h"
 #include <QCheckBox>
 #include <QSlider>
 #include <QTableWidget>
@@ -52,6 +52,13 @@
 namespace {
 constexpr qint64 TrustedHoldMs=1000;
 constexpr qint64 ArrowTransitionMs=100;
+TactileChoiceButton::DotIcon sensorIcon(int finger)
+{
+    TactileChoiceButton::DotIcon icon;
+    for (const auto &point : tactile::sensorLayout(finger).points)
+        icon.centers.append({(point.position.x() - .5) * 65, (point.position.y() - .5) * 65});
+    return icon;
+}
 qint64 tactileDisplayNowMs() { QElapsedTimer now;now.start();return now.msecsSinceReference(); }
 QSettings tactilePreferences() {
     return QSettings(QSettings::IniFormat,QSettings::UserScope,
@@ -138,7 +145,7 @@ TactileVisualizationWidget::TactileVisualizationWidget(QWidget *parent) : QWidge
     m_fingerBox=new QWidget;m_fingerBox->setObjectName("tactileSensorChoices");auto *fingerLayout=new QVBoxLayout(m_fingerBox);fingerLayout->setContentsMargins(2,0,2,0);fingerLayout->setSpacing(6);
     m_fingers=new QButtonGroup(this);
     m_foldSensors=new TactileFoldButton;m_foldSensors->setObjectName("tactileFoldSensors");fingerLayout->addWidget(m_foldSensors,0,Qt::AlignHCenter);
-    for(int i=0;i<3;++i){auto *b=new TactileChoiceButton(i);b->setObjectName(QString("finger%1").arg(i));m_fingers->addButton(b,i);fingerLayout->addWidget(b);}
+    for(int i=0;i<3;++i){auto *b=new TactileChoiceButton(sensorIcon(i));b->setObjectName(QString("finger%1").arg(i));m_fingers->addButton(b,i);fingerLayout->addWidget(b);}
     fingerLayout->addStretch(1);m_fingers->button(0)->setChecked(true);m_fingerBox->setSizePolicy(QSizePolicy::Fixed,QSizePolicy::Preferred);rightLayout->addWidget(m_fingerBox);
     auto *sideScroll=new QScrollArea;sideScroll->setObjectName("tactileDetailsScroll");sideScroll->setWidgetResizable(true);sideScroll->setFrameShape(QFrame::NoFrame);
     rightLayout->addWidget(sideScroll,1);

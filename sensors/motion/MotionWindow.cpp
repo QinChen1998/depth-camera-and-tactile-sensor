@@ -41,8 +41,8 @@ QPushButton *button(const char *id,QWidget *parent) {
     auto *out=new QPushButton(parent); out->setObjectName(id); return out;
 }
 }
-Window::Window(RvSessionController *controller,QWidget *parent)
-    : QWidget(parent,Qt::Window),m_controller(controller),
+Window::Window(RvSessionController *controller,QWidget *parent,Workbench::ContactFactory contacts)
+    : QWidget(parent,Qt::Window),m_controller(controller),m_contacts(contacts),
       m_session(controller?controller->depthSdk()->motion():new Session(Session::Source::Simulation,this)) {
     setObjectName(controller?"motionWindow":"motionOfflineWindow");
     resize(1010,710); setMinimumSize(740,525);
@@ -116,7 +116,7 @@ Window::Window(RvSessionController *controller,QWidget *parent)
     } else {
         m_player=new Player(m_session,this);
 #ifndef DCTS_CUSTOMER_BUILD
-        m_review=new Review(m_player,m_tabs);
+        m_review=new Review(m_player,m_tabs,m_contacts ? m_contacts() : nullptr);
         m_tabs->addTab(m_review,QString());
         m_slam=new SlamPanel(m_player,m_tabs);
         m_tabs->addTab(m_slam,QString());
@@ -184,7 +184,7 @@ void Window::openOffline(const QString &path) {
     Window *window=this;
     if (!m_player) {
         if (!m_offline) {
-            m_offline=new Window(nullptr,this);
+            m_offline=new Window(nullptr,this,m_contacts);
             m_offline->setAttribute(Qt::WA_DeleteOnClose);
         }
         window=m_offline;

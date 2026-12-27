@@ -37,15 +37,6 @@ public:
 inline bool matchingBaseline(const Frame &frame,const Frame &baseline) {
     return frame.valid&&baseline.valid&&frame.sessionId==baseline.sessionId&&frame.generation==baseline.generation;
 }
-inline Force relativeForce(const Force &raw,const Force &baseline) {
-    return {raw.x-baseline.x,raw.y-baseline.y,raw.z-baseline.z};
-}
-// Display only: apply after subtracting a raw tare baseline. Only X/Y use the
-// inclusive deadband; Z always passes through. Acquisition/jump checks stay raw.
-inline Force zeroSmallComponents(const Force &value,double threshold) {
-    if(!std::isfinite(threshold)||threshold<=0)return value;
-    return {std::abs(value.x)<=threshold?0:value.x,std::abs(value.y)<=threshold?0:value.y,value.z};
-}
 struct HistorySample {
     qint64 timeNs = 0;
     std::array<std::array<Force,2>,3> forces{}; // [sensor type][0 total, 1 module]
@@ -56,7 +47,7 @@ struct HistorySample {
 class TactileHistory {
 public:
     static constexpr size_t Capacity = 320;
-    static constexpr qint64 WindowNs = 10000000000LL;
+    static constexpr qint64 WindowNs = PlotWindowNs;
     static constexpr qint64 BridgeWindowNs = 500000000LL;
     void begin(const QUuid &id, quint64 generation) { m_gate.reset(id,generation); clear(); }
     void clear() { m_samples.clear(); m_break=true; m_bridge=false; }

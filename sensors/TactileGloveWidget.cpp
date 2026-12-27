@@ -1,8 +1,8 @@
 #include "TactileGloveWidget.h"
 #include "TactileGloveCanvas.h"
-#include "TactileHistory.h"
-#include "TactilePlot.h"
-#include "TactileViewControls.h"
+#include "shared/TactileForce.h"
+#include "shared/TactilePlot.h"
+#include "shared/TactileViewControls.h"
 
 #include <QButtonGroup>
 #include <QDoubleSpinBox>
@@ -168,7 +168,7 @@ protected:
 
 private:
     QVector<TactilePlotSample> m_samples;
-    qint64 m_end = 0, m_window = tactile::TactileHistory::WindowNs;
+    qint64 m_end = 0, m_window = tactile::PlotWindowNs;
     quint64 m_originUs = 0, m_observations = 0;
     bool m_hadZero = false;
 };

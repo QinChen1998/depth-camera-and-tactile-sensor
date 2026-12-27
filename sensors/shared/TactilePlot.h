@@ -1,6 +1,6 @@
 #pragma once
 
-#include "TactileFrame.h"
+#include "TactileForce.h"
 
 #include <QPainter>
 #include <QPainterPath>

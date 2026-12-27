@@ -56,7 +56,7 @@
 2. **先让主窗口可以缺任一模块。** [SensorMainWindow.cpp](../SensorMainWindow.cpp#L64) 现在启动即创建相机会话、SDK、2.5 秒扫描定时器和各面板。建议把相机和磁触觉分别封装为创建面板、注册菜单、启动设备、请求停止和释放资源的单元。只构造已选单元，`m_docks` 只保存实际对象。相机单元持有唯一的 `RvSessionController`，统一处理原视频、深度、点云、测量、设备管理、IMU 和录制。关闭时仍要等待测量写盘、调参退出、预览结束和 SDK 异步关闭，先销毁页面再释放会话。
 3. **检查启动、快捷入口和空模块。** [main.cpp](../main.cpp#L63) 的版本报告直接调用 SDK，启动会拒绝空成像清单，首次配置还会取第一档。仅磁触觉要跳过这些相机路径，过滤 [首次运行设置](../config/first-run-settings.ini) 中的相机项，不写伪默认档。仅相机要跳过 [默认串口连接](../main.cpp#L355)、串口热插拔和扫描。磁触觉在已安装且正常启动时保留首次可见后的单次连接及有效回包置零。离线模式始终禁止开硬件。命令行中的推理子进程、诊断回放、IMU、手套和专项也要在分发前限制，避免绕过菜单。
 4. **分开存布局，保留设备资料。** [布局、翻译与退出](../SensorMainWindow.cpp#L300) 当前直接访问两个模块，`updateCameraVisibility()` 还会主动显示相机。按实际面板生成视图菜单并处理空指针，单模块占满工作区。建议按 `workspace/<profile>/` 隔离布局和预设，旧布局只迁移到兼容的全装组合。恢复失败或无可见面板时回退到该组合默认布局。设备、标定偏移、偏好、录制与凭据不参与模块清理。
-5. **把共享代码与硬件能力分开。** 正常版 [相机外壳网格](../sensors/motion/MotionCameraBody.cpp#L33) 调用 [TactileMesh](../sensors/TactileMesh.cpp) 的 PLY 读取器，建议提为通用工具。正常版 [运动回放](../sensors/motion/MotionReview.cpp#L97) 关联 [手套录制](../sensors/motion/MotionContact.cpp)，解码最终调用 [动态加载的手套 SDK](../sensors/TactileGloveSdk.cpp#L13)。本次仅相机窗口保留了该映射和读取所需的部分对象，没有使用手套 DLL 或验证联动。正式版缺少手套能力时应同时关闭联动入口和相关依赖，或明确另行提供只读解码能力。不能按 `Tactile*` 前缀一刀切。
+5. **把共享代码与硬件能力分开。** 正常版 [相机外壳网格](../sensors/motion/MotionCameraBody.cpp#L33) 调用旧版 `TactileMesh`（现为 [PlyMesh](../sensors/shared/PlyMesh.cpp)）的 PLY 读取器，建议提为通用工具。正常版 [运动回放](../sensors/motion/MotionReview.cpp) 关联 [手套录制](../sensors/modules/GloveContact.cpp)，解码最终调用 [动态加载的手套 SDK](../sensors/TactileGloveSdk.cpp#L13)。本次仅相机窗口保留了该映射和读取所需的部分对象，没有使用手套 DLL 或验证联动。正式版缺少手套能力时应同时关闭联动入口和相关依赖，或明确另行提供只读解码能力。不能按 `Tactile*` 前缀一刀切。
 
 ## 模块定版后如何制作安装器
 

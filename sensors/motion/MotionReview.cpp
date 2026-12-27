@@ -17,6 +17,7 @@
 #include <QTableWidget>
 #include <QVBoxLayout>
 #include <cmath>
+#include <utility>
 
 namespace Motion {
 namespace {
@@ -62,7 +63,8 @@ private:
     QImage m_image;
 };
 
-Review::Review(Player *player,QWidget *parent):QWidget(parent),m_player(player),m_process(new QProcess(this)) {
+Review::Review(Player *player,QWidget *parent,std::unique_ptr<Workbench::ContactTimeline> timeline)
+    : QWidget(parent),m_player(player),m_contact(std::move(timeline)),m_process(new QProcess(this)) {
     auto *layout=new QVBoxLayout(this);
     auto *bar=new QHBoxLayout;
     m_selector=new QComboBox(this);
@@ -93,27 +95,29 @@ Review::Review(Player *player,QWidget *parent):QWidget(parent),m_player(player),
     m_canvas->setObjectName("motionLabMap");
     m_stack->addWidget(m_preview); m_stack->addWidget(m_table); m_stack->addWidget(m_canvas);
     m_info=line(this); layout->addWidget(m_info);
-    auto *contact=new QHBoxLayout;
-    m_glove=new QPushButton(this); m_glove->setObjectName("motionGloveLink");
-    m_offset=new QSpinBox(this); m_offset->setRange(-3600000,3600000); m_offset->setSuffix(" ms");
-    m_threshold=new QSpinBox(this); m_threshold->setRange(1,65535); m_threshold->setValue(50);
-    m_contactInfo=line(this);
-    contact->addWidget(m_glove); contact->addWidget(m_offset); contact->addWidget(m_threshold);
-    contact->addWidget(m_contactInfo,1);
-    layout->addLayout(contact);
-    connect(m_glove,&QPushButton::clicked,this,[this]{
-        if (m_contact.isOpen()) m_contact.close();
-        else {
-            auto path=QFileDialog::getOpenFileName(this,tr("Link a glove recording"),{},tr("Glove recording (capture.tglv)"));
-            if (path.isEmpty()) return;
-            QString error;
-            if (!m_contact.open(path,error)) { feedback(error); return; }
-            m_offset->setValue(0);
-        }
-        refresh();
-    });
-    connect(m_offset,&QSpinBox::valueChanged,this,&Review::updateContact);
-    connect(m_threshold,&QSpinBox::valueChanged,this,&Review::updateContact);
+    if (m_contact) {
+        auto *contact=new QHBoxLayout;
+        m_glove=new QPushButton(this); m_glove->setObjectName("motionGloveLink");
+        m_offset=new QSpinBox(this); m_offset->setRange(-3600000,3600000); m_offset->setSuffix(" ms");
+        m_threshold=new QSpinBox(this); m_threshold->setRange(1,65535); m_threshold->setValue(50);
+        m_contactInfo=line(this);
+        contact->addWidget(m_glove); contact->addWidget(m_offset); contact->addWidget(m_threshold);
+        contact->addWidget(m_contactInfo,1);
+        layout->addLayout(contact);
+        connect(m_glove,&QPushButton::clicked,this,[this]{
+            if (m_contact->isOpen()) m_contact->close();
+            else {
+                auto path=QFileDialog::getOpenFileName(this,tr("Link a glove recording"),{},tr("Glove recording (capture.tglv)"));
+                if (path.isEmpty()) return;
+                QString error;
+                if (!m_contact->open(path,error)) { feedback(error); return; }
+                m_offset->setValue(0);
+            }
+            refresh();
+        });
+        connect(m_offset,&QSpinBox::valueChanged,this,&Review::updateContact);
+        connect(m_threshold,&QSpinBox::valueChanged,this,&Review::updateContact);
+    }
     connect(m_selector,&QComboBox::currentIndexChanged,this,[this]{ m_index=-2; refresh(); });
     connect(m_load,&QPushButton::clicked,this,[this]{
         const auto path=QFileDialog::getOpenFileName(this,tr("Open analysis"),{},tr("Analysis (analysis.json)"));
@@ -167,10 +171,12 @@ void Review::translateUi() {
     m_marker->setSpecialValueText(tr("Tag off"));
     m_marker->setPrefix("36h11 ");
     m_marker->setToolTip(tr("Enter the measured edge length of the black AprilTag square. Zero disables tags."));
-    m_offset->setPrefix(tr("Offset "));
-    m_offset->setToolTip(tr("Time on the camera timeline corresponding to the first glove frame."));
-    m_threshold->setPrefix(tr("Threshold "));
-    m_threshold->setToolTip(tr("Minimum absolute change of thumb and index normal counts relative to recorded zero."));
+    if (m_contact) {
+        m_offset->setPrefix(tr("Offset "));
+        m_offset->setToolTip(tr("Time on the camera timeline corresponding to the first glove frame."));
+        m_threshold->setPrefix(tr("Threshold "));
+        m_threshold->setToolTip(tr("Minimum absolute change of thumb and index normal counts relative to recorded zero."));
+    }
     m_table->setHorizontalHeaderLabels({tr("Track"),tr("Class"),tr("Cells"),tr("Centre (mm)"),tr("Observation")});
     m_index=-2;
     refresh();
@@ -231,7 +237,8 @@ void Review::refresh() {
     if (m_source!=m_player->sourceFile() || m_sessionHash!=m_player->sessionHash()) {
         m_source=m_player->sourceFile();
         m_sessionHash=m_player->sessionHash();
-        m_contact.close(); m_analysis={}; m_buffer->setEntries({});
+        if (m_contact) m_contact->close();
+        m_analysis={}; m_buffer->setEntries({});
         m_mapLoaded=false; m_index=-2; m_row={};
         if (!running()) feedback({});
     }
@@ -240,7 +247,8 @@ void Review::refresh() {
     m_run->setText(busy?tr("Cancel analysis"):tr("Analyse…"));
     m_run->setEnabled(busy || (available && !m_player->seeking() && !scriptPath().isEmpty()));
     m_load->setEnabled(available && !busy);
-    m_glove->setEnabled(hasFile); m_detect->setEnabled(available && !busy); m_marker->setEnabled(available && !busy);
+    if (m_glove) m_glove->setEnabled(hasFile);
+    m_detect->setEnabled(available && !busy); m_marker->setEnabled(available && !busy);
     m_selector->setEnabled(m_analysis.loaded());
     if (!m_analysis.loaded()) {
         m_stack->setCurrentWidget(m_preview);
@@ -338,15 +346,16 @@ void Review::showTable(const QJsonObject &row) {
 }
 
 void Review::updateContact() {
-    const bool linked=m_contact.isOpen();
+    if (!m_contact) return;
+    const bool linked=m_contact->isOpen();
     m_glove->setText(linked?tr("Unlink glove"):tr("Link glove…"));
     m_offset->setVisible(linked); m_threshold->setVisible(linked);
     if (!linked) {
         m_contactInfo->setText(tr("Link capture.tglv and set the relative start time to compare touch and vision."));
         return;
     }
-    const auto c=m_player->seeking()?std::optional<Contact>():
-        m_contact.at(m_player->positionNs()/1000,qint64(m_offset->value())*1000);
+    const auto c=m_player->seeking()?std::optional<Workbench::Contact>():
+        m_contact->at(m_player->positionNs()/1000,qint64(m_offset->value())*1000);
     if (!c) { m_contactInfo->setText(tr("No matching glove sample.")); return; }
     const auto count=[](const std::optional<double> &value){return value?QString::number(*value,'f',0):QString("—");};
     const bool touch=c->pinch(m_threshold->value());

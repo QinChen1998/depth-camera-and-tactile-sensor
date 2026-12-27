@@ -25,11 +25,11 @@
 #include "../sensors/RvPointCloudCanvas.h"
 #include "../sensors/TactileCanvas.h"
 #ifndef DCTS_CUSTOMER_BUILD
-#include "../sensors/TactileGlyphs.h"
+#include "../sensors/shared/TactileGlyphs.h"
 #include "../sensors/TactileGloveCanvas.h"
 #include "../sensors/TactileGloveWidget.h"
 #include "TactileGloveSdkTests.h"
-#include "../sensors/TactileProjection.h"
+#include "../sensors/shared/TactileProjection.h"
 #include "../sensors/TactileSceneAdapter.h"
 #endif
 #include "../sensors/RvCaptureCalibration.h"

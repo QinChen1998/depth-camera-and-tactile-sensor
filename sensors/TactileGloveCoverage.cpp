@@ -1,5 +1,5 @@
 #include "TactileGloveModel.h"
-#include "TactileGlyphs.h"
+#include "shared/TactileGlyphs.h"
 
 #include <QVector2D>
 #include <algorithm>

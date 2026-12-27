@@ -1,7 +1,7 @@
 #include "TactileGloveWidget.h"
 
 #include "TactileGloveSdk.h"
-#include "TactileViewControls.h"
+#include "shared/TactileViewControls.h"
 #include <QComboBox>
 #include <QPromise>
 #include <QtConcurrentRun>

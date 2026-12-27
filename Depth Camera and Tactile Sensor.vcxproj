@@ -87,12 +87,25 @@
   </ItemDefinitionGroup>
   <ItemGroup>
     <ClCompile Include="main.cpp"/>
+    <ClCompile Include="AppSettings.cpp"/>
+    <ClInclude Include="AppSettings.h"/>
+    <ClCompile Include="sensors\modules\DepthCameraCommands.cpp"/>
+    <ClCompile Include="tests\CameraValidation.cpp"/>
     <ClCompile Include="AppEdition.cpp"/>
     <ClInclude Include="AppEdition.h"/>
     <ClCompile Include="SensorMainWindow.cpp"/>
+    <ClInclude Include="sensors\modules\WorkspaceModule.h"/>
+    <ClCompile Include="sensors\modules\WorkspaceModule.cpp"/>
+    <ClInclude Include="sensors\modules\DepthCameraModule.h"/>
+    <ClCompile Include="sensors\modules\DepthCameraModule.cpp"/>
+    <ClInclude Include="sensors\modules\MagneticTactileModule.h"/>
+    <ClCompile Include="sensors\modules\MagneticTactileModule.cpp"/>
+    <ClInclude Include="sensors\shared\ContactTimeline.h"/>
+    <ClInclude Include="sensors\shared\TactileForce.h"/>
     <ClCompile Include="RuntimeDiscovery.cpp">
     </ClCompile>
     <ClCompile Include="tests\PortSmokeTests.cpp"/>
+    <ClCompile Include="tests\WorkspaceModuleTests.cpp" Condition="'$(DctsInstallerBuild)' != 'true'"/>
     <ClCompile Include="UiStyle.cpp"/>
     <ClCompile Include="RenderingSettings.cpp"/>
     <ClCompile Include="LanguageManager.cpp"/>
@@ -149,8 +162,8 @@
     <ClCompile Include="sensors\TactileFrame.cpp"/>
     <ClCompile Include="sensors\TactileSceneAdapter.cpp"/>
     <ClCompile Include="sensors\TactileCanvas.cpp"/>
-    <ClCompile Include="sensors\TactileGlyphs.cpp"/>
-    <ClCompile Include="sensors\TactileMesh.cpp"/>
+    <ClCompile Include="sensors\shared\TactileGlyphs.cpp"/>
+    <ClCompile Include="sensors\shared\PlyMesh.cpp"/>
     <ClCompile Include="sensors\TactileSerialSource.cpp"/>
     <ClCompile Include="sensors\TactileAutoZero.cpp"/>
     <ClInclude Include="sensors\TactileAutoZero.h"/>
@@ -210,11 +223,11 @@
     <ClInclude Include="sensors\TactileMetrics.h"/>
     <QtMoc Include="sensors\TactileSceneAdapter.h"/>
     <QtMoc Include="sensors\TactileCanvas.h"/>
-    <ClInclude Include="sensors\TactileMesh.h"/>
-    <ClInclude Include="sensors\TactilePlot.h"/>
-    <ClInclude Include="sensors\TactileViewControls.h"/>
-    <ClInclude Include="sensors\TactileProjection.h"/>
-    <ClInclude Include="sensors\TactileGlyphs.h"/>
+    <ClInclude Include="sensors\shared\PlyMesh.h"/>
+    <ClInclude Include="sensors\shared\TactilePlot.h"/>
+    <ClInclude Include="sensors\shared\TactileViewControls.h"/>
+    <ClInclude Include="sensors\shared\TactileProjection.h"/>
+    <ClInclude Include="sensors\shared\TactileGlyphs.h"/>
     <QtMoc Include="sensors\TactileSerialSource.h"/>
     <ClInclude Include="sensors\TactileSurfaceModel.h"/>
     <QtMoc Include="sensors\TactileVisualizationWidget.h"/>
@@ -229,8 +242,9 @@
     <ClInclude Include="sensors\motion\MotionCameraBody.h"/>
     <ClCompile Include="sensors\motion\MotionCameraBody.cpp"/>
     <ClCompile Include="sensors\RvUniDepthWorker.cpp"/>
-    <ClInclude Include="sensors\motion\MotionContact.h"/>
-    <ClCompile Include="sensors\motion\MotionContact.cpp"/>
+    <ClInclude Include="sensors\modules\TactileGloveModule.h"/>
+    <ClCompile Include="sensors\modules\TactileGloveModule.cpp"/>
+    <ClCompile Include="sensors\modules\GloveContact.cpp"/>
     <ClInclude Include="sensors\motion\MotionAnalysis.h"/>
     <ClCompile Include="sensors\motion\MotionAnalysis.cpp"/>
     <QtMoc Include="sensors\motion\MotionReview.h"/>

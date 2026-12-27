@@ -13,7 +13,9 @@ python -B tools/run_offline_tests.py --configuration Release --qt-root $qt --out
 python -B tools/run_offline_tests.py --configuration Debug --qt-root $qt --output "$run/Debug"
 ```
 
-运行器默认执行八组，`--flags` 可以选择下表中的子集。用 `--executable` 检查同一程序的隔离构建，`--local-runtime` 让测试进程使用 EXE 目录部署的 Qt。
+运行器默认执行八组，`--flags` 可以选择下表中的子集，也可以额外指定 `workspace-modules-test`。用 `--executable` 检查同一程序的隔离构建，`--local-runtime` 让测试进程使用 EXE 目录部署的 Qt。
+
+开发版的 [工作台模块专项](../tests/WorkspaceModuleTests.cpp) 逐个创建正常版七种、客户版三种非空组合。检查面板顺序和标题、菜单、相机会话、手套关联、布局预设和自动恢复、退出和资源释放。每种组合保留一张默认布局截图。安装构建不编译该专项。运行命令和[源码依赖检查](../tests/test_workspace_dependencies.py)见[工作台模块维护](WORKSPACE_MODULES.md#回归检查)。
 
 运行正常版 `port-ui-smoke-test` 前可将 `$env:CXWL_GLOVE_TEST_DIR` 设为含 `SDK/Mapping` 和 `Example/Data` 的 SDK 2.x 根目录。额外对照左右两份标准点表的 1004 个坐标、编号和权重，以及 `live.tglv`（1116 帧）与 `holdout.tglv`（741 帧）中的原始槽和 SDK 样本推进结果。未设置时仍会运行项目内置的采集、回放和故障测试。合成按压序列输出在报告旁的 `.glove-press.tglv`，共 241 帧，食指指尖 P9 在第 151 帧达到 2400 counts。截图包括全手、定位和窄窗口，合成数据只用于核查显示和交互。全部专项均禁用硬件。Debug 的 `port-ui-smoke-test` 和 `tactile-visualization-test` 含未优化的软件渲染、动画和重连等待，单组上限 240 秒。其余各组和全部 Release 测试上限 150 秒。旧 UDP 发送器的独立模拟端口回归可执行 `python -B tests/test_touchglove_capture.py tools/touchglove/capture.py`。
 

@@ -42,7 +42,9 @@ def arguments():
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--executable', type=Path, help='Optional isolated build of the same desktop application')
     parser.add_argument('--local-runtime', action='store_true')
-    parser.add_argument('--flags', nargs='+', choices=OFFLINE_FLAGS, default=OFFLINE_FLAGS)
+    # The composition matrix is developer-only. Keep the eight default suites
+    # available unchanged for both development and installed builds.
+    parser.add_argument('--flags', nargs='+', choices=OFFLINE_FLAGS + ('workspace-modules-test',), default=OFFLINE_FLAGS)
     return parser
 
 

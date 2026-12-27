@@ -1,5 +1,6 @@
 #pragma once
 #include "MotionPlayer.h"
+#include "../shared/ContactTimeline.h"
 #include <QPointer>
 #include <QWidget>
 
@@ -22,7 +23,8 @@ class SpatialView;
 class Window final : public QWidget {
     Q_OBJECT
 public:
-    explicit Window(RvSessionController *controller=nullptr,QWidget *parent=nullptr);
+    explicit Window(RvSessionController *controller=nullptr,QWidget *parent=nullptr,
+                    Workbench::ContactFactory contacts=nullptr);
     Session *session() const { return m_session; }
     Player *player() const { return m_player; }
     void showPage(int page);
@@ -42,6 +44,7 @@ private:
     void openOffline(const QString &path);
     QString sensorState() const;
     RvSessionController *m_controller;
+    Workbench::ContactFactory m_contacts;
     Session *m_session;
     Player *m_player=nullptr;
     QPointer<Window> m_offline;
