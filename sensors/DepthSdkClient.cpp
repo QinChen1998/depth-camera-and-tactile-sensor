@@ -217,8 +217,9 @@ void DepthSdkClient::scanUsb()
 
 void DepthSdkClient::start()
 {
-    const auto target = activeDeviceId().isEmpty() ? CXWL_DEPTH_TARGET_AUTO : CXWL_DEPTH_TARGET_SAVED;
-    const auto result = requestConnection({uint32_t(target), 0, {}});
+    const auto selected = activeDeviceId();
+    const auto target = selected.isEmpty() ? CXWL_DEPTH_TARGET_AUTO : CXWL_DEPTH_TARGET_SAVED;
+    const auto result = requestConnection({uint32_t(target), 0, selected});
     if (result != CXWL_DEPTH_OK && result != CXWL_DEPTH_BUSY) {
         m_status = CaptureStatus::Failed;
         emit stateChanged();
@@ -251,8 +252,8 @@ CxwlDepthResult DepthSdkClient::requestConnection(ConnectionRequest request)
 CxwlDepthResult DepthSdkClient::connectRequested()
 {
     const auto request = *std::exchange(m_request, std::nullopt);
-    // The two callbacks are installed with the capture handle. Their data is
-    // copied before returning and presented later on the Qt event loop.
+    // The selected-device API keeps the saved camera idle until all requested
+    // streams are subscribed. USB enrollment still uses the managed connection.
     CxwlDepthConnectOptions options{};
     options.size = sizeof(options); options.abi_version = CXWL_DEPTH_ABI_VERSION;
     options.mode = m_mode; options.target = request.target; options.usb_check_id = request.checkId;
@@ -260,7 +261,10 @@ CxwlDepthResult DepthSdkClient::connectRequested()
                                                                : CXWL_DEPTH_CONNECT_PREPARE;
     const auto id = request.deviceId.toUtf8();
     options.device_id_utf8 = id.isEmpty() ? nullptr : id.constData();
-    const auto result = CxwlDepth_ConnectWithOptions(&options, receiveFrame, captureEvent, this, &m_session);
+    const bool selected = m_motionRequested && request.target == CXWL_DEPTH_TARGET_SAVED;
+    const auto result = selected
+        ? CxwlDepth_OpenSelectedDevice(m_manager, options.device_id_utf8, nullptr, &m_session)
+        : CxwlDepth_ConnectWithOptions(&options, receiveFrame, captureEvent, this, &m_session);
     if (result == CXWL_DEPTH_OK) {
         const auto subscription = CxwlDepth_SubscribeEx(m_session, receiveFrameEx, captureEvent, this);
         if (subscription != CXWL_DEPTH_OK) {
@@ -270,16 +274,11 @@ CxwlDepthResult DepthSdkClient::connectRequested()
         }
         if (m_motionRequested) {
             m_motion.setLink(Motion::Session::Link::Checking);
-            const auto prepare=m_motionStart.begin(m_session,request.target==CXWL_DEPTH_TARGET_SAVED,{});
-            if (prepare!=CXWL_DEPTH_OK) {
-                rememberCaptureFailure("CxwlDepth_Stop",prepare);
-                beginDisconnect();
-                return prepare;
-            }
+            m_motionStart.begin(selected);
         }
         m_capture = {{"connection_stage", CXWL_DEPTH_STAGE_CHECKING}, {"busy", true}};
         m_dispatch.start();
-    } else rememberCaptureFailure("CxwlDepth_ConnectWithOptions", result);
+    } else rememberCaptureFailure(selected ? "CxwlDepth_OpenSelectedDevice" : "CxwlDepth_ConnectWithOptions", result);
     return result;
 }
 
@@ -317,6 +316,7 @@ void DepthSdkClient::stop()
     m_request.reset();
     if (wasActive) {
         m_status = CaptureStatus::Stopping;
+        m_motion.stopRecording();
         beginDisconnect();
     } else {
         resetPresentation();
@@ -407,14 +407,21 @@ bool DepthSdkClient::negotiateMotion(const CxwlDepthSessionStatus &status)
 {
     using Phase=Motion::Startup::Phase;
     using Link=Motion::Session::Link;
-    if (!m_motionRequested || m_stopping || m_shuttingDown) return false;
+    if (AppEdition::Customer || m_stopping || m_shuttingDown) return false;
     if (status.device_id_utf8[0]) m_motion.selectDevice(QString::fromUtf8(status.device_id_utf8));
-    if (status.state==CXWL_DEPTH_STATE_ERROR) {
+    if (m_motionRequested && status.state==CXWL_DEPTH_STATE_ERROR) {
         m_motionStart.cancel();
         m_motion.setLink(Link::Failed);
         return false;
     }
     if (!m_motionStart.pending()) {
+        // During stable capture this reads the active generation, without
+        // opening another connection. Never infer ToF orientation from IMU.
+        if (status.state==CXWL_DEPTH_STATE_STREAMING && !status.busy && !m_motion.deviceCapabilities().size) {
+            CxwlDepthDeviceCapabilities caps{}; caps.size=sizeof(caps);
+            if (CxwlDepth_GetDeviceCapabilities(m_session,&caps)==CXWL_DEPTH_OK)
+                m_motion.setDeviceCapabilities(caps);
+        }
         if (m_motionStart.phase()==Phase::Active) {
             CxwlDepthMotionStatus stats{}; stats.size=sizeof(stats);
             if (CxwlDepth_GetMotionStatus(m_session,&stats)==CXWL_DEPTH_OK) m_motion.setStatus(stats);
@@ -434,7 +441,6 @@ bool DepthSdkClient::negotiateMotion(const CxwlDepthSessionStatus &status)
     switch (m_motionStart.phase()) {
     case Phase::Active: m_motion.setLink(Link::Starting); break;
     case Phase::Unsupported: m_motion.setLink(Link::Unsupported); break;
-    case Phase::Unavailable: m_motion.setLink(Link::Failed); break;
     default: break;
     }
     // The state snapshot predates Stop/Start. Never release the initial USB

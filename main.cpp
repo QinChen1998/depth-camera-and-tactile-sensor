@@ -16,6 +16,7 @@
 #include <QApplication>
 #include <QDebug>
 #include <QDir>
+#include <QCryptographicHash>
 #include <QFile>
 #include <QIcon>
 #include <QJsonArray>
@@ -158,14 +159,15 @@ int main(int argc,char **argv)
     if (AppEdition::Customer && flag=="--motion-offline") return 3;
 #ifndef DCTS_CUSTOMER_BUILD
     if (flag=="--motion-offline") {
-        if (arguments.size()>3) return 3;
+        if (arguments.size()>4) return 3;
         qputenv("RV_TEST_OFFLINE_ONLY","1");
         configureSettings(configurationDirectory(),true);
         LanguageManager language;
         Motion::Window window;
         app.setQuitOnLastWindowClosed(true);
         window.show();
-        if (arguments.size()==3) window.play(arguments.at(2));
+        if (arguments.size()>=3 && window.play(arguments.at(2)) && arguments.size()==4)
+            window.openSlam(arguments.at(3));
         return app.exec();
     }
     if (flag=="--glove-offline" || flag=="--glove-only") {
@@ -185,6 +187,14 @@ int main(int argc,char **argv)
         return app.exec();
     }
 #endif
+    const bool motionLive=flag=="--motion-live-validation";
+    const bool motionReplay=flag=="--motion-replay-test";
+#if defined(DCTS_CUSTOMER_BUILD) || defined(DCTS_INSTALLER_BUILD)
+    if (motionLive || motionReplay) return 3;
+#else
+    if ((motionLive || motionReplay) && (arguments.size()!=3 || report.isEmpty())) return 3;
+    if (motionReplay && qEnvironmentVariable("RV_TEST_OFFLINE_ONLY")!="1") return 3;
+#endif
     const bool benefitLive=flag=="--benefit-live-validation";
     if (benefitLive && AppEdition::Customer) return 3;
     const bool hostAssistLive=flag=="--host-assist-live-validation";
@@ -195,7 +205,7 @@ int main(int argc,char **argv)
     const bool measurementLive=flag=="--measurement-live-validation";
     if ((AppEdition::Customer && (hostAssistLive || hostThermalLive))
         || (measurementLive && !AppEdition::measurementCaptureEnabled())) return 3;
-    const bool live=benefitLive||usbEnrollmentLive||hostAssistLive||hostThermalLive||imagingSwitchLive||pointCloudLive||measurementLive||flag=="--live-validation";
+    const bool live=motionLive||benefitLive||usbEnrollmentLive||hostAssistLive||hostThermalLive||imagingSwitchLive||pointCloudLive||measurementLive||flag=="--live-validation";
     if(live&&(qEnvironmentVariable("DCTS_LIVE_ENABLE")!="1"||qEnvironmentVariable("DCTS_LIVE_SERIAL").isEmpty()
         ||(!benefitLive&&!usbEnrollmentLive&&!hostAssistLive&&!hostThermalLive&&qEnvironmentVariable("DCTS_ALLOW_SAVED_TOF_SWITCH")!="1")||qEnvironmentVariable("RV_TEST_OFFLINE_ONLY")=="1")){
         qWarning("Live validation requires explicit enablement, a device identity, and the applicable mode-switch authorization.");
@@ -223,14 +233,31 @@ int main(int argc,char **argv)
         const auto preferences="/preferences/DepthCameraAndTactileSensor/DepthCameraAndTactileSensor.ini";
         QDir().mkpath(temporary->path()+"/preferences/DepthCameraAndTactileSensor");
         const bool freshUsb=usbEnrollmentLive&&qEnvironmentVariable("DCTS_USB_TEST_NEW")=="1";
-        if((!freshUsb&&!QFile::copy(source+"/devices.json",temporary->path()+"/devices.json"))
+        const auto registry=motionLive?qEnvironmentVariable("DCTS_MOTION_LIVE_REGISTRY",source+"/devices.json")
+                                      :source+"/devices.json";
+        if((!freshUsb&&!QFile::copy(registry,temporary->path()+"/devices.json"))
             ||(QFile::exists(source+preferences)&&!QFile::copy(source+preferences,temporary->path()+preferences))){
             qWarning("Cannot copy the existing configuration into isolated live-test settings.");
             return 3;
         }
         if(!usbEnrollmentLive){
             RvDeviceStore store(temporary->path()+"/devices.json");QString selected;
-            for(const auto &device:store.profiles())if(device.serial==qEnvironmentVariable("DCTS_LIVE_SERIAL"))selected=device.id;
+            for(const auto &device:store.profiles()){
+                if(device.serial!=qEnvironmentVariable("DCTS_LIVE_SERIAL")) continue;
+                if(motionLive && !selected.isEmpty()) return 3;
+                selected=device.id;
+                if(motionLive && !device.serviceInstance.isEmpty()){
+                    // Mirror only this camera's optional SDK mount record. The
+                    // SDK validates the binding and prefers device declarations.
+                    const auto binding=QCryptographicHash::hash(device.serial.toUtf8()+'\0'
+                        +"usb-v2:"+device.serviceInstance.toUtf8(),QCryptographicHash::Sha256).toHex();
+                    const auto suffix=".mounts/"+QString::fromLatin1(binding)+".json";
+                    const QFileInfo mount(registry+suffix);
+                    if(mount.exists() && (mount.isSymLink() || !mount.isFile() || mount.size()>4096
+                        || !QDir().mkpath(temporary->path()+"/devices.json.mounts")
+                        || !QFile::copy(mount.filePath(),temporary->path()+"/devices.json"+suffix))) return 3;
+                }
+            }
             if(selected.isEmpty()){
                 qWarning("The requested device was not found in the registered live-test profiles.");
                 return 3;
@@ -244,6 +271,13 @@ int main(int argc,char **argv)
     if(imagingSwitchLive&&!AppEdition::Customer&&qEnvironmentVariable("DCTS_LIVE_NATIVE_SENSOR")=="1")
         QSettings().setValue("depth/imagingScheme",QLatin1String(RvDtofCandidates::SensorDepthPresets[0].id));
     LanguageManager language;
+#if !defined(DCTS_CUSTOMER_BUILD) && !defined(DCTS_INSTALLER_BUILD)
+    // The motion checks use an isolated session, without starting other peripherals.
+    if (motionLive || motionReplay) {
+        extern int runMotionValidation(const QString &,bool);
+        return runMotionValidation(report,motionLive);
+    }
+#endif
     if(flag=="--tactile-3d-test")return runTactile3DTests(report);
     if(flag=="--tactile-render-test")return runTactileRenderSmoke(report);
     if(flag=="--tactile-serial-test")return runTactileSerialTests(report);
@@ -255,7 +289,7 @@ int main(int argc,char **argv)
         CxwlDepthVersionInfo version{};version.size=sizeof(version);
         CxwlDepthCapabilities caps{};caps.size=sizeof(caps);
         const bool currentAbi=CxwlDepth_AbiVersion()==3&&CxwlDepth_GetVersionInfo(&version)==CXWL_DEPTH_OK
-            &&QByteArray(version.version_utf8)=="3.2.0"&&version.abi_version==3;
+            &&QByteArray(version.version_utf8)=="3.3.0"&&version.abi_version==3;
         const bool quality=currentAbi&&CxwlDepth_GetCapabilities(&caps)==CXWL_DEPTH_OK&&caps.mode_count==6
             &&caps.depth_width==48&&caps.depth_height==32&&caps.video_width==2304&&caps.video_height==1296
             &&caps.has_snr&&caps.has_valid_mask&&caps.max_sessions==1;
@@ -278,7 +312,7 @@ int main(int argc,char **argv)
         DepthSdkClient sdk(RvDeviceStore::defaultPath());
         bool enumerated=false;
         const bool empty=sdk.savedDevices(&enumerated).isEmpty()&&enumerated;
-        const QJsonObject checks{{"SDK_3_2_0_ABI_3",currentAbi},{"SDK_SIX_MODES_AND_QUALITY",quality},
+        const QJsonObject checks{{"SDK_3_3_0_ABI_3",currentAbi},{"SDK_SIX_MODES_AND_QUALITY",quality},
             {"SDK_DIRECT_PROFILE_ROUND_TRIP",loaded.json()==fixtureData&&loaded.fingerprint().startsWith("SHA256:")},
             {"SDK_MALFORMED_DIRECT_PROFILE_REJECTED",rejected},
             {"SDK_EMPTY_DEVICE_STORE",sdk.available()&&empty},

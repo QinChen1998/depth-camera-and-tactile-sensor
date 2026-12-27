@@ -1,65 +1,65 @@
 #pragma once
 #include <DepthSdk.h>
 
-// State machine for the manager-owned ConnectWithOptions handle. The SDK
-// starts USB enrollment asynchronously. Never stop that operation midway.
 namespace Motion {
+// A saved device opens stopped. USB preparation owns the initial dual stream
+// until enrollment completes. Both paths configure all streams while idle.
 class Startup {
 public:
     struct Api {
         decltype(&CxwlDepth_Stop) stop=&CxwlDepth_Stop;
         decltype(&CxwlDepth_Start) start=&CxwlDepth_Start;
         decltype(&CxwlDepth_GetMotionCapabilities) caps=&CxwlDepth_GetMotionCapabilities;
-        decltype(&CxwlDepth_SetMotionOptions) options=&CxwlDepth_SetMotionOptions;
+        decltype(&CxwlDepth_ConfigureStreams) configure=&CxwlDepth_ConfigureStreams;
         decltype(&CxwlDepth_SubscribeImu) subscribe=&CxwlDepth_SubscribeImu;
     };
-    enum class Phase { Idle, WaitUsb, WaitStopped, Active, Unsupported, Unavailable, Failed };
+    enum class Phase { Idle, WaitUsb, WaitStopped, Active, Unsupported, Failed };
     Phase phase() const { return m_phase; }
     bool pending() const { return m_phase==Phase::WaitUsb || m_phase==Phase::WaitStopped; }
-    bool supports(uint32_t mode) const { return mode>=1 && mode<=6 && (m_modes & (1u<<(mode-1))); }
-    void cancel() { m_phase=Phase::Idle; m_modes=0; }
-    CxwlDepthResult begin(CxwlDepthSession *handle, bool saved, const Api &api) {
+    const CxwlDepthMotionCapabilities &capabilities() const { return m_caps; }
+    bool supports(uint32_t mode) const {
+        return mode>=1 && mode<=6 && m_caps.protocol_version==1 && m_caps.axes==6
+            && m_caps.tick_bits==24 && m_caps.batch_capacity==24 && (m_caps.imu_modes & (1u<<(mode-1)));
+    }
+    void cancel() { m_phase=Phase::Idle; m_caps={}; }
+    void begin(bool selected) {
         cancel();
-        if (!saved) {
-            m_phase=Phase::WaitUsb;
-            return CXWL_DEPTH_OK;
-        }
-        // Cancel the queued Start before it executes for an already saved camera.
-        const auto rc=api.stop(handle);
-        m_phase=rc==CXWL_DEPTH_OK?Phase::WaitStopped:Phase::Failed;
-        return rc;
+        m_phase=selected?Phase::WaitStopped:Phase::WaitUsb;
     }
     CxwlDepthResult advance(CxwlDepthSession *handle, const CxwlDepthSessionStatus &status,
                             uint32_t mode, CxwlDepthImuCallback cb, void *user, const Api &api) {
         if (!pending() || status.busy) return CXWL_DEPTH_OK;
         const bool usb=m_phase==Phase::WaitUsb;
         if (status.state!=(usb?CXWL_DEPTH_STATE_STREAMING:CXWL_DEPTH_STATE_STOPPED)) return CXWL_DEPTH_OK;
-        CxwlDepthMotionCapabilities caps{};
-        caps.size=sizeof(caps);
-        const auto result=api.caps(handle,&caps);
-        m_modes=result==CXWL_DEPTH_OK && caps.protocol_version==1 && caps.axes==6
-            && caps.batch_capacity==24?caps.imu_modes:0;
-        if (!supports(mode)) {
-            m_phase=result==CXWL_DEPTH_OK?Phase::Unsupported:Phase::Unavailable;
-            // Old USB service is already running and must not be restarted.
-            return usb?CXWL_DEPTH_OK:api.start(handle);
+        m_caps={}; m_caps.size=sizeof(m_caps);
+        auto rc=api.caps(handle,&m_caps);
+        if (rc!=CXWL_DEPTH_OK) {
+            m_caps={};
+            m_phase=Phase::Failed;
+            return rc;
         }
+        const bool imu=supports(mode);
         if (usb) {
-            const auto stopped=api.stop(handle);
-            m_phase=stopped==CXWL_DEPTH_OK?Phase::WaitStopped:Phase::Failed;
-            return stopped;
+            if (!imu) {
+                m_phase=Phase::Unsupported;
+                return CXWL_DEPTH_OK;
+            }
+            rc=api.stop(handle);
+            m_phase=rc==CXWL_DEPTH_OK?Phase::WaitStopped:Phase::Failed;
+            return rc;
         }
-        CxwlDepthMotionOptions opts{};
-        opts.size=sizeof(opts); opts.profile=CXWL_MOTION_IMU;
-        opts.queue_batches=128;
-        auto rc=api.options(handle,&opts);
-        if (rc==CXWL_DEPTH_OK) rc=api.subscribe(handle,cb,user);
+        CxwlDepthStreamOptions opts{};
+        opts.size=sizeof(opts); opts.mode=mode;
+        opts.motion_profile=imu?CXWL_MOTION_IMU:CXWL_MOTION_OFF;
+        opts.queue_batches=imu?256:0;
+        rc=api.configure(handle,&opts);
+        if (rc==CXWL_DEPTH_OK && imu) rc=api.subscribe(handle,cb,user);
         if (rc==CXWL_DEPTH_OK) rc=api.start(handle);
-        m_phase=rc==CXWL_DEPTH_OK?Phase::Active:Phase::Failed;
+        m_phase=rc==CXWL_DEPTH_OK?(imu?Phase::Active:Phase::Unsupported):Phase::Failed;
         return rc;
     }
 private:
     Phase m_phase=Phase::Idle;
-    uint32_t m_modes=0;
+    CxwlDepthMotionCapabilities m_caps{};
 };
 } // namespace Motion

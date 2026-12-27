@@ -1,5 +1,8 @@
 #pragma once
 #include "MotionData.h"
+#ifndef DCTS_CUSTOMER_BUILD
+#include "MotionCameraBody.h"
+#endif
 #include <QWidget>
 
 namespace Motion {
@@ -11,6 +14,9 @@ public:
 protected:
     void paintEvent(QPaintEvent *) override;
 private:
+#ifndef DCTS_CUSTOMER_BUILD
+    CameraBody m_body;
+#endif
     Pose m_pose;
     bool m_calibrated=false;
 };

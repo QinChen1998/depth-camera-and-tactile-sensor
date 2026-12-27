@@ -3,6 +3,7 @@ import argparse
 import collections
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import xml.etree.ElementTree as ET
@@ -34,10 +35,21 @@ def category(relative):
     return 'application_and_native_support'
 
 
+def source_files(directory):
+    """Ignore out-of-source CMake trees, regardless of the chosen build directory name."""
+    for base, children, files in os.walk(directory):
+        if 'CMakeCache.txt' in files and 'CMakeFiles' in children and 'CMakeLists.txt' not in files:
+            children.clear()
+            continue
+        children[:] = [d for d in children if d != '__pycache__']
+        for name in files:
+            yield Path(base) / name
+
+
 def audit(root):
+    sources = [p for directory in ROOTS for p in source_files(root / directory)]
     paths = [p for p in root.iterdir() if p.is_file() and p.suffix in EXTENSIONS]
-    paths += [p for directory in ROOTS for p in (root / directory).rglob('*')
-              if p.is_file() and p.suffix in EXTENSIONS and '__pycache__' not in p.parts]
+    paths += [p for p in sources if p.suffix in EXTENSIONS]
     rows = []
     groups = collections.defaultdict(lambda: {'files': 0, 'physical_lines': 0, 'code_lines': 0})
     for path in sorted(paths):
@@ -52,7 +64,8 @@ def audit(root):
             group[key] += row[key]
     issues = []
     project_entries = {}
-    projects = list(root.glob('*.vcxproj')) + list((root / 'tools').rglob('*.vcxproj'))
+    tools = [p for p in sources if p.relative_to(root).parts[0] == 'tools']
+    projects = list(root.glob('*.vcxproj')) + [p for p in tools if p.suffix == '.vcxproj']
     for project in projects:
         entries = set()
         for element in ET.parse(project).iter():
@@ -77,7 +90,7 @@ def audit(root):
             if not (resource.parent / element.text).is_file():
                 issues.append({'file': resource.name, 'missing': element.text})
     historical_warnings = []
-    documents = list(root.glob('*.md')) + list((root / 'docs').rglob('*.md')) + list((root / 'tools').rglob('*.md'))
+    documents = list(root.glob('*.md')) + list((root / 'docs').rglob('*.md')) + [p for p in tools if p.suffix == '.md']
     documents += list((root / 'archives').glob('README.md')) + list((root / 'archives/cad/tactile').glob('README.md'))
     for document in documents:
         for name in re.findall(r'\]\(([^)]+)\)', document.read_text(encoding='utf-8-sig')):

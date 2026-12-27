@@ -6,6 +6,7 @@
 #include <QLabel>
 #include <QMouseEvent>
 #include <QPainter>
+#include <QPainterPath>
 #include <QPushButton>
 #include <algorithm>
 #include <cmath>
@@ -50,21 +51,40 @@ protected:
                 p.drawEllipse(toScreen(point.uv),1.35,1.35);
             }
         }
-        int number=0;
+        QPainterPath occupied;
+        occupied.setFillRule(Qt::WindingFill);
+        for (int index:v.m_selected) {
+            const auto point=toScreen(v.m_points[index].uv);
+            occupied.addRect(QRectF(point-QPointF(12,12),QSizeF(24,24)));
+        }
+        QVector<QRectF> boxes;
         for (const auto &box:v.m_targets) {
             const auto bounds=QRectF(toScreen(box.bounds.topLeft()),toScreen(box.bounds.bottomRight())).adjusted(-4,-4,4,4);
+            boxes.append(bounds);
+            occupied.addRect(bounds);
             p.setBrush(Qt::NoBrush); p.setPen(QPen(QColor("#f9fcf5"),1.4));
             p.drawRoundedRect(bounds,4,4);
-            auto label=QString("#%1  %2 mm").arg(++number).arg(mm(box.thickness));
+        }
+        const auto visible=QRectF(rect()).adjusted(2,2,-2,-2);
+        for (int i=0;i<boxes.size();++i) {
+            const auto bounds=boxes[i].intersected(visible);
+            if (bounds.isEmpty()) continue;
+            const auto label=QString("#%1  %2 mm").arg(i+1).arg(mm(v.m_targets[i].thickness));
             const double w=p.fontMetrics().horizontalAdvance(label)+14.;
-            QRectF badge(bounds.left(),bounds.top()-23,w,21);
-            if (badge.top()<0) badge.moveTop(bounds.bottom()+2);
-            for (const int index:v.m_selected) {
-                if (badge.adjusted(-11,-11,11,11).contains(toScreen(v.m_points[index].uv)))
-                    badge.moveLeft(bounds.right()+4);
+            const double h=p.fontMetrics().height()+5.;
+            // An A/B marker may occupy the usual top edge. Try adjoining
+            // positions first, reserving each label for subsequent targets.
+            for (const auto &origin : {QPointF(bounds.left(),bounds.top()-h-3),
+                    QPointF(bounds.right()-w,bounds.top()-h-3), QPointF(bounds.left(),bounds.bottom()+3),
+                    QPointF(bounds.left()-w-3,bounds.top()), QPointF(bounds.right()+3,bounds.top()),
+                    QPointF(bounds.left(),bounds.top()-2*h-6), QPointF(bounds.left(),bounds.bottom()+h+6)}) {
+                QRectF badge(origin,QSizeF(w,h));
+                if (!visible.contains(badge) || occupied.intersects(badge)) continue;
+                occupied.addRect(badge.adjusted(-2,-2,2,2));
+                p.fillRect(badge,QColor(7,22,33,225));
+                p.drawText(badge,Qt::AlignCenter,label);
+                break;
             }
-            if (badge.right()>width()) badge.moveRight(width()-2);
-            p.fillRect(badge,QColor(7,22,33,225)); p.drawText(badge,Qt::AlignCenter,label);
         }
         p.setPen(QPen(QColor("#ffdd60"),2)); p.setBrush(QColor("#111c2a"));
         QPointF first;
@@ -120,6 +140,7 @@ SpatialView::SpatialView(Session *session,QWidget *parent):QWidget(parent),m_ses
     views->addWidget(m_overlay,6); views->addWidget(m_canvas,5);
     layout->addLayout(views,1);
     m_quality=new QLabel(this); m_measurement=new QLabel(this); m_target=new QLabel(this);
+    m_quality->setObjectName("motionQuality");
     m_measurement->setObjectName("motionReadout");
     for (auto *label:{m_quality,m_measurement,m_target}) {
         label->setTextInteractionFlags(Qt::TextSelectableByMouse);
@@ -157,7 +178,8 @@ void SpatialView::refresh() {
     if (m_serial!=m_session->captureSerial()) { m_serial=m_session->captureSerial(); reset(); }
     if (!m_selected.isEmpty()) return;
     const auto &tof=m_session->depth(), &rgb=m_session->pairedVideo();
-    if (!m_session->imagesFresh() || !rgb.sequence || tof.grid!=QSize(48,32)
+    if (!m_session->info().referenceProjectionAllowed()
+        || !m_session->imagesFresh() || !rgb.sequence || tof.grid!=QSize(48,32)
         || rgb.rgb.width()*9!=rgb.rgb.height()*16 || !CameraModel::reference().valid) {
         if (m_depth.sequence) reset();
         return;
@@ -203,7 +225,11 @@ void SpatialView::describe() {
     m_clear->setEnabled(!m_selected.isEmpty());
     const auto level=!m_level->isChecked()?tr("Original axes"):m_correction?tr("Levelled"):tr("No matched attitude");
     if (!m_depth.sequence) {
-        m_quality->setText(tr("Requires 48 × 32 ToF and RGB within 120 ms of host arrival."));
+        m_quality->setText(m_session->info().tofMount==CXWL_TOF_MOUNT_0
+            ?tr("This 0° ToF mount needs a matching RGB calibration. The reference is for 90°.")
+            :!m_session->info().referenceProjectionAllowed()
+            ?tr("Unknown ToF mount. Confirm the hardware orientation before projecting onto RGB.")
+            :tr("Requires 48 × 32 ToF and RGB within 120 ms of host arrival."));
         m_measurement->setText(tr("The reference projection requires verification on each camera."));
         m_target->clear();
         return;

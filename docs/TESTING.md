@@ -4,7 +4,7 @@
 
 ## 构建与离线专项
 
-主工程部署 Qt Widgets、CXWL SDK 3.2.0 和视频插件。主机推理依赖独立的 `DepthPro2Runtime/` 运行包。构建命令见 [README](../README.md#开发)。
+主工程部署 Qt Widgets、CXWL SDK 3.3.0 IMU 和视频插件。主机推理依赖独立的 `DepthPro2Runtime/` 运行包。构建命令见 [README](../README.md#开发)。
 
 ```powershell
 $qt = 'E:/Qt/6.11.1/msvc2022_64'
@@ -19,6 +19,20 @@ python -B tools/run_offline_tests.py --configuration Debug --qt-root $qt --outpu
 
 客户版先用 `tools/build_desktop.ps1 -Edition Customer` 构建，再将 `--executable` 指向 `x64/Customer/<配置>/触想工作台.exe`。客户版界面专项检查两个 48×32 档位、旧配置回落、主机推理及诊断入口的禁用、米制深度保存和设备管理。
 
+正常版界面专项另测 IMU 姿态、暂停及缺口定位、RGB / ToF / IMU 各自超时、异常中止、损坏索引及跨会话拒绝。客户版验证 IMU 操作和自动调平入口未开放。运行正常版时，若已备有成对的录制和分析目录，可参考 [IMU 与 RGB-D 交接](MOTION_RGBD.md) 设置额外的回放检查。首次构建缺少深度 SDK 时见 [换机后的离线复测](../SDK_SYNC_CHECKLIST.md#换机后的离线复测)。
+
+正常版可在上述录制上追加 [SLAM 离线专项](SLAM_OFFLINE.md#离线复测)。`CXWL_MOTION_SLAM_DIR` 指向完整四方案结果目录，`CXWL_MOTION_SLAM_WORKER_PYTHON` 可选填解释器绝对路径以实测启动、取消与重新分析。`CXWL_MOTION_SLAM_CASES_DIR` 可选填 `check_slam.py --stress` 的输出目录，复核黑屏、换场景、时钟异常等文件能否由桌面程序直接加载。
+
+`CXWL_MOTION_SLAM_RECOVERY_DIR` 接受 `check_recovery.py` 的输出，覆盖白屏、遮挡和丢失后重定位。`CXWL_MOTION_SLAM_TURNS_DIR` 接受 `check_turns.py --factor 6 --blur` 的输出，验证高速旋转下的陀螺仪辅助回放。界面检查也会从「跳到关键时刻」选择事件并核对实际暂停帧。
+
+`CXWL_MOTION_SLAM_TIMING_DIR` 可配合快转目录使用。按[故意错配的对照步骤](SLAM_OFFLINE.md#离线复测)在快转录制上注入 +33 ms，传入开启时差复核后的结果父目录。验证加载后的修正提示、单目轨迹和截图。启用 Python 子进程测试时另检查正常模拟不被误调、切换录制清空选项。
+
+已有 EuRoC ASL 录制时，运行[单目基准与分段启动](SLAM_OFFLINE.md#euroc-单目对照)，分别开启和关闭真值读取，核对轨迹摘要。另用 [check_stereo.py](SLAM_OFFLINE.md#双目估算深度对照) 进行同序列四方案对比、深度错帧和尺度偏差测试。此项使用双目视差估算的稀疏深度，不能代替 ToF 实物验收。上述工具均只读本地数据。
+
+Python 录制读取器另有无设备单元测试。使用已安装 NumPy 与 OpenCV 的解释器运行 `python -B -m unittest discover -s tests -p test_motion_recording.py -v`。识别与轨迹的完整 31 项验证还需要合成录制、分析结果、三份模型和三张测试图。
+
+用 `python -B tests/test_motion_camera_mesh.py -v` 单独核对 MicroRGBD 四个闭合实体、窗口与前盖边界、装配中心和单位。此项只读内置 PLY，无需原始 STEP。正常版的 `port-ui-smoke-test` 还直接绘制正面、接口面与背面，检查光窗、安装孔、遮挡和旋转复位。检查 `motion-pose-zh.png`、`motion-replay-zh.png` 和 `motion-compact-zh.png` 可以对照模拟、文件回放及小窗口。客户版检查不包含这些显示网格。
+
 | 标志 | 覆盖范围 |
 |---|---|
 | `port-ui-smoke-test` | 核对正常版手套 ABI 2 的 338 槽快照、原生 SDK 录制会话、录制元数据和 CSV、回放跳转、峰值选点、2.1 通道与测点健康告警、13 区异步历史、回绕、无电、断流、端口占用／重连、绑定手别、安装映射及独立离线入口。三维专项检查每手 162 个 P 点、8 点贴片的 4×7 插值、18 点指尖顶排 4 点、26 点拇指尖标准插值 46 点，以及左右手各间隙的点距和边界。另检查热图在指尖的连续性、曲面覆盖、恢复和箭头。还覆盖模块入口、设置、B 策略、深度与点云等既有 UI 检查。 |
@@ -28,7 +42,7 @@ python -B tools/run_offline_tests.py --configuration Debug --qt-root $qt --outpu
 | `tactile-3d-test` | Qt Widgets 三维显示和生命周期 |
 | `tactile-render-test` | 三维渲染、交互、显示刷新和关闭 |
 | `rv-assist-recovery-test` | 480×640/F6 Native48 米制几何、配对边界、有效测点、尺度连续性及旧 H 诊断回放 |
-| `rv-usb-enrollment-test` | SDK 3.2.0 和 ABI v3、六档能力、空设备库、直连档案和离线 USB 禁用 |
+| `rv-usb-enrollment-test` | SDK 3.3.0 IMU 和 ABI v3、六档能力、空设备库、直连档案和离线 USB 禁用 |
 
 运行器清理继承的 RV、DCTS、Python 和 Qt 覆盖，并设置 `RV_TEST_OFFLINE_ONLY=1`。历史调参测试使用离线夹具，SDK 加载测试禁止打开硬件，串口使用测试输入。通过需要退出码为 0、有独立 PASS 断言且无 FAIL。`BYPASS` 和 `RESULT PASS` 汇总行不计作断言。历史板端安装和回滚测试使用临时文件系统。在 Windows 上运行其 shell 夹具需要 Git Bash。
 
@@ -54,6 +68,17 @@ Get-Content -LiteralPath $report
 `--rv-depth-diagnostic-replay <单帧诊断目录> <报告.json>` 读取已保存的诊断并离线重放。用带引号的绝对路径传入诊断目录和报告。融合专项 `rv-assist-recovery-test` 使用合成平面验证同帧投影、有效点、尺度连续性及诊断格式。
 
 对同一 `--rv-assist-path-test` 分别设置 `DCTS_TEST_UNIDEPTH=G` 和 `DCTS_TEST_UNIDEPTH=B`，可用本地 UniDepth TensorRT-RTX 运行包验证实际模型输出。G 核对一笔测量在首帧参加配对后被丢弃，B 核对同一测量可按身份复用。
+
+## IMU 与 RGB-D 专项
+
+使用正常版开发构建。客户版和安装构建拒绝以下两个测试参数。每次提供一个新建的空目录，报告文件名须以 `.json` 结尾。实机测试和截图可包含现场图像，请保存在本地忽略目录。
+
+- 离线回放使用 `--motion-replay-test <目录>/report.json`。设置 `RV_TEST_OFFLINE_ONLY=1` 和 `DCTS_MOTION_CAPTURE` 指向 `session.json`。可选 `DCTS_MOTION_ANALYSIS`、`DCTS_MOTION_SLAM` 分别指向同一录制生成的 `analysis.json`、`slam.json`，用于检查定位跳转、测量、图层显示和结果绑定。
+- 实机测试需先确认相机已空闲。使用 `--motion-live-validation <目录>/report.json`，要求在独立进程中关闭离线限制并显式提供 `DCTS_LIVE_ENABLE=1`、`DCTS_LIVE_SERIAL`、`DCTS_ALLOW_SAVED_TOF_SWITCH=1`。只使用已登记设备，测试在临时配置内运行。可用 `DCTS_MOTION_LIVE_REGISTRY` 指定设备库。测试不会为未登记设备执行配对，也不启动手套或触觉串口。
+- `DCTS_MOTION_LIVE_TASK` 选择 `probe` 短连接、`survey` 能力和切档、`record` JPEG 三流、`rgb8` 无损三流或 `stability` 静置 IMU。`DCTS_MOTION_LIVE_SECONDS` 为录制时长。请为 RGB8 显式指定时长。JPEG 支持 2 至 120 秒，RGB8 支持 2 至 8 秒，静置检查最长 3600 秒。无损录制约需 269 MB/s 的写入速度。静置检查只保存 IMU 样本和状态。
+- 设备断开后，可用 `python -B tools/motion_lab/check_stationary.py <目录>/report.json --output <目录>/stationary.json` 复核功能检查和 IMU 原始计数、量程、时间界限、丢样、饱和、静置噪声和姿态变化。该脚本需要 NumPy 和 OpenCV，只读本地文件。两秒短片仅能检查数据完整性，不能产出合格的静置噪声估计。芯片坐标的稳定性数据不代表相机轴向精度。
+- 先看 `report.json` 的 `still_continuity` 和 `still_attitude`，分别检查传输和每个批次结束时的静置姿态。再看 `stationary.json` 的 `imu.time_flags`、`usable_spans`、`longest_usable_span` 和 `pose`。任何无效计时都会使整段严格连续性检查失败。最长连续区间的统计仅用于排查，不能代替全段结果。`isolated_ticks` 统计经相邻有效时间确认的单次计数异常，仍计入 `invalid_times`。
+- `still_delivery` 记录实机长测首次失败原因、主机最大轮询间隔、IMU 相邻回调到达时间差以及轮询时各流数据的最大年龄。上述时间使用主机单调时钟，不能用于比较曝光时刻或判断板端是否丢样。
 
 ## 实机专项
 

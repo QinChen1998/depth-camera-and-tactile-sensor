@@ -34,7 +34,7 @@
     <TargetName>触想工作台</TargetName>
     <CxwlGloveSdkRoot Condition="'$(CxwlGloveSdkRoot)' == ''">$(DCTS_GLOVE_SDK_DIR)</CxwlGloveSdkRoot>
     <CxwlGloveSdkRoot Condition="'$(CxwlGloveSdkRoot)' == ''">$(MSBuildProjectDirectory)\..\CXWL-Glove-SDK</CxwlGloveSdkRoot>
-    <CxwlDepthSdkRoot Condition="'$(CxwlDepthSdkRoot)' == ''">$(MSBuildProjectDirectory)\x64\sdk-dependencies\Cxwl-Depth-Camera-SDK-v3.2.0-windows-x64</CxwlDepthSdkRoot>
+    <CxwlDepthSdkRoot Condition="'$(CxwlDepthSdkRoot)' == ''">$(MSBuildProjectDirectory)\x64\sdk-dependencies\CXWL-Depth-SDK-3.3.0-IMU-Windows-x64</CxwlDepthSdkRoot>
   </PropertyGroup>
   <Import Project="$(QtMsBuild)\qt_defaults.props"/>
   <PropertyGroup Label="QtSettings" Condition="'$(Configuration)' == 'Debug'">
@@ -101,6 +101,7 @@
     <ClCompile Include="sensors\DepthSdkClient.cpp"/>
     <ClInclude Include="tests\MotionTests.h"/>
     <ClCompile Include="tests\MotionTests.cpp"/>
+    <ClCompile Include="tests\MotionLiveValidation.cpp" Condition="'$(DctsEdition)' == 'Normal' and '$(DctsInstallerBuild)' != 'true'"/>
     <QtMoc Include="sensors\motion\MotionWindow.h"/>
     <ClCompile Include="sensors\motion\MotionWindow.cpp"/>
     <QtMoc Include="sensors\motion\MotionInstrument.h"/>
@@ -224,6 +225,9 @@
     <QtRcc Include="Component_tactile.qrc"/>
   </ItemGroup>
   <ItemGroup Condition="'$(DctsEdition)' == 'Normal'">
+    <QtRcc Include="Component_motion.qrc"/>
+    <ClInclude Include="sensors\motion\MotionCameraBody.h"/>
+    <ClCompile Include="sensors\motion\MotionCameraBody.cpp"/>
     <ClCompile Include="sensors\RvUniDepthWorker.cpp"/>
     <ClInclude Include="sensors\motion\MotionContact.h"/>
     <ClCompile Include="sensors\motion\MotionContact.cpp"/>
@@ -231,6 +235,10 @@
     <ClCompile Include="sensors\motion\MotionAnalysis.cpp"/>
     <QtMoc Include="sensors\motion\MotionReview.h"/>
     <ClCompile Include="sensors\motion\MotionReview.cpp"/>
+    <QtMoc Include="sensors\motion\MotionSlam.h"/>
+    <ClCompile Include="sensors\motion\MotionSlam.cpp"/>
+    <ClInclude Include="sensors\motion\MotionSlamResult.h"/>
+    <ClCompile Include="sensors\motion\MotionSlamResult.cpp"/>
     <ClCompile Include="sensors\TactileGloveCanvas.cpp"/>
     <ClCompile Include="sensors\TactileGloveCoverage.cpp"/>
     <ClCompile Include="sensors\TactileGloveHeatmap.cpp"/>

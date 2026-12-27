@@ -39,6 +39,7 @@ private:
     ContactReader m_contact;
     QProcess *m_process;
     QString m_source, m_output, m_runningSource;
+    QByteArray m_sessionHash;
     int m_index=-2;
     QJsonObject m_row;
     QPushButton *m_run,*m_load,*m_glove;

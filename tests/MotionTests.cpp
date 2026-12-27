@@ -8,19 +8,25 @@
 #include "../sensors/motion/MotionGeometry.h"
 #include "../sensors/motion/MotionWindow.h"
 #ifndef DCTS_CUSTOMER_BUILD
+#include "../sensors/motion/MotionCameraBody.h"
 #include "../sensors/motion/MotionReview.h"
+#include "../sensors/motion/MotionSlam.h"
+#include "../sensors/motion/MotionSpatialView.h"
+#include <QJsonArray>
 #endif
 #include <QComboBox>
 #include <QTableWidget>
 #include <QAction>
 #include <QApplication>
 #include <QCheckBox>
+#include <QCryptographicHash>
 #include <QDir>
 #include <QFile>
 #include <QJsonDocument>
 #include <QLabel>
 #include <QMouseEvent>
 #include <QPushButton>
+#include <QPainter>
 #include <QTabWidget>
 #include <QTemporaryDir>
 #include <QThread>
@@ -36,7 +42,7 @@ constexpr qint64 Second=1000000000;
 struct FakeApi {
     QString calls;
     uint32_t modes=3;
-    bool refuse=false;
+    bool refuse=false, refuseCaps=false;
     static FakeApi &of(CxwlDepthSession *s) {return *reinterpret_cast<FakeApi *>(s);}
     CxwlDepthSession *session() {return reinterpret_cast<CxwlDepthSession *>(this);}
     static CxwlDepthResult CXWL_DEPTH_CALL stop(CxwlDepthSession *s) {of(s).calls+="T";return CXWL_DEPTH_OK;}
@@ -44,21 +50,24 @@ struct FakeApi {
     static CxwlDepthResult CXWL_DEPTH_CALL caps(CxwlDepthSession *s,CxwlDepthMotionCapabilities *c) {
         of(s).calls+="C";
         if (c->size!=sizeof(*c)) return CXWL_DEPTH_INVALID_ARGUMENT;
+        if (of(s).refuseCaps) return CXWL_DEPTH_UNAVAILABLE;
         c->axes=6; c->batch_capacity=24; c->tick_bits=24; c->protocol_version=1; c->imu_modes=of(s).modes;
         c->accel_range_g=2; c->gyro_range_dps=250;
         return CXWL_DEPTH_OK;
     }
-    static CxwlDepthResult CXWL_DEPTH_CALL options(CxwlDepthSession *s,const CxwlDepthMotionOptions *o) {
+    static CxwlDepthResult CXWL_DEPTH_CALL configure(CxwlDepthSession *s,const CxwlDepthStreamOptions *o) {
         of(s).calls+="O";
-        return !of(s).refuse && o->size==sizeof(*o) && o->profile==CXWL_MOTION_IMU && o->queue_batches==128
-            && o->reserved==0?CXWL_DEPTH_OK:CXWL_DEPTH_UNAVAILABLE;
+        const bool enabled=(of(s).modes & 1)!=0;
+        return !of(s).refuse && o->size==sizeof(*o) && o->mode==1 && !o->tof_index
+            && o->motion_profile==(enabled?CXWL_MOTION_IMU:CXWL_MOTION_OFF) && o->queue_batches==(enabled?256:0)
+            ? CXWL_DEPTH_OK : CXWL_DEPTH_UNAVAILABLE;
     }
     static CxwlDepthResult CXWL_DEPTH_CALL subscribe(CxwlDepthSession *s,CxwlDepthImuCallback cb,void *u) {
         of(s).calls+="B";
         return cb && u==s?CXWL_DEPTH_OK:CXWL_DEPTH_INVALID_ARGUMENT;
     }
     static void CXWL_DEPTH_CALL receive(void *,const CxwlDepthImuBatch *) {}
-    Motion::Startup::Api api() {return {stop,start,caps,options,subscribe};}
+    Motion::Startup::Api api() {return {stop,start,caps,configure,subscribe};}
 };
 
 void startup(const Check &check) {
@@ -68,29 +77,35 @@ void startup(const Check &check) {
     auto *s=fake.session();
     CxwlDepthSessionStatus status{};
     auto advance=[&] { return state.advance(s,status,1,FakeApi::receive,s,fake.api()); };
-    state.begin(s,true,fake.api());
+    state.begin(true);
     status.state=CXWL_DEPTH_STATE_STOPPED; status.busy=1;
     advance();
-    check("MOTION_SAVED_WAIT_FOR_IDLE_STOP",state.pending() && fake.calls=="T");
+    check("MOTION_SAVED_WAIT_FOR_IDLE_STOP",state.pending() && fake.calls.isEmpty());
     status.busy=0; advance(); advance();
-    check("MOTION_SAVED_CONFIGURE_SUBSCRIBE_BEFORE_START",state.phase()==Phase::Active && fake.calls=="TCOBS"
+    check("MOTION_SAVED_CONFIGURE_SUBSCRIBE_BEFORE_START",state.phase()==Phase::Active && fake.calls=="COBS"
         && state.supports(1) && state.supports(2) && !state.supports(5) && !state.supports(0));
-    fake={}; state.begin(s,false,fake.api()); advance();
+    fake={}; state.begin(false); advance();
     check("MOTION_USB_DOES_NOT_ABORT_ENROLLMENT",fake.calls.isEmpty() && state.pending());
     status.state=CXWL_DEPTH_STATE_STREAMING; advance(); advance();
     check("MOTION_USB_ONE_STOP_AFTER_READY",fake.calls=="CT" && state.phase()==Phase::WaitStopped);
     status.state=CXWL_DEPTH_STATE_STOPPED; advance();
     check("MOTION_USB_REVALIDATE_THEN_START",fake.calls=="CTCOBS" && state.phase()==Phase::Active);
-    fake={}; fake.modes=0; state.begin(s,true,fake.api()); advance();
-    check("MOTION_OLD_SERVICE_SAVED_RGB_TOF_FALLBACK",fake.calls=="TCS" && state.phase()==Phase::Unsupported);
+    fake={}; fake.modes=0; state.begin(true); advance();
+    check("MOTION_OLD_SERVICE_SAVED_RGB_TOF_FALLBACK",fake.calls=="COS" && state.phase()==Phase::Unsupported);
     fake.calls.clear(); status.state=CXWL_DEPTH_STATE_STREAMING;
-    state.begin(s,false,fake.api()); advance();
+    state.begin(false); advance();
     check("MOTION_OLD_SERVICE_USB_NO_RESTART",fake.calls=="C" && state.phase()==Phase::Unsupported);
     fake={}; fake.refuse=true; status.state=CXWL_DEPTH_STATE_STOPPED;
-    state.begin(s,true,fake.api());
-    check("MOTION_OPTION_ERROR_NO_UNCONFIGURED_STREAM",advance()!=CXWL_DEPTH_OK && fake.calls=="TCO" && state.phase()==Phase::Failed);
-    fake={}; state.begin(s,true,fake.api()); state.cancel(); advance();
-    check("MOTION_STOP_CANCELS_PENDING_START",fake.calls=="T" && !state.pending());
+    state.begin(true);
+    check("MOTION_OPTION_ERROR_NO_UNCONFIGURED_STREAM",advance()!=CXWL_DEPTH_OK && fake.calls=="CO" && state.phase()==Phase::Failed);
+    fake={}; fake.refuseCaps=true; state.begin(true);
+    check("MOTION_NO_START_ON_UNVERIFIED_DEVICE",advance()==CXWL_DEPTH_UNAVAILABLE && state.phase()==Phase::Failed
+        && !state.supports(1) && fake.calls=="C");
+    fake={}; fake.modes=2; state.begin(true);
+    check("MOTION_DUAL_WHEN_CURRENT_MODE_NOT_SUPPORTED",advance()==CXWL_DEPTH_OK && state.phase()==Phase::Unsupported
+        && !state.supports(1) && state.supports(2) && fake.calls=="COS");
+    fake={}; state.begin(true); state.cancel(); advance();
+    check("MOTION_STOP_CANCELS_PENDING_START",fake.calls.isEmpty() && !state.pending());
 }
 
 double rotationError(QQuaternion a,QQuaternion b) {
@@ -138,6 +153,12 @@ void data(const Check &check) {
           && borrowed.xyz==tof.xyz && borrowed.mask==tof.mask && borrowed.snr==tof.snr);
     pointFrame.timestamp_ns++;
     check("MOTION_REFUSE_MIXED_TOF_XYZ",!borrowed.setTof(ex,tof.radial,pointFrame));
+    pointFrame.timestamp_ns=tof.sourceNs;
+    ++ex.frame.sequence;
+    check("MOTION_REFUSE_FOREIGN_QUALITY_FRAME",!borrowed.setTof(ex,tof.radial,pointFrame));
+    --ex.frame.sequence;
+    ex.frame.device_id_utf8="device-1"; pointFrame.device_id_utf8="device-2";
+    check("MOTION_REFUSE_FOREIGN_CLOUD_DEVICE",!borrowed.setTof(ex,tof.radial,pointFrame));
     const auto ref=CameraModel::reference();
     const auto uv=ref.pixel(ref.toCamera({0,0,1}));
     check("MOTION_SDK_REFERENCE_PROJECTION",ref.valid && QLineF(uv,QPointF(1256.623857,687.355004)).length()<.002);
@@ -156,9 +177,16 @@ void data(const Check &check) {
     Session pair(Session::Source::Simulation);
     pair.push(rgb); pair.push(tof);
     check("MOTION_NO_RECORDING_WITHOUT_ALL_THREE_STREAMS",!pair.tripleReady());
+    // fromImu stamps a real host callback. Replay it on the demo's arrival
+    // timeline while keeping all three device/decode timestamps unchanged.
+    copied.arrivalNs=imu.arrivalNs;
     pair.push(copied);
     check("MOTION_MATCH_CALLBACKS_NOT_MIXED_CLOCK_DOMAINS",pair.tripleReady() && pair.pairedVideo().sequence==1
           && rgb.sourceNs-tof.sourceNs>60*Second);
+    Session delayed(Session::Source::Simulation);
+    auto late=copied; late.arrivalNs=rgb.arrivalNs+500000000;
+    check("MOTION_LATE_IMU_DOES_NOT_REVIVE_OLD_IMAGES",delayed.push(rgb) && delayed.push(tof)
+          && delayed.push(late) && delayed.imuFresh() && !delayed.imagesFresh() && !delayed.tripleReady());
     auto old=tof; old.sourceNs+=200000000; old.arrivalNs+=200000000; ++old.sequence;
     pair.push(old);
     check("MOTION_EXPIRED_PAIR_CLEARED",!pair.pairedVideo().sequence);
@@ -182,7 +210,108 @@ QJsonObject manifest(const QString &dir) {
     QFile f(QDir(dir).filePath("session.json"));
     return f.open(QIODevice::ReadOnly)?QJsonDocument::fromJson(f.readAll()).object():QJsonObject{};
 }
+void noisyRest(const Check &check) {
+    Demo demo;
+    Attitude sensor;
+    const QVector3D offset(.028f,-.045f,-.004f);
+    auto run=[&](float turn,float jitter,float shake) {
+        for (int i=0;i<40;++i) {
+            auto batch=demo.next();
+            while (batch.stream!=Stream::Imu) batch=demo.next();
+            for (auto &s:batch.samples) {
+                const float sign=s.sequence%2?1.f:-1.f;
+                s.gyro_rad_s[0]=offset.x()+turn;
+                s.gyro_rad_s[1]=offset.y()+sign*jitter;
+                s.gyro_rad_s[2]=offset.z();
+                s.specific_force_m_s2[0]=-9.97f;
+                s.specific_force_m_s2[1]=.11f;
+                s.specific_force_m_s2[2]=.24f+sign*shake;
+            }
+            sensor.push(batch);
+        }
+    };
+    run(0,.008f,.04f);
+    check("MOTION_NOISY_REST_BIAS",sensor.latest().valid && sensor.latest().stationary
+          && (sensor.bias()-offset).length()<.0002f);
+    const auto prior=sensor.bias();
+    run(.025f,.006f,.04f);
+    check("MOTION_TURN_NOT_LEARNED_AS_BIAS",sensor.latest().valid && !sensor.latest().stationary
+          && (sensor.bias()-prior).length()<.0005f);
+    sensor.reset(); run(.045f,.006f,.04f);
+    check("MOTION_REJECTS_CONSTANT_STARTUP_ROTATION",!sensor.latest().valid);
+    sensor.reset(); run(0,.030f,.04f);
+    check("MOTION_REJECTS_OSCILLATING_RATE",!sensor.latest().valid);
+    sensor.reset(); run(0,.006f,.15f);
+    check("MOTION_REJECTS_OSCILLATING_ACCELERATION",!sensor.latest().valid);
+    run(0,.006f,.04f);
+    check("MOTION_QUIET_RECOVERY_AFTER_VIBRATION",sensor.latest().valid && sensor.latest().stationary);
+}
+
+void tickRejection(const Check &check) {
+    auto sample=[](quint64 seq) {
+        Packet p;
+        p.stream=Stream::Imu; p.sequence=seq; p.mode=1; p.generation="counter";
+        p.arrivalNs=p.sourceNs=1000000000+seq*584000;
+        CxwlDepthImuSample s{};
+        s.sequence=seq; s.timestamp_ns=p.sourceNs; s.flags=CXWL_IMU_TIME_VALID;
+        s.tick24=quint32((0x1000000ull + seq*24 - 601*24)&0xffffff);
+        s.gyro_rad_s[0]=.030f; s.gyro_rad_s[1]=-.047f; s.gyro_rad_s[2]=.003f;
+        s.specific_force_m_s2[0]=-9.95f; s.specific_force_m_s2[2]=.5f;
+        p.samples.append(s);
+        return p;
+    };
+    Attitude stable;
+    for (int i=1;i<=600;++i) stable.push(sample(i));
+    check("MOTION_WARM_BIAS_PER_CHIP_AXIS",stable.latest().stationary && stable.latest().valid
+          && stable.bias().length()>.055f);
+    Attitude turned;
+    turned.setMount(QQuaternion::fromAxisAndAngle(0,0,1,57));
+    for (int i=1;i<=600;++i) turned.push(sample(i));
+    check("MOTION_WARM_BIAS_BEFORE_MOUNT_ROTATION",turned.latest().valid);
+    Attitude fast;
+    for (int i=1;i<=600;++i) {
+        auto p=sample(i);
+        p.samples[0].gyro_rad_s[0]=0;
+        p.samples[0].gyro_rad_s[1]=.056f;
+        fast.push(p);
+    }
+    check("MOTION_REJECTS_SINGLE_AXIS_STARTUP_TURN",!fast.latest().valid);
+    auto bad=sample(601);
+    bad.samples[0].flags=CXWL_IMU_TICK_REJECTED; bad.samples[0].timestamp_ns=0;
+    bad.samples[0].tick24=127; // rejected by the SDK
+    auto hold=stable;
+    hold.push(bad);
+    check("MOTION_TICK_NO_FAKE_TIME_OR_SEED",hold.invalidTimes()==1 && !hold.snapshot().valid()
+          && hold.latest().boardNs==stable.latest().boardNs && !hold.at(bad.sourceNs));
+    auto next=sample(602);
+    hold.push(next);
+    check("MOTION_ISOLATED_REJECTION_THROUGH_WRAP",hold.latest().stationary && hold.latest().valid
+          && hold.latest().boardNs==next.sourceNs && hold.isolatedTicks()==1 && !hold.resets()
+          && hold.invalidTimes()==1 && hold.snapshot().sequence==602);
+    auto resets=[&](const Packet &first,const Packet &second) {
+        auto a=stable; a.push(first); a.push(second);
+        return !a.latest().valid && a.resets()==1 && !a.isolatedTicks() && !a.at(stable.latest().boardNs);
+    };
+    auto second=next; second.samples[0].flags=CXWL_IMU_TICK_REJECTED;
+    check("MOTION_REPEATED_REJECT_RESETS",resets(bad,second));
+    auto invalid=bad; invalid.samples[0].flags|=CXWL_IMU_CLOCK_RESET;
+    check("MOTION_REJECT_AND_CLOCK_RESET",resets(invalid,next));
+    second=next; second.samples[0].timestamp_ns+=500000;
+    check("MOTION_REJECT_WITH_WRONG_DURATION",resets(bad,second));
+    second=next; second.samples[0].tick24+=24;
+    check("MOTION_REJECT_WITH_WRONG_COUNTER",resets(bad,second));
+    second=next; ++second.imuEpoch;
+    check("MOTION_REJECT_THEN_EPOCH",resets(bad,second) && resets(bad,sample(603)));
+    second=next; second.samples[0].gyro_rad_s[0]=.4f;
+    invalid=bad; invalid.samples[0].gyro_rad_s[0]=.4f;
+    check("MOTION_REJECT_DURING_MOTION",resets(invalid,next) && resets(bad,second));
+    invalid=bad; invalid.samples[0].accel_raw[1]=32767;
+    check("MOTION_REJECT_AT_RAIL",resets(invalid,next));
+}
+
 void attitude(const Check &check) {
+    noisyRest(check);
+    tickRejection(check);
     Demo demo;
     Session motion(Session::Source::Simulation);
     auto nextImu=[&] {
@@ -210,6 +339,15 @@ void attitude(const Check &check) {
           && !motion.levelAt(p.generation,pose.boardNs) && motion.attitude().resets()==1);
     for (int i=0;i<27;++i) motion.push(nextImu());
     check("MOTION_REACQUIRE_AFTER_GAP",motion.pose().valid);
+    for (int code : {-32768, 32767}) {
+        p=nextImu();
+        p.samples.back().accel_raw[2]=int16_t(code);
+        p.samples.back().specific_force_m_s2[2]=float(code*.000061*9.80665);
+        motion.push(p);
+        check(code<0?"MOTION_RAW_NEGATIVE_RAIL":"MOTION_RAW_POSITIVE_RAIL",
+              !motion.pose().valid && motion.pose().saturated);
+        for (int i=0;i<27;++i) motion.push(nextImu());
+    }
     p=nextImu(); p.samples.back().gyro_rad_s[0]=5;
     motion.push(p);
     check("MOTION_SATURATION_SUSPENDS_POSE",!motion.pose().valid && motion.pose().saturated);
@@ -218,14 +356,263 @@ void attitude(const Check &check) {
     motion.push(p);
     check("MOTION_EPOCH_CHANGE_REQUIRES_REINITIALISATION",!motion.pose().valid);
     Session stale(Session::Source::Camera);
+    int accepted=0;
+    QObject::connect(&stale,&Session::imuBatchAccepted,&stale,[&](const Packet &packet) {
+        if (packet.sequence==p.sequence && packet.samples.size()==24) ++accepted;
+    });
+    CxwlDepthDeviceCapabilities caps{}; caps.size=sizeof(caps);
+    caps.tof_mount_degrees=CXWL_TOF_MOUNT_90; caps.mount_source=CXWL_MOUNT_SOURCE_DEVICE;
+    stale.setDeviceCapabilities(caps);
     stale.push(p); stale.refresh();
+    check("MOTION_LIVE_BATCH_NOT_DUPLICATED",!stale.push(p) && accepted==1);
+    check("MOTION_TOF_ORIENTATION_SEPARATE_FROM_IMU",stale.info().tofMount==90 && !stale.info().calibrated);
     check("MOTION_STALE_LIVE_PACKET_NOT_DISPLAYED",!stale.imuFresh() && !stale.levelAt(p.generation,p.sourceNs));
+#ifndef DCTS_CUSTOMER_BUILD
+    SpatialView projection(&stale);
+    projection.resize(900,540);
+    projection.show();
+    projection.refresh();
+    auto *quality=projection.findChild<QLabel *>("motionQuality");
+    const auto before=stale.captureSerial();
+    caps.tof_mount_degrees=CXWL_TOF_MOUNT_0;
+    stale.setDeviceCapabilities(caps);
+    projection.refresh();
+    check("MOTION_ZERO_MOUNT_EXPLAINS_DISABLED_OVERLAY",quality && quality->text().contains("0°")
+          && quality->text().contains("90°") && stale.captureSerial()!=before && stale.samplesReceived()==24);
+    caps.tof_mount_degrees=CXWL_TOF_MOUNT_90;
+    stale.setDeviceCapabilities(caps);
+    projection.refresh();
+    check("MOTION_MATCHED_MOUNT_CLEARS_WARNING",quality && !quality->text().contains("90°"));
+    projection.hide();
+#endif
+    stale.clearCapture();
+    check("MOTION_NO_PROJECTION_FOR_UNKNOWN_HARDWARE",!stale.info().referenceProjectionAllowed());
+    check("MOTION_TOF_CAPABILITIES_CLEARED",!stale.deviceCapabilities().size
+        && stale.info().tofMount==CXWL_TOF_MOUNT_UNKNOWN);
+}
+
+bool writeFile(const QString &path,const QByteArray &bytes) {
+    QFile file(path);
+    return file.open(QIODevice::WriteOnly) && file.write(bytes)==bytes.size() && file.flush();
+}
+
+#ifndef DCTS_CUSTOMER_BUILD
+void slamFiles(const Check &check,const QString &dir,const Reader *rec,const QString &output) {
+    QTemporaryDir temp(output+"/slam-check-XXXXXX");
+    auto read=[](const QString &file) {
+        QFile f(file);
+        return f.open(QIODevice::ReadOnly)?f.readAll():QByteArray{};
+    };
+    auto data=QJsonDocument::fromJson(read(dir+"/slam.json")).object();
+    const auto method=data["variants"].toArray().at(0);
+    data["variants"]=QJsonArray{method};
+    const auto poses=read(dir+"/hybrid/poses.jsonl");
+    auto map=read(dir+"/hybrid/map.ply");
+    const auto path=temp.filePath("slam.json");
+    SlamResult result;
+    const bool setup=temp.isValid() && !poses.isEmpty() && !map.isEmpty()
+        && QDir(temp.path()).mkdir("hybrid") && writeFile(path,QJsonDocument(data).toJson())
+        && writeFile(temp.filePath("hybrid/poses.jsonl"),poses) && writeFile(temp.filePath("hybrid/map.ply"),map)
+        && result.open(rec,path) && result.paths.size()==1;
+    check("MOTION_SLAM_SINGLE_METHOD",setup);
+    if (!setup) return;
+    auto changed=poses;
+    changed.replace("\"inliers\":","\"inliers\": ");
+    check("MOTION_SLAM_REJECTS_EDITED_POSES",changed!=poses
+          && writeFile(temp.filePath("hybrid/poses.jsonl"),changed) && !result.open(rec,path));
+    const auto end=poses.indexOf('\n');
+    auto first=QJsonDocument::fromJson(poses.left(end)).object();
+    first["tof_seq"]=qint64(9876543210);
+    const auto foreign=QJsonDocument(first).toJson(QJsonDocument::Compact)+poses.mid(end);
+    auto edited=data;
+    auto variant=method.toObject();
+    variant["poses_sha256"]=QString::fromLatin1(QCryptographicHash::hash(foreign,QCryptographicHash::Sha256).toHex());
+    edited["variants"]=QJsonArray{variant};
+    check("MOTION_SLAM_REJECTS_FOREIGN_TOF_DESPITE_HASH",writeFile(temp.filePath("hybrid/poses.jsonl"),foreign)
+          && writeFile(path,QJsonDocument(edited).toJson()) && !result.open(rec,path));
+    map[map.size()-1]^=1;
+    check("MOTION_SLAM_REJECTS_EDITED_PLY",writeFile(path,QJsonDocument(data).toJson())
+          && writeFile(temp.filePath("hybrid/poses.jsonl"),poses)
+          && writeFile(temp.filePath("hybrid/map.ply"),map) && !result.open(rec,path));
+    check("MOTION_SLAM_KEEPS_PRIOR_VIEW_ON_ERROR",result.paths.size()==1 && result.paths.first().located==480
+          && !result.paths.first().points.isEmpty());
+}
+
+void slamWorker(const Check &check,SlamPanel *panel,QComboBox *modes,Player *player,const QString &output) {
+    const auto python=qEnvironmentVariable("CXWL_MOTION_SLAM_WORKER_PYTHON");
+    if (python.isEmpty()) return;
+    QTemporaryDir temp(output+"/slam worker-XXXXXX");
+    auto wait=[&](int ms) {
+        QElapsedTimer timer; timer.start();
+        while (panel->running() && timer.elapsed()<ms) {
+            QApplication::processEvents();
+            QThread::msleep(10);
+        }
+        return !panel->running();
+    };
+    bool started=temp.isValid() && panel->startComparison(python,temp.path());
+    check("MOTION_SLAM_WORKER_EXCLUSIVE",started && player->paused() && panel->running()
+          && !panel->startComparison(python,temp.path()));
+    if (!started) return;
+    wait(500);
+    panel->stop();
+    check("MOTION_SLAM_WORKER_CANCEL",wait(4000) && modes->currentIndex()==3);
+    auto *clock=panel->findChild<QCheckBox *>("motionSlamClock");
+    check("MOTION_SLAM_TIMING_OPT_IN",clock && clock->isEnabled() && !clock->isChecked());
+    if (clock) clock->setChecked(true);
+    const bool complete=panel->startComparison(python,temp.path()) && wait(60000);
+    int published=0;
+    for (const auto &folder:QDir(temp.path()).entryList({"Slam_*"},QDir::Dirs)) {
+        SlamResult result;
+        if (result.open(player->recording(),temp.filePath(folder+"/slam.json"))) {
+            ++published;
+            const auto timing=result.timing["clock_refinement"].toObject();
+            check("MOTION_SLAM_TIMING_PROTECTS_ALIGNED_DEMO",timing["applied_ms"].toInt(1)==0
+                  && timing["reason"]=="no_clear_improvement" && result.paths.first().located==480);
+        }
+    }
+    check("MOTION_SLAM_WORKER_COMPARE_AND_LOAD",complete && published==1
+          && modes->currentIndex()==0 && modes->count()==4 && player->paused());
+    if (!complete) {panel->stop(); wait(4000);}
+}
+#endif
+
+void indexIntegrity(const Check &check,const QString &dir) {
+    const auto file=dir+"/frames.jsonl", header=dir+"/session.json";
+    const auto original=manifest(dir);
+    QFile f(file);
+    if (!f.open(QIODevice::ReadOnly)) { check("MOTION_INDEX_FIXTURE",false); return; }
+    const auto bytes=f.readAll();
+    f.close();
+    const auto open=[&](QJsonObject meta,const QByteArray &index) {
+        Reader reader;
+        QString error;
+        return writeFile(header,QJsonDocument(meta).toJson()) && writeFile(file,index) && reader.open(dir,error);
+    };
+    check("MOTION_INDEX_DIGEST",original["index_sha256"]==QString::fromLatin1(
+          QCryptographicHash::hash(bytes,QCryptographicHash::Sha256).toHex()));
+    auto changed=original;
+    changed["session_epoch"]=original["session_epoch"].toInteger()+1;
+    check("MOTION_REJECT_FOREIGN_SESSION_EPOCH",!open(changed,bytes));
+    changed=original; changed["capture_generation"]="other";
+    check("MOTION_REJECT_FOREIGN_GENERATION",!open(changed,bytes));
+    changed=original; changed["sdk_mode"]=2;
+    check("MOTION_REJECT_FOREIGN_MODE_SAME_GRID",!open(changed,bytes));
+    changed=original; changed["tof_mount_degrees"]=180;
+    check("MOTION_REJECT_UNSUPPORTED_TOF_MOUNT",!open(changed,bytes));
+    changed["tof_mount_degrees"]=0;
+    check("MOTION_REJECT_CHANGED_TOF_MOUNT",!open(changed,bytes));
+    changed=original; changed["hardware_synchronized"]=true;
+    check("MOTION_REJECT_WRONG_CLOCK_CONTRACT",!open(changed,bytes));
+    changed=original; changed["status"]="gaps";
+    check("MOTION_REJECT_FALSE_GAP_TRAILER",!open(changed,bytes));
+    auto lines=bytes.split('\n');
+    auto first=QJsonDocument::fromJson(lines[0]).object();
+    const auto line=[](QJsonObject entry){return QJsonDocument(entry).toJson(QJsonDocument::Compact);};
+    auto zero=first; zero["tof_mount_degrees"]=0;
+    lines[0]=line(zero);
+    const auto rawIndex=lines.join('\n');
+    changed=original; changed["tof_mount_degrees"]=0;
+    changed["index_sha256"]=QString::fromLatin1(QCryptographicHash::hash(rawIndex,QCryptographicHash::Sha256).toHex());
+    check("MOTION_RAW_PLAYBACK_WITHOUT_REFERENCE_ALIGNMENT",open(changed,rawIndex));
+    auto other=first; other["source_ns"]=first["source_ns"].toInteger()+1;
+    lines[0]=line(other);
+    check("MOTION_REJECT_EDITED_INDEX_CLOCK",!open(original,lines.join('\n')));
+    // Schema 1 recordings predating index binding remain readable. Validate
+    // their sequence, clock and gap information even without a digest.
+    changed=original; changed.remove("index_sha256");
+    check("MOTION_REJECT_PARTIAL_INDEX_BINDING",!open(changed,bytes));
+    changed.remove("tof_mount_degrees");
+    for (const auto key:{"session_epoch","capture_generation","sdk_mode","simulated","host_start_ns","tof_mount_degrees"}) first.remove(key);
+    lines[0]=line(first);
+    check("MOTION_LEGACY_INDEX_REPLAY",open(changed,lines.join('\n')));
+    for (int i=1;i<lines.size()-1;++i) {
+        auto e=QJsonDocument::fromJson(lines[i]).object();
+        if (e["stream"]!=first["stream"]) continue;
+        auto bad=e; bad["source_ns"]=first["source_ns"].toInteger()-1;
+        lines[i]=line(bad);
+        check("MOTION_REJECT_LEGACY_BACKWARDS_SOURCE_CLOCK",!open(changed,lines.join('\n')));
+        // Shift every remaining event on this stream to make a genuine gap.
+        for (int j=i;j<lines.size()-1;++j) {
+            auto row=QJsonDocument::fromJson(lines[j]).object();
+            if (row["stream"]!=first["stream"]) continue;
+            row["seq"]=row["seq"].toInteger()+1;
+            lines[j]=line(row);
+        }
+        check("MOTION_REJECT_LEGACY_UNDECLARED_GAP",!open(changed,lines.join('\n')));
+        break;
+    }
+    check("MOTION_RESTORE_INTACT_INDEX",open(original,bytes));
+#ifndef DCTS_CUSTOMER_BUILD
+    QTemporaryDir labDir(dir+"/analysis-XXXXXX");
+    Reader reader;
+    QString error;
+    if (!labDir.isValid() || !reader.open(dir,error)) { check("MOTION_ANALYSIS_FIXTURE",false); return; }
+    const auto row=QByteArrayLiteral("{\"index\":0,\"elapsed_ns\":1,\"regions\":[],\"detections\":[],\"depth_keyframe\":0}\n");
+    QJsonObject summary{{"format","cxwl-motion-lab"},{"schema",1},{"status","complete"},{"frames",1},
+        {"session_sha256",QString::fromLatin1(reader.sessionHash())},{"source_simulated",true},
+        {"source_gaps",false},{"hardware_synchronized",false},
+        {"index_sha256",QString::fromLatin1(QCryptographicHash::hash(row,QCryptographicHash::Sha256).toHex())}};
+    const auto load=[&](const QByteArray &entry,const QByteArray &expected) {
+        Analysis analysis;
+        const auto manifest=labDir.filePath("analysis.json");
+        return writeFile(manifest,QJsonDocument(summary).toJson()) && writeFile(labDir.filePath("frames.jsonl"),entry)
+            && analysis.open(header,manifest,expected);
+    };
+    check("MOTION_ANALYSIS_BOUND_INDEX",load(row,reader.sessionHash()));
+    check("MOTION_ANALYSIS_REJECTS_CHANGED_SESSION_AT_SAME_PATH",!load(row,"different"));
+    check("MOTION_ANALYSIS_REJECTS_EDITED_INDEX",!load(QByteArray(row).replace(":1,",":2,"),reader.sessionHash()));
+    summary.remove("index_sha256");
+    check("MOTION_ANALYSIS_LEGACY_SCHEMA1",load(row,reader.sessionHash()));
+    summary["source_simulated"]=false;
+    check("MOTION_ANALYSIS_REFUSES_FALSE_SOURCE_LABEL",!load(row,reader.sessionHash()));
+#endif
+}
+
+void jpegOrdering(const Check &check,const QString &path) {
+    Demo demo;
+    auto first=demo.next();
+    Recorder writer;
+    RecordingInfo info;
+    info.simulated=true;
+    info.generation=first.generation; info.mode=first.mode; info.epoch=first.sessionEpoch;
+    QString error;
+    QVector<Packet> batch;
+    int frames=0;
+    // Alternate textured and flat frames to vary encode cost. A distinct
+    // luminance patch identifies each payload independently of its index.
+    for (auto p=first;frames<16;p=demo.next()) {
+        if (p.stream==Stream::Rgb) {
+            p.rgb=p.rgb.scaled(1280,720).convertToFormat(QImage::Format_RGB888);
+            if (frames%2) p.rgb.fill(Qt::black);
+            QPainter paint(&p.rgb);
+            const int v=15*frames++;
+            paint.fillRect(0,0,96,96,QColor(v,v,v));
+        }
+        batch.append(p);
+    }
+    bool ok=writer.start(path,info,error);
+    for (const auto &p:batch) ok=ok && writer.submit(p);
+    writer.stop(); writer.join();
+    Reader reader;
+    ok=ok && writer.error().isEmpty() && reader.open(writer.directory(),error)
+        && !reader.info().lossless && !reader.info().gaps && reader.size()==batch.size();
+    int decoded=0;
+    for (int i=0;ok && i<batch.size();++i) {
+        Packet p;
+        ok=reader.read(i,p,error) && p.sequence==batch[i].sequence && p.stream==batch[i].stream
+            && p.arrivalNs==batch[i].arrivalNs && p.sourceNs==batch[i].sourceNs;
+        if (ok && p.stream==Stream::Rgb)
+            ok=std::abs(qGray(p.rgb.pixel(48,48))-15*decoded++)<=2;
+    }
+    check("MOTION_JPEG_DRAIN_PRESERVES_PAYLOAD_AND_INDEX_ORDER",ok && decoded==frames);
 }
 
 void recording(const Check &check,const QString &path) {
     QTemporaryDir temp(QFileInfo(path).absolutePath()+"/motion-XXXXXX");
     check("MOTION_RECORDING_TEMPORARY_FOLDER",temp.isValid());
     if (!temp.isValid()) return;
+    jpegOrdering(check,temp.path());
     Session s(Session::Source::Simulation);
     QString error;
     check("MOTION_NOT_READY_CANNOT_CREATE_RECORDING",!s.startRecording(temp.path(),false,error) && !error.isEmpty());
@@ -261,6 +648,7 @@ void recording(const Check &check,const QString &path) {
     check("MOTION_SNAPSHOT_SEEDS_MIDSTREAM_PLAYBACK",opened && reader.info().initial.valid()
           && reader.info().initial.boardNs==seed.boardNs && rotationError(reader.info().initial.orientation,seed.orientation)<.001);
     reader.close();
+    indexIntegrity(check,dir);
     QFile imu(dir+"/imu.bin");
     const bool truncate=imu.open(QIODevice::ReadWrite) && imu.resize(imu.size()-1);
     imu.close();
@@ -293,6 +681,43 @@ void recording(const Check &check,const QString &path) {
     const bool rejected=!rec.submit(changed);
     rec.join();
     check("MOTION_REFUSE_CAPTURE_CHANGE_DURING_RECORDING",rejected && !rec.error().isEmpty());
+    for (const auto &fault : QStringList{"CLEAR","RECONNECT","FAULT","IMU_TIMEOUT","RGB_TIMEOUT","TOF_TIMEOUT"}) {
+        Session interrupted(Session::Source::Simulation);
+        Demo source;
+        while (source.nextNs()<=100000000) interrupted.push(source.next());
+        bool ok=interrupted.startRecording(temp.path(),true,error);
+        while (source.nextNs()<=200000000) ok=interrupted.push(source.next()) && ok;
+        if (fault=="CLEAR") interrupted.clearCapture();
+        else if (fault=="RECONNECT") {
+            auto next=source.next(); ++next.sessionEpoch;
+            next.generation="reconnected";
+            ok=interrupted.push(next) && ok;
+        } else if (fault=="FAULT") {
+            CxwlDepthMotionStatus status{};
+            status.session_epoch=interrupted.info().epoch;
+            status.state=CXWL_MOTION_FAULT;
+            interrupted.setStatus(status);
+        } else {
+            const auto missing=fault=="IMU_TIMEOUT"?Stream::Imu:(fault=="RGB_TIMEOUT"?Stream::Rgb:Stream::Tof);
+            // No refresh timer runs here. Arrivals on the remaining streams
+            // must end the recording even while the event loop is busy.
+            while (source.nextNs()<=750000000 && interrupted.recorder().writing()) {
+                auto p=source.next();
+                if (p.stream!=missing) ok=interrupted.push(p) && ok;
+            }
+            ok=ok && (missing==Stream::Imu
+                ? (!interrupted.imuFresh() && interrupted.imagesFresh())
+                : (interrupted.imuFresh() && !interrupted.imagesFresh()));
+        }
+        const auto &writer=interrupted.recorder();
+        const bool done=ok && !writer.writing() && drain(interrupted);
+        const auto report=manifest(writer.directory());
+        check(QString("MOTION_ABORT_DRAINS_AS_INCOMPLETE_%1").arg(fault),
+              done && report["status"]=="incomplete" && !writer.error().isEmpty()
+              && !report["error"].toString().isEmpty() && report["rgb_count"].toInt()>0
+              && report["imu_count"].toInt()>0 && report["tof_count"].toInt()>0
+              && !reader.open(writer.directory(),error));
+    }
 }
 bool waitForSeek(Player *player) {
     QElapsedTimer timeout; timeout.start();
@@ -303,6 +728,98 @@ bool waitForSeek(Player *player) {
     QApplication::processEvents();
     return !player->seeking();
 }
+void playbackGap(const Check &check,const QString &path) {
+    QTemporaryDir temp(QFileInfo(path).absolutePath()+"/motion-gap-XXXXXX");
+    Recorder writer;
+    Demo demo;
+    QString error;
+    const auto rgb=demo.next();
+    RecordingInfo info;
+    info.simulated=info.calibrated=info.lossless=true;
+    info.generation=rgb.generation; info.mode=rgb.mode; info.epoch=rgb.sessionEpoch;
+    if (!temp.isValid() || !writer.start(temp.path(),info,error)) {
+        check("MOTION_GAP_FIXTURE",false); return;
+    }
+    auto first=rgb; first.rgb=rgb.rgb.scaled(160,90);
+    bool ok=writer.submit(first);
+    while (demo.nextNs()<=1650000000) {
+        auto p=demo.next();
+        const auto elapsed=p.arrivalNs-rgb.arrivalNs;
+        if (elapsed>500000000 && elapsed<(p.stream==Stream::Imu?1200000000:1100000000)) continue;
+        if (p.stream==Stream::Rgb) p.rgb=p.rgb.scaled(160,90);
+        ok=writer.submit(p) && ok;
+    }
+    writer.stop(); writer.join();
+    Session session(Session::Source::Simulation);
+    Player player(&session);
+    ok=ok && writer.error().isEmpty() && player.open(writer.directory(),error);
+    check("MOTION_GAP_FIXTURE",ok && session.info().gaps);
+    if (!ok) return;
+    player.pause(true);
+    const auto at=[&](qint64 ns) {
+        player.seek(ns);
+        return waitForSeek(&player) && player.paused() && player.positionNs()==ns;
+    };
+    const bool ready=at(500000000) && session.pose().valid;
+    auto foreign=rgb;
+    ++foreign.sessionEpoch;
+    check("MOTION_REPLAY_CANNOT_SWITCH_CAPTURE",!session.push(foreign) && session.info().epoch==info.epoch);
+    QThread::msleep(270);
+    session.refresh();
+    check("MOTION_PAUSED_REPLAY_HOLDS_SENSOR_TIME",ready && session.imuFresh() && session.imagesFresh());
+    check("MOTION_SEEK_INTO_IMU_GAP_EXPIRES_LEVEL_ONLY",at(800000000) && !session.imuFresh()
+          && !session.pose().valid && session.imagesFresh()
+          && !session.levelAt(info.generation,session.depth().sourceNs));
+    check("MOTION_TIMEOUT_COUNTS_A_SINGLE_POSE_RESET",session.attitude().resets()==1);
+    check("MOTION_SEEK_INTO_IMAGE_GAP",at(1000000000) && !session.imagesFresh());
+    check("MOTION_IMAGES_RETURN_BEFORE_IMU",at(1150000000) && session.imagesFresh() && !session.imuFresh());
+    check("MOTION_REACQUIRE_REQUIRES_REST",at(1250000000) && session.imuFresh() && !session.pose().valid
+          && session.attitude().resets()==1);
+    check("MOTION_BACKWARD_SEEK_RECOVERS_FRESH_POSE",at(500000000) && session.imuFresh() && session.pose().valid
+          && session.attitude().resets()==0);
+    player.pause(false);
+    QElapsedTimer wait; wait.start();
+    while (player.positionNs()<800000000 && wait.elapsed()<1000) {
+        QApplication::processEvents();
+        QThread::msleep(2);
+    }
+    player.pause(true);
+    check("MOTION_TIMED_REPLAY_ADVANCES_WITHOUT_PACKETS",player.positionNs()>=800000000
+          && player.positionNs()<1000000000 && !session.imuFresh() && !session.pose().valid
+          && session.imagesFresh());
+}
+#ifndef DCTS_CUSTOMER_BUILD
+void cameraBody(const Check &check) {
+    // Direct orthogonal views exercise occlusion, not just resource presence.
+    CameraBody model;
+    const auto render=[&](QVector3D eye) {
+        QImage frame(360,360,QImage::Format_ARGB32_Premultiplied);
+        frame.fill(Qt::transparent);
+        QMatrix4x4 view;
+        view.lookAt(eye,{0,0,0},{0,-1,0});
+        QPainter painter(&frame);
+        model.paint(painter,{180,180},360./39.,view);
+        painter.end();
+        return frame;
+    };
+    const auto front=render({0,0,95});
+    const auto cached=render({0,0,95});
+    const auto side=render({95,0,0});
+    const auto back=render({0,0,-95});
+    // Project the window centres (6.58 and -3.77 mm) from the STEP cover.
+    const auto left=front.pixel(113,180), right=front.pixel(218,180);
+    check("MOTION_MICRORGBD_BOTH_FRONT_WINDOWS",qAlpha(left)==255 && qAlpha(right)==255
+          && qBlue(left)-qRed(left)>35 && qBlue(right)-qGreen(right)>20);
+    check("MOTION_MICRORGBD_CONNECTOR_AND_MOUNTING_HOLES",
+          qGray(side.pixel(157,180))>40 && qGray(side.pixel(128,180))<30
+          && qGray(side.pixel(128,98))<30 && qGray(side.pixel(128,262))<30);
+    check("MOTION_MICRORGBD_BACK_OCCLUDES_WINDOWS",qGray(back.pixel(247,180))>45
+          && qGray(back.pixel(142,180))>45 && qAlpha(back.pixel(180,180))==255);
+    check("MOTION_MICRORGBD_POSE_CACHE_AND_RETURN",front==cached && front!=back && front!=side
+          && front==render({0,0,95}) && qAlpha(front.pixel(10,10))==0);
+}
+#endif
+
 void demoAndReplay(const Check &check,LanguageManager &language,const QString &path) {
     const auto original=language.language();
     language.setLanguage(LanguageManager::Language::English,false);
@@ -448,7 +965,14 @@ void demoAndReplay(const Check &check,LanguageManager &language,const QString &p
 #ifndef DCTS_CUSTOMER_BUILD
     auto *review=w.findChild<Review *>();
     auto *selector=w.findChild<QComboBox *>("motionReviewMode");
-    check("MOTION_OFFLINE_ANALYSIS_TAB",review && tabs->count()==4 && selector && selector->count()==4);
+    check("MOTION_OFFLINE_ANALYSIS_TAB",review && tabs->count()==5 && selector && selector->count()==4);
+    auto *slam=w.findChild<SlamPanel *>();
+    auto *modes=w.findChild<QComboBox *>("motionSlamMode");
+    auto *views=w.findChild<QComboBox *>("motionSlamView");
+    auto *events=w.findChild<QComboBox *>("motionSlamEvents");
+    auto *clock=w.findChild<QCheckBox *>("motionSlamClock");
+    check("MOTION_OFFLINE_SLAM_TAB",slam && modes && views && events && clock && views->count()==3
+          && tabs->tabText(4)==QStringLiteral("视觉惯性 SLAM") && !slam->running());
     auto result=qEnvironmentVariable("CXWL_MOTION_REVIEW_DIR");
     auto source=qEnvironmentVariable("CXWL_MOTION_RECORDING_DIR");
     if (!result.isEmpty() || !source.isEmpty()) {
@@ -477,6 +1001,172 @@ void demoAndReplay(const Check &check,LanguageManager &language,const QString &p
             check("MOTION_LAB_COMPACT_LAYOUT",image("lab-compact-zh") && w.width()<801 && w.height()<590);
         } else check("MOTION_LOAD_ATTACHED_ANALYSIS",false);
     }
+    const auto slamDir=qEnvironmentVariable("CXWL_MOTION_SLAM_DIR");
+    if (!slamDir.isEmpty()) {
+        const auto manifest=QDir(slamDir).filePath("slam.json");
+        SlamResult model;
+        Reader other;
+        check("MOTION_SLAM_REJECTS_DIFFERENT_RECORDING",other.open(root,error) && !model.open(&other,manifest));
+        const bool ok=slam && modes && views && w.play(source);
+        if (ok) {
+            player->pause(true); player->seek(6000000000);
+            w.resize(1090,750);
+        }
+        const bool loaded=ok && waitForSeek(player) && w.openSlam(manifest) && modes->count()==4
+            && model.open(player->recording(),manifest) && model.paths.size()==4;
+        check("MOTION_SLAM_LOAD_FOUR_METHODS",loaded);
+        if (loaded) {
+            const auto &fused=model.paths[0], &vio=model.paths[1];
+            check("MOTION_SLAM_MATCHED_FRAMES",fused.poses.size()==480 && fused.located==480 && fused.loops>=1
+                  && vio.located>=475 && model.nearest(6000000000)>=0 && model.nearest(18000000000)==-1);
+            check("MOTION_SLAM_NATIVE_AND_ESTIMATED_SEPARATE",fused.mapKind=="native" && fused.vertices>5000
+                  && vio.mapKind=="visual" && vio.vertices>=50 && !vio.points.isEmpty());
+            check("MOTION_SLAM_SCREEN_TRAJECTORY",image("slam-route-zh"));
+            auto jump=[&](const QString &label,const QString &state) {
+                if (!events || !events->isEnabled()) return false;
+                const int event=events->findText(label,Qt::MatchContains);
+                if (event<0) return false;
+                const auto time=events->itemData(event).toLongLong();
+                events->setCurrentIndex(event);
+                events->activated(event);
+                if (!waitForSeek(player) || !player->paused() || player->positionNs()!=time) return false;
+                const auto i=model.nearest(time);
+                return i>=0 && model.paths[modes->currentIndex()].poses[i].state==state
+                    && events->currentIndex()==-1;
+            };
+            check("MOTION_SLAM_JUMP_TO_LOOP",jump(QStringLiteral("回环"),"loop"));
+            player->seek(6000000000);
+            check("MOTION_SLAM_RETURN_TO_POSITION",waitForSeek(player));
+            views->setCurrentIndex(1);
+            check("MOTION_SLAM_SCREEN_CLOUD",image("slam-map-zh"));
+            auto *scene=slam->findChild<QWidget *>("motionSlamCanvas");
+            if (scene) {
+                const QPoint point(scene->width()-100,150);
+                QMouseEvent click(QEvent::MouseButtonPress,point,scene->mapToGlobal(point),
+                                  Qt::LeftButton,Qt::LeftButton,Qt::NoModifier);
+                QApplication::sendEvent(scene,&click);
+            }
+            check("MOTION_SLAM_LEGEND_SELECTS_MODE",scene && modes->currentIndex()==1);
+            modes->setCurrentIndex(1);
+            check("MOTION_SLAM_SCREEN_LANDMARKS",image("slam-vio-zh"));
+            modes->setCurrentIndex(3); views->setCurrentIndex(2);
+            check("MOTION_SLAM_SCREEN_OVERLAY",image("slam-overlay-zh"));
+            language.setLanguage(LanguageManager::Language::English,false);
+            w.resize(760,550);
+            check("MOTION_SLAM_COMPACT_EN",image("slam-compact-en") && tabs->tabText(4)=="Visual-inertial SLAM"
+                  && w.width()<801 && w.height()<590);
+            const auto *heading=w.findChild<QLabel *>("motionSource");
+            const auto *open=w.findChild<QPushButton *>("motionOpen");
+            check("MOTION_SLAM_COMPACT_CONTROLS",open && heading
+                  && open->geometry().right()<w.width() && open->width()>=open->fontMetrics().horizontalAdvance(open->text())
+                  && heading->width()>=heading->fontMetrics().horizontalAdvance(heading->text()));
+            language.setLanguage(LanguageManager::Language::SimplifiedChinese,false);
+            check("MOTION_SLAM_COMPACT_ZH",image("slam-compact-zh") && w.width()<801 && w.height()<590);
+            slamFiles(check,slamDir,player->recording(),current);
+            slamWorker(check,slam,modes,player,current);
+            player->demo(); player->pause(true);
+            QApplication::processEvents();
+            check("MOTION_SLAM_NO_STALE_SOURCE",modes->count()==0 && events && !events->count() && clock && !clock->isChecked()
+                  && !slam->running() && !w.openSlam(manifest));
+            const auto cases=qEnvironmentVariable("CXWL_MOTION_SLAM_CASES_DIR");
+            if (!cases.isEmpty()) {
+                // Load through the same immediate play/open path as the offline launcher.
+                w.resize(1090,750);
+                views->setCurrentIndex(0);
+                for (const QString &name:QStringList{"blackout","other_scene","imu_drift","tof_drift",
+                                                     "depth_burst","depth_jump","no_mount","calibrated"}) {
+                    const QDir results(cases+"/"+name+"-results");
+                    const auto folders=results.entryList({"Slam_*"},QDir::Dirs);
+                    const QString file=folders.size()==1?results.filePath(folders.first()+"/slam.json"):QString();
+                    bool opened=!file.isEmpty() && w.play(cases+"/"+name+"/session.json") && w.openSlam(file)
+                        && model.open(player->recording(),file) && !model.paths.isEmpty();
+                    check("MOTION_SLAM_REPLAY_"+name,opened);
+                    if (!opened) continue;
+                    const auto &track=model.paths.first();
+                    if (name=="blackout" || name=="other_scene") {
+                        const bool recovery=name=="blackout";
+                        player->pause(true);
+                        player->seek(recovery?6500000000LL:9000000000LL);
+                        const bool positioned=waitForSeek(player);
+                        const auto i=model.nearest(player->positionNs());
+                        check("MOTION_SLAM_MAP_"+name,positioned && i>=0
+                              && track.recovered==(recovery?1:0) && track.components==(recovery?1:2)
+                              && (recovery?!track.poses[i].valid():track.poses[i].component==2)
+                              && image("slam-"+name+"-zh"));
+                        if (recovery) {
+                            check("MOTION_SLAM_JUMP_TO_LOSS",jump(QStringLiteral("跟踪丢失"),"lost"));
+                            check("MOTION_SLAM_JUMP_TO_RECOVERY",jump(QStringLiteral("重定位"),"relocalization"));
+                        }
+                    } else if (name=="imu_drift" || name=="tof_drift") {
+                        const bool badImu=name=="imu_drift";
+                        const auto reason=model.timing[badImu?"imu":"depth"].toObject()["reason"].toString();
+                        const auto *notice=slam->findChild<QLabel *>("motionSlamMessage");
+                        check("MOTION_SLAM_CLOCK_"+name,notice && notice->text().contains(QStringLiteral("时间戳"))
+                              && reason=="unstable_clock" && model.paths.size()==4
+                              && model.paths[badImu?1:3].located==0 && track.located>=475);
+                    }
+                }
+            }
+            const auto recovery=qEnvironmentVariable("CXWL_MOTION_SLAM_RECOVERY_DIR");
+            if (!recovery.isEmpty()) {
+                for (const QString &name:QStringList{"blank","hand"}) {
+                    const QDir folder(recovery+"/"+name+"-results");
+                    const auto dirs=folder.entryList({"Slam_*"},QDir::Dirs);
+                    const QString file=dirs.size()==1?folder.filePath(dirs.first()+"/slam.json"):QString();
+                    const bool opened=!file.isEmpty() && w.play(recovery+"/"+name+"/session.json")
+                        && w.openSlam(file) && model.open(player->recording(),file) && model.paths.size()==4;
+                    check("MOTION_SLAM_RECOVERY_"+name,opened);
+                    if (!opened) continue;
+                    player->pause(true);
+                    if (name=="blank") {
+                        check("MOTION_SLAM_TWO_BLANKS",model.paths[0].recovered==2
+                              && jump(QStringLiteral("重定位"),"relocalization") && image("slam-return-zh"));
+                    } else {
+                        views->setCurrentIndex(1);
+                        player->seek(6830000000LL);
+                        const auto *notice=slam->findChild<QLabel *>("motionSlamMessage");
+                        check("MOTION_SLAM_HAND_OCCLUSION",waitForSeek(player) && notice
+                              && notice->text().contains(QStringLiteral("遮挡"))
+                              && model.paths[0].located==480 && model.paths[0].components==1
+                              && image("slam-occlusion-zh"));
+                        modes->setCurrentIndex(3);
+                        check("MOTION_SLAM_HAND_DEPTH_GAP",jump(QStringLiteral("跟踪丢失"),"lost")
+                              && image("slam-occlusion-depth-zh"));
+                    }
+                }
+            }
+            const auto turns=qEnvironmentVariable("CXWL_MOTION_SLAM_TURNS_DIR");
+            if (!turns.isEmpty()) {
+                const QDir reports(turns+"/turns-results");
+                const auto dirs=reports.entryList({"Slam_*"},QDir::Dirs);
+                const auto file=dirs.size()==1?reports.filePath(dirs.first()+"/slam.json"):QString();
+                const bool opened=!file.isEmpty() && w.play(turns+"/turns/session.json") && w.openSlam(file)
+                    && model.open(player->recording(),file) && model.paths.size()==4;
+                check("MOTION_SLAM_FAST_TURN_REPLAY",opened);
+                if (opened) {
+                    player->pause(true);
+                    views->setCurrentIndex(2);
+                    modes->setCurrentIndex(2);
+                    check("MOTION_SLAM_FAST_TURN_GYRO",model.paths[2].mode=="gyro_depth"
+                          && model.paths[2].located==480 && model.paths[2].components==1
+                          && model.paths[2].recovered==0 && jump(QStringLiteral("回环"),"loop")
+                          && image("slam-turn-zh"));
+                    const auto timing=qEnvironmentVariable("CXWL_MOTION_SLAM_TIMING_DIR");
+                    if (!timing.isEmpty()) {
+                        const QDir root(timing);
+                        const auto list=root.entryList({"Slam_*"},QDir::Dirs);
+                        const auto path=list.size()==1?root.filePath(list.first()+"/slam.json"):QString();
+                        const auto *notice=slam->findChild<QLabel *>("motionSlamMessage");
+                        check("MOTION_SLAM_TIMING_SHIFTED_REPLAY",!path.isEmpty() && w.openSlam(path)
+                              && model.open(player->recording(),path) && model.paths.size()==4
+                              && model.paths[1].located>=475 && notice && notice->text().contains(QStringLiteral("毫秒"))
+                              && model.timing["clock_refinement"].toObject()["applied_ms"].toInt()<=-30
+                              && image("slam-timing-zh"));
+                    }
+                }
+            }
+        }
+    }
 #endif
     w.close();
     language.setLanguage(original,false); QApplication::processEvents();
@@ -487,12 +1177,19 @@ void runMotionTests(SensorMainWindow &window,LanguageManager &language,const QSt
     auto *display=window.findChild<QAction *>("motionDisplayAction");
     auto *record=window.findChild<QAction *>("motionRecordingAction");
     if (AppEdition::Customer) {
-        check("MOTION_CUSTOMER_RETAINS_RESTRICTED_MENUS",!display && !record); return;
+        check("MOTION_CUSTOMER_RETAINS_RESTRICTED_MENUS",!display && !record);
+        check("MOTION_CUSTOMER_OMITS_CAMERA_ASSETS",!QDir(":/motion/microrgbd").exists());
+        check("MOTION_CUSTOMER_NO_LEVEL_OR_IMU_REQUEST",!window.findChild<QCheckBox *>("rvPointCloudAutoLevel")
+              && !window.session()->depthSdk()->motionRequested());
+        return;
     }
     check("MOTION_OFFLINE_GUARD",qEnvironmentVariable("RV_TEST_OFFLINE_ONLY")=="1");
     if (qEnvironmentVariable("RV_TEST_OFFLINE_ONLY")!="1") return;
-    check("MOTION_SDK_VERSION_320",QString::fromLatin1(CXWL_DEPTH_VERSION)=="3.2.0");
-    startup(check); data(check); attitude(check); recording(check,path);
+    check("MOTION_SDK_VERSION_330",QString::fromLatin1(CXWL_DEPTH_VERSION)=="3.3.0");
+#ifndef DCTS_CUSTOMER_BUILD
+    cameraBody(check);
+#endif
+    startup(check); data(check); attitude(check); recording(check,path); playbackGap(check,path);
     if (display) display->trigger();
     QApplication::processEvents();
     auto *view=window.findChild<Motion::Window *>("motionWindow");

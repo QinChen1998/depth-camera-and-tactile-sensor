@@ -20,6 +20,11 @@ struct RecordingInfo {
     QQuaternion mount;
     AttitudeSeed initial;
     bool gaps=false;
+    int tofMount=CXWL_TOF_MOUNT_UNKNOWN;
+    bool referenceProjectionAllowed() const {
+        // The demo uses this exact rig. A physical camera needs a known mount.
+        return tofMount==CXWL_TOF_MOUNT_90 || (simulated && tofMount==CXWL_TOF_MOUNT_UNKNOWN);
+    }
     bool accepts(const Packet &p) const {
         return p.sessionEpoch == epoch && p.generation == generation && p.mode == mode;
     }
@@ -62,11 +67,13 @@ public:
     bool open(const QString &fileOrDirectory, QString &error);
     void close();
     const RecordingInfo &info() const { return m_info; }
+    const QByteArray &sessionHash() const { return m_sessionHash; }
     qsizetype size() const { return m_index.size(); }
     quint64 sequence(qsizetype index) const { return m_index.at(index).sequence; }
     Stream stream(qsizetype index) const { return m_index.at(index).stream; }
     qint64 elapsed(qsizetype index) const { return m_index.at(index).elapsedNs; }
     qint64 duration() const { return m_index.isEmpty() ? 0 : m_index.back().elapsedNs; }
+    qint64 startNs() const { return m_start; }
     bool read(qsizetype index, Packet &packet, QString &error);
 private:
     struct Entry {
@@ -78,6 +85,7 @@ private:
     };
     RecordingInfo m_info;
     QVector<Entry> m_index;
+    QByteArray m_sessionHash;
     std::array<QFile,3> m_files;
     qint64 m_start = 0;
     QSize m_rgbSize;

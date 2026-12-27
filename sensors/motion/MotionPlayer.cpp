@@ -255,6 +255,7 @@ void Player::seek(qint64 ns) {
     ns=std::clamp(ns,qint64(0),durationNs());
     m_resume=!paused();
     rewind();
+    m_seekTarget=ns;
     qsizetype lo=0,hi=m_reader->size();
     while (lo<hi) {
         const auto mid=lo+(hi-lo)/2;
@@ -288,7 +289,8 @@ void Player::seekChunk() {
         }
     }
     if (m_cursor<m_stopAt) return;
-    m_position=m_reader->elapsed(m_stopAt-1);
+    m_position=m_seekTarget;
+    m_session->advanceTime(m_reader->startNs()+m_position);
     m_seekTimer.stop();
     m_session->refresh();
     if (m_resume && !ended()) pause(false);
@@ -296,9 +298,15 @@ void Player::seekChunk() {
 }
 void Player::tick() {
     const auto start=m_clock.nsecsElapsed();
-    const auto until=m_start+start;
+    const auto until=m_start+(m_reader?std::min(start,durationNs()-m_start):start);
     for (int events=0;events<20 && !ended() && m_clock.nsecsElapsed()-start<8000000;++events) {
         if ((m_reader?m_reader->elapsed(m_cursor):m_demo.nextNs())>until || !step()) break;
+    }
+    // Advance through empty intervals, but never past an event still queued
+    // by the per-tick decoding budget.
+    if (m_reader && !ended() && m_reader->elapsed(m_cursor)>until) {
+        m_position=until;
+        m_session->advanceTime(m_reader->startNs()+until);
     }
 }
 } // namespace Motion

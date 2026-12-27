@@ -184,7 +184,8 @@ void Review::launch() {
         m_cancel=true; m_process->kill(); return;
     }
     const auto script=scriptPath();
-    if (m_source.isEmpty() || script.isEmpty()) return;
+    if (m_source.isEmpty() || script.isEmpty() || !m_player->recording()
+        || !m_player->recording()->info().referenceProjectionAllowed()) return;
     QString python=qEnvironmentVariable("DCTS_MOTION_PYTHON");
     if (python.isEmpty()) python=QStandardPaths::findExecutable("python.exe");
     if (!QFileInfo(python).isFile()) {
@@ -205,11 +206,13 @@ void Review::launch() {
 }
 
 bool Review::load(const QString &path) {
-    if (!m_analysis.open(m_player->sourceFile(),path)) {
+    if (!m_player->recording() || !m_player->recording()->info().referenceProjectionAllowed()
+        || !m_analysis.open(m_player->sourceFile(),path,m_player->sessionHash())) {
         feedback(tr("These results are invalid or belong to a different recording."));
         return false;
     }
     m_source=m_player->sourceFile();
+    m_sessionHash=m_player->sessionHash();
     m_index=-2; m_buffer->setEntries({}); m_mapLoaded=false;
     m_canvas->resetView();
     const auto &summary=m_analysis.summary();
@@ -225,22 +228,25 @@ bool Review::load(const QString &path) {
 }
 void Review::refresh() {
     if (!isVisible()) return;
-    if (m_source!=m_player->sourceFile()) {
+    if (m_source!=m_player->sourceFile() || m_sessionHash!=m_player->sessionHash()) {
         m_source=m_player->sourceFile();
+        m_sessionHash=m_player->sessionHash();
         m_contact.close(); m_analysis={}; m_buffer->setEntries({});
         m_mapLoaded=false; m_index=-2; m_row={};
         if (!running()) feedback({});
     }
-    const bool available=!m_source.isEmpty(), busy=running();
+    const bool hasFile=!m_source.isEmpty() && m_player->recording();
+    const bool available=hasFile && m_player->recording()->info().referenceProjectionAllowed(), busy=running();
     m_run->setText(busy?tr("Cancel analysis"):tr("Analyse…"));
     m_run->setEnabled(busy || (available && !m_player->seeking() && !scriptPath().isEmpty()));
     m_load->setEnabled(available && !busy);
-    m_glove->setEnabled(available); m_detect->setEnabled(!busy); m_marker->setEnabled(!busy);
+    m_glove->setEnabled(hasFile); m_detect->setEnabled(available && !busy); m_marker->setEnabled(available && !busy);
     m_selector->setEnabled(m_analysis.loaded());
     if (!m_analysis.loaded()) {
         m_stack->setCurrentWidget(m_preview);
         m_preview->setFrame({});
-        m_hint->setText(!available?tr("Open a recorded session.json first. The offline demo can also be recorded."):
+        m_hint->setText(!hasFile?tr("Open a recorded session.json first. The offline demo can also be recorded."):
+            !available?tr("No matching ToF calibration. Use RGB + IMU in the SLAM tab.") :
             tr("Analyse a 48 × 32 recording or open its analysis.json. The original data stays unchanged."));
         m_info->setText(tr("Experimental · camera coordinates only. Verify alignment and object identity before interpreting the results."));
     } else {

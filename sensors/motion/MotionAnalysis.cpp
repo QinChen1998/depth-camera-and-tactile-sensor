@@ -19,31 +19,44 @@ QImage image(const QString &path,const char *format,QSize size) {
     return result.size()==size?result:QImage();
 }
 }
-bool Analysis::open(const QString &source,const QString &manifest) {
+bool Analysis::open(const QString &source,const QString &manifest,const QByteArray &loadedSessionHash) {
     const auto path=QFileInfo(manifest);
     QFile file(manifest),session(source);
     if (path.fileName()!="analysis.json" || !file.open(QIODevice::ReadOnly) || file.size()>65536
         || !session.open(QIODevice::ReadOnly) || session.size()>65536) return false;
-    const auto hash=QCryptographicHash::hash(session.readAll(),QCryptographicHash::Sha256).toHex();
+    const auto header=session.readAll();
+    const auto hash=QCryptographicHash::hash(header,QCryptographicHash::Sha256).toHex();
+    if (!loadedSessionHash.isEmpty() && hash!=loadedSessionHash) return false;
+    const auto recording=QJsonDocument::fromJson(header).object();
     const auto meta=QJsonDocument::fromJson(file.readAll()).object();
     const int count=meta["frames"].toInt();
     if (count<=0 || count>2000000 || meta["schema"]!=1 || meta["format"]!="cxwl-motion-lab"
         || meta["status"]!="complete" || meta["session_sha256"]!=QString::fromLatin1(hash)
-        || meta["hardware_synchronized"]!=false) return false;
+        || recording["format"]!="cxwl-rgb-tof-imu" || recording["schema"]!=1
+        || (recording["status"]!="complete" && recording["status"]!="gaps")
+        || !recording["simulated"].isBool() || meta["source_simulated"]!=recording["simulated"]
+        || meta["source_gaps"]!=(recording["status"]=="gaps")
+        || recording["hardware_synchronized"]!=false || meta["hardware_synchronized"]!=false) return false;
     const auto dir=path.absoluteDir();
     auto frames=std::make_unique<QFile>(dir.filePath("frames.jsonl"));
     if (!frames->open(QIODevice::ReadOnly)) return false;
     QVector<Location> index;
+    QCryptographicHash digest(QCryptographicHash::Sha256);
+    const bool bound=meta.contains("index_sha256");
     while (!frames->atEnd()) {
         const auto pos=frames->pos();
-        const auto row=object(*frames);
+        const auto line=frames->readLine(MaximumRow);
+        if (line.isEmpty() || line.size()>=MaximumRow-1) return false;
+        if (bound) digest.addData(line);
+        const auto row=QJsonDocument::fromJson(line).object();
         const auto ts=row["elapsed_ns"].toInteger(-1);
-        if (ts<0 || (!index.isEmpty() && ts<index.last().elapsed) || index.size()>=count
+        if (ts<0 || ts>recording["elapsed_ns"].toInteger(-1)
+            || (!index.isEmpty() && ts<index.last().elapsed) || index.size()>=count
             || row["index"].toInt(-1)!=index.size() || !row["regions"].isArray() || !row["detections"].isArray()
             || row["depth_keyframe"].toInt(-1)<0 || row["depth_keyframe"].toInt()>index.size()) return false;
         index.push_back({ts,pos});
     }
-    if (index.size()!=count) return false;
+    if (index.size()!=count || (bound && meta["index_sha256"]!=QString::fromLatin1(digest.result().toHex()))) return false;
     m_directory=dir.path(); m_meta=meta;
     m_frames=std::move(frames); m_index=std::move(index);
     return true;
@@ -96,14 +109,25 @@ QImage Analysis::depth(int index) const {
 QVector<SceneInstanceBuffer::InstanceTableEntry> Analysis::map() const {
     const auto meta=m_meta["mapping"].toObject();
     const int n=meta["vertices"].toInt();
-    QFile ply(m_directory+"/map.ply");
-    if (n<1 || n>500000 || meta["measured_cells_only"]!=true || !ply.open(QIODevice::ReadOnly)) return {};
+    if (meta["measured_cells_only"]!=true) return {};
+    return readPly(m_directory+"/map.ply",n,{});
+}
+
+QVector<SceneInstanceBuffer::InstanceTableEntry> Analysis::readPly(
+    const QString &path,int n,const QByteArray &expectedHash) {
+    QFile ply(path);
+    if (n<1 || n>500000 || !ply.open(QIODevice::ReadOnly)) return {};
     const auto header=QByteArray("ply\nformat binary_little_endian 1.0\ncomment RGB optical coordinates in metres\n"
         "element vertex ")+QByteArray::number(n)+"\nproperty float x\nproperty float y\nproperty float z\n"
         "property uchar red\nproperty uchar green\nproperty uchar blue\nend_header\n";
     if (ply.size()!=header.size()+n*15 || ply.read(header.size())!=header) return {};
     const auto bytes=ply.readAll();
     if (bytes.size()!=n*15) return {};
+    if (!expectedHash.isEmpty()) {
+        QCryptographicHash digest(QCryptographicHash::Sha256);
+        digest.addData(header); digest.addData(bytes);
+        if (digest.result().toHex()!=expectedHash) return {};
+    }
     QVector<SceneInstanceBuffer::InstanceTableEntry> points;
     points.reserve(n);
     for (int i=0;i<n;++i) {

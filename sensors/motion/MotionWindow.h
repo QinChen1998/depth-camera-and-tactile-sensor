@@ -14,6 +14,7 @@ class RvSessionController;
 namespace Motion {
 class Instrument;
 class Review;
+class SlamPanel;
 class SpatialView;
 
 // A null controller constructs an isolated offline window. This code path
@@ -26,6 +27,9 @@ public:
     Player *player() const { return m_player; }
     void showPage(int page);
     bool play(const QString &source);
+#ifndef DCTS_CUSTOMER_BUILD
+    bool openSlam(const QString &manifest);
+#endif
 protected:
     void changeEvent(QEvent *) override;
     void closeEvent(QCloseEvent *) override;
@@ -44,6 +48,7 @@ private:
     Instrument *m_instrument;
     SpatialView *m_spatial;
     Review *m_review=nullptr;
+    SlamPanel *m_slam=nullptr;
     QTabWidget *m_tabs;
     QWidget *m_seekBar;
     QSlider *m_timeline;

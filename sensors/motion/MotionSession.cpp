@@ -5,6 +5,11 @@
 
 namespace Motion {
 namespace {
+constexpr qint64 ImuLifetimeNs=250000000;
+constexpr qint64 ImageLifetimeNs=500000000;
+bool recent(qint64 now, qint64 arrival, qint64 lifetime) {
+    return arrival>0 && now>=arrival && now-arrival<lifetime;
+}
 QString settingName(const QString &id) {
     return "motion/chipToOptical/" + QString::fromLatin1(
         QCryptographicHash::hash(id.toUtf8(), QCryptographicHash::Sha256).toHex());
@@ -62,6 +67,16 @@ void Session::clearCalibration() {
 }
 void Session::zeroHeading() { if (!m_recorder.open()) { m_attitude.zeroHeading(); m_dirty=true; } }
 
+void Session::setDeviceCapabilities(const CxwlDepthDeviceCapabilities &caps) {
+    if (m_source!=Source::Camera || caps.size<sizeof(caps)) return;
+    // A late capability reply can invalidate even an already frozen RGB overlay.
+    // Rebuild presentation only. The actual raw capture remains valid.
+    if (m_info.tofMount!=caps.tof_mount_degrees) ++m_serial;
+    m_deviceCaps=caps;
+    m_info.tofMount=caps.tof_mount_degrees;
+    m_dirty=true;
+}
+
 void Session::setStatus(const CxwlDepthMotionStatus &status) {
     if (!m_info.generation.isEmpty() && status.session_epoch!=m_info.epoch) return;
     m_status=status; m_dirty=true;
@@ -75,12 +90,16 @@ void Session::resetStreams() {
     ++m_serial;
     m_attitude.reset(); m_status={}; m_video={}; m_depth={}; m_pairedVideo={}; m_imagesFresh=false;
     m_lastSample=m_samples=m_missing=m_firstFifo=m_latestFifo=m_firstCount=0;
-    m_imuArrival=0; m_fresh=false;
+    m_imuArrival=m_virtualNow=0; m_fresh=false;
     m_dirty=true;
 }
 void Session::clearCapture(const QString &fault) {
-    if (m_recorder.writing()) m_recorder.stop(fault);
+    // An intentional stop finishes the recorder before clearing the streams.
+    if (m_recorder.writing())
+        m_recorder.stop(fault.isEmpty()?tr("Capture interrupted or changed."):fault);
     resetStreams();
+    m_deviceCaps={};
+    m_info.tofMount=CXWL_TOF_MOUNT_UNKNOWN;
     m_info.generation.clear();
     m_info.epoch=0; m_info.mode=0;
     if (m_link==Link::Receiving) setLink(Link::Starting);
@@ -92,6 +111,7 @@ bool Session::push(Packet p) {
         return false;
     }
     if (!m_info.accepts(p)) {
+        if (m_source==Source::Playback) return false;
         if (!m_info.generation.isEmpty()) {
             if (p.sessionEpoch<=m_info.epoch) return false;
             clearCapture();
@@ -100,6 +120,7 @@ bool Session::push(Packet p) {
     }
     if (p.stream==Stream::Imu) {
         if (p.sequence<=m_lastSample || p.sourceNs<=m_latestFifo) return false;
+        advanceTime(p.arrivalNs);
         m_missing+=std::max(m_lastSample?p.sequence-m_lastSample-1:quint64(0),p.missing);
         m_lastSample=p.samples.back().sequence;
         if (!m_samples) { m_firstFifo=p.sourceNs; m_firstCount=p.samples.size(); }
@@ -110,6 +131,7 @@ bool Session::push(Packet p) {
     } else {
         auto &last = p.stream==Stream::Rgb ? m_video : m_depth;
         if (p.sequence<=last.sequence || p.sourceNs<last.sourceNs) return false;
+        advanceTime(p.arrivalNs);
         last=p;
         if (p.stream==Stream::Tof) m_pairedVideo={};
         if (m_video.sequence && m_depth.sequence) {
@@ -119,6 +141,7 @@ bool Session::push(Packet p) {
         }
     }
     if (m_recorder.writing()) m_recorder.submit(p);
+    if (p.stream==Stream::Imu && m_source==Source::Camera) emit imuBatchAccepted(p);
     m_dirty=true;
     return true;
 }
@@ -126,16 +149,35 @@ double Session::rate() const {
     if (m_status.measured_hz>0 && std::isfinite(m_status.measured_hz)) return m_status.measured_hz;
     return m_latestFifo>m_firstFifo ? (m_samples-m_firstCount)*1.e9/(m_latestFifo-m_firstFifo) : 0.;
 }
+qint64 Session::clockNs() const {
+    return m_source==Source::Camera ? Packet::nowNs() : m_virtualNow;
+}
+void Session::advanceTime(qint64 now) {
+    // File time also advances between callbacks. Never bridge a dropout just
+    // because seeking or a busy event loop skipped the 33 ms UI timer.
+    if (m_source!=Source::Camera && m_virtualNow!=now) {
+        m_virtualNow=now;
+        m_dirty=true;
+    }
+    if (m_imuArrival && now-m_imuArrival>=ImuLifetimeNs) {
+        m_imuArrival=0;
+        m_attitude.loseContinuity();
+        m_dirty=true;
+        if (m_recorder.writing()) m_recorder.stop(tr("IMU stream expired."));
+    }
+    if (m_recorder.writing() && (now-m_video.arrivalNs>=ImageLifetimeNs
+                              || now-m_depth.arrivalNs>=ImageLifetimeNs))
+        m_recorder.stop(tr("Image stream expired."));
+}
 bool Session::imuFresh() const {
-    return m_samples && (m_source!=Source::Camera || Packet::nowNs()-m_imuArrival<250000000);
+    return recent(clockNs(),m_imuArrival,ImuLifetimeNs);
 }
 bool Session::tripleReady() const {
     return m_source!=Source::Playback && imuFresh() && imagesFresh();
 }
 bool Session::imagesFresh() const {
-    return m_depth.sequence && m_video.sequence
-        && (m_source!=Source::Camera || (Packet::nowNs()-m_video.arrivalNs<500000000
-                                      && Packet::nowNs()-m_depth.arrivalNs<500000000));
+    const auto now=clockNs();
+    return recent(now,m_video.arrivalNs,ImageLifetimeNs) && recent(now,m_depth.arrivalNs,ImageLifetimeNs);
 }
 std::optional<Pose> Session::poseAt(const QString &generation, quint64 ns) const {
     if (!m_info.calibrated || !imuFresh() || generation.isEmpty() || generation!=m_info.generation) return {};
@@ -167,13 +209,9 @@ bool Session::draining() {
 }
 void Session::refresh() {
     if (m_recorder.finished() && m_recorder.open()) draining();
+    advanceTime(clockNs());
     const bool fresh=imuFresh();
-    if (m_fresh && !fresh) {
-        m_attitude.reset();
-        if (m_recorder.writing()) m_recorder.stop(tr("IMU stream expired."));
-    }
     const bool images=imagesFresh();
-    if (m_imagesFresh && !images && m_recorder.writing()) m_recorder.stop(tr("Image stream expired."));
     if (!m_dirty && fresh==m_fresh && images==m_imagesFresh) return;
     m_imagesFresh=images;
     m_fresh=fresh; m_dirty=false;

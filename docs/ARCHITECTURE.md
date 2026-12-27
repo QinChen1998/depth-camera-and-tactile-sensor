@@ -101,9 +101,15 @@ RGB 与 ToF 的软件配对总预算为 200 ms。复用还核对原始测量的�
 
 ## SDK 采集与板端准入
 
-设备枚举、USB 登记、选定设备、连接、停采和受管维护调用 SDK 3.2.0 的公开 C ABI v3。SDK 在相机的 USB RNDIS 网卡上与 CX2 设备服务通信，固定地址为 `172.32.0.93/16`。自动发现将 SDK 的 USB 检查 ID 传给连接请求，停止会撤销待执行的确认。两种软件版本的成像均共用一个 SDK 会话。
+设备枚举、USB 登记、选定设备、连接、停采和受管维护调用 SDK 3.3.0 IMU 的公开 C ABI v3。SDK 在相机的 USB RNDIS 网卡上与 CX2 设备服务通信，固定地址为 `172.32.0.93/16`。自动发现将 SDK 的 USB 检查 ID 传给连接请求，停止会撤销待执行的确认。两种软件版本的成像均共用一个 SDK 会话。
+
+正常版对已登记设备通过 `CxwlDepth_OpenSelectedDevice` 先选机，在停采时查询能力，再由 `CxwlDepth_ConfigureStreams` 配置原生深度档、RGB 和可用的 IMU，完成订阅后启动。USB 初次准备仍走原有登记流程，支持三流时先停采并复核能力，丢弃准备阶段的旧帧。已确认不支持 IMU 的设备保留双流。能力查询失败会显式报错。客户版不启用 IMU。两版共用[同一套 SDK 依赖](../SDK_SYNC_CHECKLIST.md)。
+
+ToF 相对 RGB 的安装角度、IMU 到相机的旋转、整机显示方向各自独立。工作台读取当前采集的能力和安装角度，不自动写入相机。角度变化使旧投影失效，原始测量保留。参考叠加仅用于声明为 90° 的实物或自带模拟场景。相机声明优先于 SDK 按设备身份保存的本地选择。
 
 正常版的 `DepthSdkClient` 通过 `Motion::Startup` 在停采空闲时配置 IMU。已保存设备先撤销待执行的开流，USB 登记则等首次连接成功，确认当前档位有 IMU 能力才停采一次并重启。低版本服务仍使用 RGB 和 ToF。回调复制三路数据到 `Motion::Session`，IMU 的所有有效样本参与计算，窗口只按刷新率读取结果。写盘线程有独立的容量上限，异常或停采时异步排空。姿态与点云按板端采集代次和时间匹配，调平只参与渲染。独立离线入口由 `Motion::Player` 使用同一数据格式驱动独立会话。参见 [IMU 与 RGB-D](MOTION_RGBD.md)。
+
+正常版的独立离线窗口用 `Motion::SlamPanel` 驱动文件分析子进程，`Motion::SlamResult` 校验会话、帧索引、位姿、统计和点云后才替换当前显示。`tools/motion_lab/slam.py` 将时钟、视觉惯性轨迹、原生深度约束和关键帧图分开处理。回环可合并地图，不能抹去中断。单目分支独立运行时只读 RGB、IMU 载荷。`euroc.py` 在估计落盘后才读参考真值。接口和数据边界见[离线 SLAM](SLAM_OFFLINE.md)。
 
 普通和高精度板端档请求 mode24 和 mode25，传感器设置由配套设备服务管理。原生深度通过扩展回调取得径向米制数据、SNR 和有效图，重建测量采集和点云需要的同帧距离码。SDK 将缺测径向距离置零。使用本项目已有的 F6 射线和 RGB 校正表进行点云投影与模型校正。
 
@@ -128,6 +134,7 @@ SDK 回调的 RGB 解码时间属于主机单调时钟。ToF 采集时间属于�
 | 根目录 `.sln`、`.vcxproj`、`.filters` | 主构建工程；不要改为以临时项目替代主工程 |
 | `sensors/` | 数据源、会话、融合、显示和调参实现 |
 | `assets/camera/` | 标定、几何、校正图及来源信息 |
+| `assets/camera/microrgbd/`、`Component_motion.qrc` | 正常版 IMU 姿态窗口的 MicroRGBD 外壳、前盖、圆形和矩形光窗网格。仅用于绘制，见[姿态模型说明](MOTION_RGBD.md#姿态模型) |
 | `assets/tactile/`、`models/tactile/` | 磁触觉布局与 PLY 表面 |
 | `archives/cad/tactile/` | 三种触觉的 STEP 原件；由 `models/tactile/surface_layouts.json` 相对定位并记录 SHA256，不参与运行 |
 | `assets/tactile_glove/`、`archives/cad/tactile_glove/hollowed/` | 正常版编译的左右手镂空 PLY，以及对应的两份定版 STL |

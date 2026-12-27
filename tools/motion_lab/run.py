@@ -18,6 +18,7 @@ from geometry import features, estimate_edge, surfaces, complete_depth, held_out
 from inertial import blend_rotation, stationary_bias, calibration, integrated_at, trajectory, closing_constraint, stabilised
 from vision import Objects, Hands, Tags, Tracker, BONES, add_measurement
 from models import DEFAULT
+from mapping import Map
 
 
 def progress(stage, index, total):
@@ -143,44 +144,6 @@ def paint_overlay(image, items, camera):
     return canvas
 
 
-class Map:
-    """A bounded, metric, single-segment map. Only native points enter the scan."""
-    def __init__(self, cell_size=.008):
-        self.cell_size = cell_size
-        self.cells = {}
-        self.full = False
-
-    def add(self, xyz, colors, pose):
-        _, rotation, translation = pose
-        world = xyz @ rotation.T + translation
-        keys = np.floor(world/self.cell_size).astype(np.int64)
-        data = np.column_stack([world, colors, np.ones(len(xyz))])
-        for key, vector in zip(keys, data):
-            k = tuple(key)
-            if k in self.cells:
-                self.cells[k] += vector
-            elif len(self.cells)<500000:
-                self.cells[k] = vector.copy()
-            else:
-                self.full = True
-
-    def save(self, path):
-        samples = np.asarray([v for v in self.cells.values() if v[6]>=2])
-        if not len(samples):
-            return 0
-        values = samples[:, :6]/samples[:, 6:7]
-        points = np.empty(len(samples), dtype=[("xyz", "<f4", 3), ("rgb", "u1", 3)])
-        points["xyz"] = values[:, :3]
-        points["rgb"] = np.clip(np.rint(values[:, 3:]), 0, 255)
-        header = ("ply\nformat binary_little_endian 1.0\ncomment RGB optical coordinates in metres\n"
-                  "element vertex %d\nproperty float x\nproperty float y\nproperty float z\n"
-                  "property uchar red\nproperty uchar green\nproperty uchar blue\nend_header\n" % len(samples))
-        with path.open("wb") as out:
-            out.write(header.encode("ascii"))
-            out.write(points.tobytes())
-        return len(points)
-
-
 def submap(poses):
     counts = np.bincount([p[0] for p in poses])
     return int(np.argmax(counts))
@@ -278,7 +241,8 @@ def run(args):
         quality["stabilization"] = dict(zoom=float(crop[0, 0]), reduced_corrections=reduced)
         k_inv = np.linalg.inv(scaled.K)
         dense_frame = -1
-        with (folder/"frames.jsonl").open("w", encoding="utf-8") as frame_file, \
+        index_hash = hashlib.sha256()
+        with (folder/"frames.jsonl").open("wb") as frame_file, \
              (folder/"trajectory.csv").open("w", encoding="utf-8", newline="") as trajectory_file:
             table = csv.writer(trajectory_file)
             table.writerow(["index", "elapsed_ns", "rgb_seq", "tof_seq", "arrival_delta_ms",
@@ -339,12 +303,14 @@ def run(args):
                              tracked=tracked, features=row["features"], inliers=count, rms_px=rms,
                              depth_keyframe=dense_frame, plane=plane, regions=regions,
                              evaluated=infer, detections=detected, unconfirmed=pending)
-                frame_file.write(json.dumps(entry, allow_nan=False, separators=(",", ":"))+"\n")
+                line = (json.dumps(entry, allow_nan=False, separators=(",", ":"))+"\n").encode("utf-8")
+                frame_file.write(line)
+                index_hash.update(line)
                 if (i+1)%10==0:
                     progress("render", i+1, len(rows))
         vertices = volume.save(folder/"map.ply")
         summary = dict(format="cxwl-motion-lab", schema=1, status="complete",
-                       session_sha256=hashlib.sha256((rec.path/"session.json").read_bytes()).hexdigest(),
+                       session_sha256=rec.session_sha256, index_sha256=index_hash.hexdigest(),
                        source_simulated=rec.meta["simulated"], source_gaps=rec.meta["status"]=="gaps",
                        frames=len(rows), frame_convention="unmirrored right-down-forward RGB optical, metres",
                        reference_geometry="SDK RgbdOverlay 48x32", hardware_synchronized=False,

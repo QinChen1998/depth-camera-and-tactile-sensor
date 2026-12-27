@@ -4257,6 +4257,7 @@ SSH 指纹：%2
   </context>
   <context>
     <name>Motion::Session</name>
+    <message><source>Capture interrupted or changed.</source><translation>采集意外中断或会话已切换。</translation></message>
     <message><source>IMU connection lost.</source><translation>IMU 连接已断开。</translation></message>
     <message><source>Invalid sensor data.</source><translation>传感器数据无效。</translation></message>
     <message><source>Waiting for RGB, ToF and IMU from one capture.</source><translation>等待同一采集会话的 RGB、ToF 和 IMU 数据。</translation></message>
@@ -4265,6 +4266,14 @@ SSH 指纹：%2
   </context>
   <context>
     <name>Motion::SpatialView</name>
+    <message>
+        <source>Unknown ToF mount. Confirm the hardware orientation before projecting onto RGB.</source>
+        <translation>尚未确认 ToF 安装角度，请先核对硬件方向再叠加到 RGB 图像。</translation>
+    </message>
+    <message>
+        <source>This 0° ToF mount needs a matching RGB calibration. The reference is for 90°.</source>
+        <translation>本机的 ToF 安装角度为 0°，需要配套的 RGB 标定。参考参数适用于 90°。</translation>
+    </message>
     <message><source>Reset view</source><translation>重置视角</translation></message>
     <message><source>Clear picks and resume</source><translation>清除选点并继续</translation></message>
     <message><source>Auto-level cloud</source><translation>点云自动调平</translation></message>
@@ -4289,6 +4298,7 @@ SSH 指纹：%2
   </context>
   <context>
     <name>Motion::Window</name>
+    <message><source>Visual-inertial SLAM</source><translation>视觉惯性 SLAM</translation></message>
     <message><source>Analysis lab</source><translation>离线分析（实验）</translation></message>
     <message><source>Previous ToF</source><translation>上一帧 ToF</translation></message>
     <message><source>Next ToF</source><translation>下一帧 ToF</translation></message>
@@ -4369,6 +4379,10 @@ SSH 指纹：%2
   </context>
   <context>
     <name>Motion::Review</name>
+    <message>
+        <source>No matching ToF calibration. Use RGB + IMU in the SLAM tab.</source>
+        <translation>缺少与 ToF 安装方向匹配的标定。可在 SLAM 页使用 RGB + IMU。</translation>
+    </message>
     <message><source>Link a glove recording</source><translation>关联手套录制</translation></message>
     <message><source>Glove recording (capture.tglv)</source><translation>手套录制 (capture.tglv)</translation></message>
     <message><source>Open analysis</source><translation>打开分析结果</translation></message>
@@ -4440,5 +4454,86 @@ SSH 指纹：%2
     <message><source>%1 · thumb / index |ΔZ| %2 / %3 counts · %4</source><translation>%1 · 拇指 / 食指 |ΔZ| %2 / %3 计数 · %4</translation></message>
     <message><source>Right</source><translation>右手</translation></message>
     <message><source>Left</source><translation>左手</translation></message>
+  </context>
+  <context>
+    <name>Motion::SlamPanel</name>
+    <message>
+        <source>Neither calibrated depth nor reliable inertial tracking is available.</source>
+        <translation>缺少配套的深度标定，也没有可靠的惯性跟踪结果。</translation>
+    </message>
+    <message><source>Run RGB + IMU…</source><translation>运行 RGB + IMU…</translation></message>
+    <message>
+        <source>No matching ToF calibration. This recording can use RGB and IMU only.</source>
+        <translation>缺少与 ToF 安装方向匹配的标定。本次录制仅使用 RGB 和 IMU。</translation>
+    </message>
+    <message><source>Refine timing</source><translation>复核并修正时差</translation></message>
+    <message><source>For the next comparison, adjust IMU time only if separate video intervals agree. The rig file stays unchanged.</source><translation>下次比较时，只有多个独立时间段的结果一致才会修正 IMU 时差。原始标定文件保持不变。</translation></message>
+    <message><source>Checking camera and IMU timing</source><translation>正在复核图像与 IMU 的时差</translation></message>
+    <message><source>IMU time adjusted by %1 ms for this result only.</source><translation>本次结果的 IMU 查询时间已调整 %1 毫秒。</translation></message>
+    <message><source>Timing check kept the original IMU offset.</source><translation>时差复核后保留了原 IMU 偏移。</translation></message>
+    <message><source>Offline estimate · percentages show frame coverage.</source><translation>离线估计 · 百分比表示帧覆盖率。</translation></message>
+    <message><source>Jump to event…</source><translation>跳到关键时刻…</translation></message>
+    <message><source>Pause at a loss, a segment start, a loop or a verified recovery.</source><translation>跳到跟踪丢失、分段起点、回环或重定位时刻并暂停。</translation></message>
+    <message><source>Tracking lost</source><translation>跟踪丢失</translation></message>
+    <message><source>%1 s · %2</source><translation>%1 秒 · %2</translation></message>
+    <message><source>Estimating gyro bias from motion</source><translation>根据运动估计陀螺仪零偏</translation></message>
+    <message><source>Possible occlusion in %1 ToF frames. %2 were withheld from depth tracking.</source><translation>检测到 %1 帧 ToF 可能受遮挡，其中 %2 帧已停用深度跟踪。</translation></message>
+    <message><source>Gyro bias estimated from motion for this recording. Check against a stationary recording.</source><translation>本次使用运动数据估计陀螺仪零偏，请用静置录制复核。</translation></message>
+    <message><source>RGB-D + gyro</source><translation>RGB-D + 陀螺仪</translation></message>
+    <message><source>ToF scale</source><translation>ToF 定尺度</translation></message>
+    <message><source>Depth anchor</source><translation>深度锚点</translation></message>
+    <message><source>Offline comparison</source><translation>离线方案对比</translation></message>
+    <message><source>%1 loops · %2 recoveries</source><translation>%1 次回环 · %2 次重定位</translation></message>
+    <message><source>%1 m · %2 maps</source><translation>%1 米 · %2 张地图</translation></message>
+    <message><source>Open a recording to compare trajectories</source><translation>打开录制，对比各方案的定位轨迹</translation></message>
+    <message><source>No reliable metric trajectory</source><translation>尚无可靠的米制轨迹</translation></message>
+    <message><source>Map %1</source><translation>地图 %1</translation></message>
+    <message><source>Grid %1 mm</source><translation>网格 %1 毫米</translation></message>
+    <message><source>%1 measured voxels</source><translation>%1 个实测体素</translation></message>
+    <message><source>%1 estimated landmarks</source><translation>%1 个估计路标</translation></message>
+    <message><source>No point map for this component</source><translation>当前分图没有点云</translation></message>
+    <message><source>Overlaid paths share a start frame</source><translation>仅叠加起始帧一致的轨迹</translation></message>
+    <message><source>White start · Gold loop · Coral recovery</source><translation>白色起点 · 金色回环 · 珊瑚色重定位</translation></message>
+    <message><source>Measured camera and IMU calibration</source><translation>选择相机与 IMU 联合标定</translation></message>
+    <message><source>Rig calibration (*.json)</source><translation>联合标定 (*.json)</translation></message>
+    <message><source>Open SLAM results</source><translation>打开 SLAM 结果</translation></message>
+    <message><source>SLAM results (slam.json)</source><translation>SLAM 结果 (slam.json)</translation></message>
+    <message><source>Tracking RGB frames</source><translation>跟踪 RGB 帧</translation></message>
+    <message><source>Building maps</source><translation>生成地图</translation></message>
+    <message><source>SLAM stopped. No partial results were loaded.</source><translation>SLAM 已停止，未加载未完成的结果。</translation></message>
+    <message><source>SLAM failed. %1</source><translation>SLAM 失败。%1</translation></message>
+    <message><source>Results saved in %1</source><translation>结果已保存到 %1</translation></message>
+    <message><source>Trajectory</source><translation>运动轨迹</translation></message>
+    <message><source>3D map</source><translation>三维地图</translation></message>
+    <message><source>Overlay paths</source><translation>叠加对比</translation></message>
+    <message><source>Reset view</source><translation>复位视角</translation></message>
+    <message><source>Drag to rotate, scroll to zoom, double-click to reset.</source><translation>拖动旋转，滚轮缩放，双击复位。</translation></message>
+    <message><source>Load…</source><translation>打开结果…</translation></message>
+    <message><source>Rig file…</source><translation>联合标定…</translation></message>
+    <message><source>Clear rig</source><translation>清除标定</translation></message>
+    <message><source>Optional measured rotation, lever arm and timing for the next run.</source><translation>可为下一次计算选择实测的安装旋转、平移和时间参数。</translation></message>
+    <message><source>Compare RGB + IMU, ToF fusion, gyro-assisted RGB-D and RGB-D on the same recording.</source><translation>在同一段录制上对比 RGB + IMU、ToF 融合、陀螺仪辅助 RGB-D 和 RGB-D。</translation></message>
+    <message><source>Choose Python with NumPy and OpenCV</source><translation>选择带 NumPy 和 OpenCV 的 Python</translation></message>
+    <message><source>Python (python.exe)</source><translation>Python (python.exe)</translation></message>
+    <message><source>Choose the parent folder for new results</source><translation>选择新结果的保存目录</translation></message>
+    <message><source>Starting offline SLAM…</source><translation>正在启动离线 SLAM…</translation></message>
+    <message><source>Invalid SLAM results or a different recording. The current view is unchanged.</source><translation>SLAM 结果无效或不属于当前录制，保留现有视图。</translation></message>
+    <message><source>Cancel</source><translation>取消</translation></message>
+    <message><source>Compare…</source><translation>四方案对比…</translation></message>
+    <message><source>Try a 16-second demo recording, then open session.json.</source><translation>可先录制约 16 秒模拟演示，再打开录制目录中的 session.json。</translation></message>
+    <message><source>Compare this recording or open its slam.json. The original files stay unchanged.</source><translation>可运行四方案对比，或打开对应的 slam.json。原始录制保持不变。</translation></message>
+    <message><source>Unstable timing or no overlap. Affected sensor streams were excluded.</source><translation>时间戳不稳定或时间段不重叠，已排除对应的传感器数据。</translation></message>
+    <message><source>No mounting rotation. RGB-D remains available, inertial tracking is off.</source><translation>缺少安装旋转标定，已停用惯性定位。仍可使用 RGB-D。</translation></message>
+    <message><source>No reliable IMU interval or bias. Only depth-based tracking is available.</source><translation>缺少可靠的 IMU 时间段或零偏，当前只提供深度辅助定位。</translation></message>
+    <message><source>Depth scale disagrees with inertial motion. Conflicting depth windows are excluded.</source><translation>深度与惯性尺度冲突，已排除冲突时段的深度数据。</translation></message>
+    <message><source>Offline estimate · drag to rotate, scroll to zoom. Percentages show frame coverage, not accuracy.</source><translation>离线估计 · 拖动旋转，滚轮缩放。百分比表示可定位帧占比，不代表精度。</translation></message>
+    <message><source>RGB follows visual features. Acceleration or measured ToF constrains metric scale.</source><translation>RGB 跟踪视觉特征，加速度或 ToF 实测距离提供米制尺度。</translation></message>
+    <message><source>No metric solution. Check mounting, time coverage, parallax and acceleration.</source><translation>没有可靠的米制解。请检查安装标定、时间覆盖、视差和加速度变化。</translation></message>
+    <message><source>No reliable pose at this time. No position is extrapolated.</source><translation>当前时刻没有可靠位姿，未外推位置。</translation></message>
+    <message><source>Loop</source><translation>回环</translation></message>
+    <message><source>Recovered</source><translation>重定位</translation></message>
+    <message><source>Start</source><translation>起点</translation></message>
+    <message><source>Tracking</source><translation>跟踪</translation></message>
+    <message><source>%1 · %2 · segment %3 · XYZ (%4, %5, %6) mm · %7 inliers</source><translation>%1 · %2 · 第 %3 段 · XYZ (%4, %5, %6) 毫米 · %7 个内点</translation></message>
   </context>
 </TS>

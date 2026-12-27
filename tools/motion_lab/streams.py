@@ -1,5 +1,6 @@
 """Read the native workbench recording without any SDK or device access."""
 import bisect
+import hashlib
 import json
 import math
 from collections import namedtuple
@@ -15,12 +16,28 @@ IMU = np.dtype([("seq", "<u8"), ("time", "<u8"), ("earliest", "<u8"), ("latest",
                 ("tick", "<u4"), ("flags", "<u4"), ("raw_gyro", "<i2", 3), ("raw_acc", "<i2", 3),
                 ("gyro", "<f4", 3), ("acc", "<f4", 3), ("reserved", "<u4")])
 assert IMU.itemsize == 80
-REFERENCE = Path(__file__).resolve().parents[2] / "assets/camera/tof_to_rgb_sdk320.json"
+REFERENCE = Path(__file__).resolve().parents[2] / "assets/camera/tof_to_rgb_sdk330.json"
+IDENTITY = ("session_epoch", "capture_generation", "sdk_mode", "simulated", "host_start_ns")
+CLOCKS = dict(rgb="host_decode_monotonic_ns", tof="board_monotonic_ns", imu="board_fifo_done_ns",
+              imu_sample="board_estimate_ns_if_TIME_VALID", elapsed_ns="host_callback_relative_ns")
+COUNTERS = ("events", "elapsed_ns", "imu_discontinuities", "imu_invalid_times",
+            "rgb_count", "tof_count", "imu_count", "rgb_sequence_gaps", "tof_sequence_gaps", "imu_sequence_gaps")
 
 
 def require(condition, message):
     if not condition:
         raise ValueError(message)
+
+
+def saturated_samples(raw):
+    # Check the signed limits before the SI threshold. At 0.061 mg/LSB
+    # the maximum representable accelerometer sample is under 1.999 g.
+    def at_limit(values):
+        return np.any((values == -32768) | (values == 32767), axis=1)
+
+    return (at_limit(raw["raw_gyro"]) | at_limit(raw["raw_acc"])
+            | (np.max(np.abs(raw["gyro"]), axis=1) >= math.radians(249.9))
+            | (np.max(np.abs(raw["acc"]), axis=1) >= 1.999*9.80665))
 
 
 def rotation(wxyz):
@@ -30,28 +47,36 @@ def rotation(wxyz):
     return cv.Rodrigues(q[1:]*(2*math.atan2(s, q[0])/max(s, 1.e-12)))[0]
 
 
+def norm_squared(values, size):
+    # Reject booleans and numeric strings before NumPy can coerce them.
+    require(isinstance(values, list) and len(values) == size
+            and all(type(v) in (int, float) and abs(v) < 2 for v in values), "Invalid attitude vector")
+    return sum(v*v for v in values)
+
+
+def validate_attitude(m):
+    require(abs(norm_squared(m.get("chip_to_camera_wxyz"), 4)-1.) < .001, "Invalid mounting orientation")
+    seed = m["initial_pose"]
+    if seed:
+        require(all(type(seed.get(k)) is int and 0 < seed[k] < 2**63 for k in ("seq", "board_ns"))
+                and type(seed.get("imu_epoch")) is int and 0 <= seed["imu_epoch"] < 2**32
+                and abs(norm_squared(seed.get("orientation_wxyz"), 4)-1.) < .001
+                and norm_squared(seed.get("gyro_bias_rad_s"), 3) < .2**2,
+                "Invalid initial pose")
+
+
 def quaternion(matrix):
     r = cv.Rodrigues(matrix)[0].ravel()
     a = np.linalg.norm(r)
     return np.r_[math.cos(a*.5), r*(math.sin(a*.5)/max(a, 1.e-12))].tolist()
 
 
-class Calibration:
-    """Rays and image coordinates are right-handed. SDK RGB is mirrored once."""
-    def __init__(self, width, height):
+class Pinhole:
+    """Optical camera model shared by independent monochrome and RGB-D inputs."""
+    def __init__(self, width, height, matrix, distortion):
         self.width, self.height = width, height
-        require(0 < width <= 2304 and 0 < height <= 1296 and width*9 == height*16, "Expected 16:9 RGB")
-        data = json.loads(REFERENCE.read_text(encoding="utf-8"))
-        rgb = data["rgb_optical_model"]
-        require(data["tof_grid"] == [48, 32] and rgb["image_size"] == [2304, 1296]
-                and rgb["model_pixels_to_sdk_pixels"] == [[-1, 0, 2303], [0, 1, 0], [0, 0, 1]],
-                "Unexpected camera geometry")
-        self.R = np.array(data["R"], dtype=float)
-        self.t = np.array(data["t_m"], dtype=float)
-        self.K = np.array(rgb["K"], dtype=float)
-        self.K[:2, :2] *= width/2304.
-        self.K[:2, 2] = (self.K[:2, 2]+.5)*(width/2304.)-.5
-        self.D = np.array(rgb["D"], dtype=float)
+        self.K = np.asarray(matrix, float)
+        self.D = np.asarray(distortion, float)
 
     def project(self, optical):
         if not len(optical):
@@ -66,8 +91,24 @@ class Calibration:
         return np.column_stack((xy, np.ones(len(xy))))
 
 
+class Calibration(Pinhole):
+    """Rays and image coordinates are right-handed. SDK RGB is mirrored once."""
+    def __init__(self, width, height):
+        require(0 < width <= 2304 and 0 < height <= 1296 and width*9 == height*16, "Expected 16:9 RGB")
+        data = json.loads(REFERENCE.read_text(encoding="utf-8"))
+        rgb = data["rgb_optical_model"]
+        require(data["tof_mount_degrees"] == 90 and data["tof_grid"] == [48, 32] and rgb["image_size"] == [2304, 1296]
+                and rgb["model_pixels_to_sdk_pixels"] == [[-1, 0, 2303], [0, 1, 0], [0, 0, 1]],
+                "Unexpected camera geometry")
+        self.R = np.array(data["R"], dtype=float)
+        self.t = np.array(data["t_m"], dtype=float)
+        super().__init__(width, height, rgb["K"], rgb["D"])
+        self.K[:2, :2] *= width/2304.
+        self.K[:2, 2] = (self.K[:2, 2]+.5)*(width/2304.)-.5
+
+
 class Recording:
-    def __init__(self, source):
+    def __init__(self, source, *, use_depth=True):
         source = Path(source)
         if source.is_file():
             require(source.name == "session.json", "Choose the recording folder or session.json")
@@ -75,37 +116,78 @@ class Recording:
         self.path = source.resolve()
         manifest = self.path / "session.json"
         require(manifest.stat().st_size <= 65536, "Unexpected session header size")
-        m = self.meta = json.loads(manifest.read_text(encoding="utf-8-sig"))
+        header = manifest.read_bytes()
+        self.session_sha256 = hashlib.sha256(header).hexdigest()
+        m = self.meta = json.loads(header.decode("utf-8-sig"))
+        require(isinstance(m, dict) and all(type(m.get(k)) is int and 0 <= m[k] < 2**63
+                for k in COUNTERS + ("schema", "sdk_mode", "rgb_width", "rgb_height", "tof_width", "tof_height")),
+                "Invalid recording dimensions or counts")
         require(m["format"] == "cxwl-rgb-tof-imu" and m["schema"] == 1 and m["status"] in ("complete", "gaps")
                 and m["sdk_mode"] in (1, 2) and (m["tof_width"], m["tof_height"]) == (48, 32)
                 and m["imu_record"] == "CxwlDepthImuSample_LE80" and m["imu_axes"] == "chip"
                 and m["rgb_encoding"] in ("jpeg95", "rgb8") and m["hardware_synchronized"] is False
                 and m["tof_planes"] == "radial_m_f32le,snr_u8,valid_u8,xyz_m_3xf32le",
                 "The lab requires a complete workbench recording with 48 x 32 ToF")
-        self.mount = rotation(m["chip_to_camera_wxyz"]) if m["mount_calibrated"] else None
+        require(isinstance(m.get("capture_generation"), str) and 0 < len(m["capture_generation"]) <= 128
+                and type(m.get("session_epoch")) is int and 0 <= m["session_epoch"] < 2**63
+                and type(m.get("host_start_ns")) is int and 0 < m["host_start_ns"] < 2**63
+                and type(m.get("simulated")) is bool and type(m.get("mount_calibrated")) is bool
+                and m.get("clocks") == CLOCKS and m.get("error") == ""
+                and isinstance(m.get("initial_pose"), dict), "Invalid recording identity or clock domains")
+        validate_attitude(m)
+        orientation = m.get("tof_mount_degrees", -1)
+        require(type(orientation) is int and orientation in (-1, 0, 90), "Invalid ToF mounting angle")
+        mount = rotation(m["chip_to_camera_wxyz"])
+        self.mount = mount if m["mount_calibrated"] else None
         self.width, self.height = m["rgb_width"], m["rgb_height"]
         self.camera = Calibration(self.width, self.height)
         self.events = {k: [] for k in ("rgb", "tof", "imu")}
-        sizes = {k: (self.path / (k+".bin")).stat().st_size for k in self.events}
-        positions, counts, sequences = ({k: 0 for k in sizes} for _ in range(3))
-        previous = 0
+        # The RGB/IMU solver can work with an archived index and just these two
+        # payloads. Still authenticate the whole index and check its byte ranges.
+        # The default reader and every depth consumer require the physical file.
+        self.payloads = tuple(self.events) if use_depth else ("rgb", "imu")
+        sizes = {k: (self.path / (k+".bin")).stat().st_size for k in self.payloads}
+        if not use_depth:
+            sizes["tof"] = m["tof_count"]*48*32*18
+        positions, counts, sequences, gaps = ({k: 0 for k in sizes} for _ in range(4))
+        previous = flagged = 0
+        bound = "index_sha256" in m
+        require(bound or "tof_mount_degrees" not in m, "ToF mount needs a bound recording index")
+        digest = hashlib.sha256()
         with (self.path / "frames.jsonl").open("rb") as stream:
             for index, line in enumerate(iter(lambda: stream.readline(4096), b"")):
                 require(len(line) < 4095 and index < 2000000, "Bad index length")
                 j = json.loads(line)
+                if bound:
+                    digest.update(line)
+                if bound and not index:
+                    require(all(type(j.get(k)) is type(m[k]) and j[k] == m[k] for k in IDENTITY)
+                            and ("tof_mount_degrees" in j) == ("tof_mount_degrees" in m)
+                            and type(j.get("tof_mount_degrees", -1)) is int
+                            and j.get("tof_mount_degrees", -1) == orientation,
+                            "Index belongs to another capture")
+                else:
+                    require(not any(k in j for k in IDENTITY+("tof_mount_degrees",)), "Unexpected or incomplete capture identity")
                 kind = j["stream"]
                 require(kind in self.events, "Unexpected stream")
                 event = Event(j["seq"], j["source_ns"], j["elapsed_ns"], j["offset"], j["bytes"],
                               j.get("imu_epoch", 0), j.get("discontinuity", 0), j.get("missing_before", 0))
                 require(all(type(x) is int and 0 <= x < 2**63 for x in event)
                         and (index > 0 or event.elapsed_ns == 0) and event.elapsed_ns >= previous
-                        and event.source_ns > 0 and event.seq > sequences[kind]
+                        and event.elapsed_ns + m["host_start_ns"] < 2**63
+                        and event.source_ns > 0 and sequences[kind] < event.seq < 2**63-24
                         and event.offset == positions[kind] and 0 < event.size <= 16*1024*1024
                         and event.offset+event.size <= sizes[kind], "Invalid event or truncated payload")
                 if self.events[kind]:
-                    require(event.source_ns >= self.events[kind][-1].source_ns, "Clock moved backwards")
+                    last = self.events[kind][-1].source_ns
+                    require(event.source_ns > last or (kind != "imu" and event.source_ns == last),
+                            "Invalid stream clock")
+                    gaps[kind] += event.seq-sequences[kind]-1
                 if kind == "imu":
-                    require(event.size%80 == 0 and event.size <= 24*80 and "imu_epoch" in j, "Invalid IMU batch")
+                    require(event.size%80 == 0 and event.size <= 24*80 and event.epoch < 2**32
+                            and event.flags < 2**32 and all(k in j for k in ("imu_epoch","discontinuity","missing_before")),
+                            "Invalid IMU batch")
+                    flagged += bool(event.flags or event.missing)
                 elif kind == "tof":
                     require(event.size == 48*32*18, "Invalid ToF payload size")
                 elif m["rgb_encoding"] == "rgb8":
@@ -119,13 +201,27 @@ class Recording:
         require(all(counts[k] and counts[k] == m[k+"_count"] for k in sizes)
                 and sum(map(len, self.events.values())) == m["events"]
                 and positions == sizes and previous == m["elapsed_ns"], "Recording index mismatch")
-        self.origin = self.events["tof"][0].source_ns
+        require(not bound or digest.hexdigest() == m["index_sha256"], "Corrupt recording index")
+        require(all(gaps[k] == m.get(k+"_sequence_gaps") for k in gaps)
+                and flagged == m.get("imu_discontinuities")
+                and 0 <= m.get("imu_invalid_times", -1) <= counts["imu"]
+                and (m["status"] == "gaps") == bool(flagged or any(gaps.values())),
+                "Incorrect discontinuity summary")
+        require(not use_depth or orientation != 0,
+                "This device has a 0 degree ToF mount. The SDK reference projection requires 90 degrees.")
+        require(not use_depth or orientation == 90 or m["simulated"],
+                "Unknown ToF mount. Use RGB + IMU or confirm the physical configuration before a new recording.")
+        self.origin = self.events["tof" if use_depth else "imu"][0].source_ns
         self.files = {}
         self._rgb_arrival = [e.elapsed_ns for e in self.events["rgb"]]
 
     def __enter__(self):
-        for stream in self.events:
-            self.files[stream] = (self.path / (stream+".bin")).open("rb")
+        try:
+            for stream in self.payloads:
+                self.files[stream] = (self.path / (stream+".bin")).open("rb")
+        except OSError:
+            self.__exit__()
+            raise
         return self
 
     def __exit__(self, *args):
@@ -141,6 +237,7 @@ class Recording:
 
     def pairs(self, seconds=None):
         """Host arrival is used only for association. Retain the original clock distinction."""
+        require("tof" in self.payloads, "No depth payload in RGB/IMU mode")
         for depth in self.events["tof"]:
             if seconds and depth.elapsed_ns > seconds*1.e9:
                 break
@@ -160,6 +257,7 @@ class Recording:
         return cv.flip(bgr, 1)
 
     def points(self, event):
+        require("tof" in self.payloads, "No depth payload in RGB/IMU mode")
         data = self._bytes("tof", event)
         n = 1536
         radial = np.frombuffer(data, "<f4", n)
@@ -178,11 +276,11 @@ class Recording:
                   & (uv[:, 0] < self.width) & (uv[:, 1] < self.height))
         return cells[inside], xyz[inside], uv[inside]
 
-    def imu(self, seconds=None):
+    def imu(self, seconds=None, *, origin_ns=None, padding_s=.5, include_ticks=False):
         blocks, spans = [], []
         previous, epoch, segment = 0, -1, 0
         for e in self.events["imu"]:
-            if seconds and e.elapsed_ns > (seconds+.5)*1.e9:
+            if seconds and e.elapsed_ns > (seconds+padding_s)*1.e9:
                 break
             a = np.frombuffer(self._bytes("imu", e), IMU)
             require(np.array_equal(a["seq"], np.arange(e.seq, e.seq+len(a), dtype=np.uint64))
@@ -198,10 +296,10 @@ class Recording:
         time = raw["time"].astype(np.int64)
         valid = (((raw["flags"] & 61) == 1) & (time > 0) &
                  (((raw["flags"] & 2) == 0) | ((raw["earliest"] <= raw["time"]) & (raw["latest"] >= raw["time"]))) &
-                 (np.max(np.abs(raw["gyro"]), axis=1)<math.radians(249.9)) &
-                 (np.max(np.abs(raw["acc"]), axis=1)<1.999*9.80665))
+                 ~saturated_samples(raw))
         dt = np.diff(time)
         cuts = np.cumsum(np.r_[True, (dt <= 0) | (dt > 5000000) | ~valid[1:] | ~valid[:-1] | (np.diff(labels)!=0)])
-        times = (time[valid]-self.origin)*1.e-9
+        times = (time[valid]-(self.origin if origin_ns is None else origin_ns))*1.e-9
         require(np.all(np.diff(times)>0), "Non-monotonic fitted IMU times")
-        return times, raw["gyro"][valid].astype(float), raw["acc"][valid].astype(float), cuts[valid]
+        result = times, raw["gyro"][valid].astype(float), raw["acc"][valid].astype(float), cuts[valid]
+        return result+(raw["tick"][valid],) if include_ticks else result

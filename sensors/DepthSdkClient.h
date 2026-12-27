@@ -42,6 +42,7 @@ public:
     quint64 stopRevision() const { return m_stopRevision; }
     bool shutdown();
     Motion::Session *motion() { return &m_motion; }
+    const CxwlDepthMotionCapabilities &motionCapabilities() const { return m_motionStart.capabilities(); }
     bool motionRequested() const { return m_motionRequested; }
     bool setMotionRequested(bool enable);
 

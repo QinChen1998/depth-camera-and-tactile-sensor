@@ -5,7 +5,7 @@ import cv2 as cv
 import numpy as np
 
 
-MotionEdge = namedtuple("MotionEdge", "rotation translation count rms ray_fit", defaults=[None])
+MotionEdge = namedtuple("MotionEdge", "rotation translation count rms ray_fit flow_p80", defaults=[None, np.inf])
 Observations = namedtuple("Observations", "image pixels metric seq time")
 
 
@@ -111,8 +111,15 @@ def nearest_depth(uv, xyz, pixels, width, smooth=False):
     result = np.full(len(pixels), np.nan)
     if len(xyz)<4 or not len(pixels):
         return result
-    tree = cv.flann_Index(np.ascontiguousarray(uv, np.float32), dict(algorithm=1, trees=3))
-    ids, d2 = tree.knnSearch(np.ascontiguousarray(pixels, np.float32), 4, params={"checks": 24})
+    cells = np.ascontiguousarray(uv, np.float32)
+    query = np.ascontiguousarray(pixels, np.float32)
+    # Exact neighbours make the sparse association independent of FLANN's
+    # randomized trees and keep the backing buffers alive on OpenCV 4.x.
+    if len(query) <= 2048:
+        d2, ids = cv.batchDistance(query, cells, cv.CV_32F, normType=cv.NORM_L2SQR, K=4)
+    else:
+        tree = cv.flann_Index(cells, dict(algorithm=1, trees=3))
+        ids, d2 = tree.knnSearch(query, 4, params={"checks": 24})
     depth = xyz[ids, 2]
     gap = depth.max(1)-depth.min(1)
     radius = width/2304.*31.
@@ -169,15 +176,73 @@ def features(gray, camera, uv, xyz, seq, time):
     return Observations(gray, pixels[valid], camera.rays(pixels[valid])*z[valid, None], seq, time)
 
 
-def estimate_edge(previous, current, camera):
-    """Estimate current camera -> previous camera, in metres and radians."""
+def _local_fit(pts, xy, camera, pick, r, t, delta, flow):
+    """Robustly refine small optical flow without assuming a stationary camera.
+
+    Scale rotation and translation by their typical image displacement.
+    On noisy, weakly conditioned scenes this bounds the effect of a few
+    incorrect tracks. Well-resolved motion needs little or no damping.
+    """
+    reference = pts[pick]
+    measured = xy[pick]
+    v = np.zeros(6)
+    focal = float(np.sqrt(camera.K[0, 0]*camera.K[1, 1]))
+    scale = np.median(reference[:, 2])
+    if scale <= .03:
+        return r, t, pick, delta
+    prior = np.diag(focal*np.r_[np.ones(3), np.full(3, 1./scale)])
+    # Both noise and inlier flow are in pixels. Keep the regularizer
+    # bounded if an otherwise static scene contains an outlying feature.
+    noise = float(np.median(np.linalg.norm(delta, axis=1)))
+    damping = min(.25, 2.*noise)/max(.1, flow)
+    for _ in range(5):
+        pixels, jac = cv.projectPoints(reference, v[:3], v[3:], camera.K, camera.D)
+        residual = pixels[:, 0]-measured
+        length = np.linalg.norm(residual, axis=1)
+        limit = np.clip(2.*np.median(length), .10, .50)
+        weights = np.repeat(1./np.sqrt(1.+(length/limit)**2), 2)
+        matrix = np.vstack((weights[:, None]*jac[:, :6], prior*damping))
+        target = np.r_[weights*residual.ravel(), (prior @ v)*damping]
+        step, _, rank, _ = np.linalg.lstsq(matrix, target, rcond=1.e-7)
+        if rank < 6 or not np.isfinite(step).all():
+            return r, t, pick, delta
+        v -= step
+        if np.linalg.norm(step) < 1.e-7:
+            break
+    if (np.linalg.norm(v[:3]) >= np.pi/4 or np.linalg.norm(v[3:]) >= .50
+            or np.any(reference @ mat(v[:3])[2]+v[5] <= 0)):
+        return r, t, pick, delta
+    predicted = cv.projectPoints(reference, v[:3], v[3:], camera.K, camera.D)[0][:, 0]
+    revised = predicted-measured
+    cutoff = 2.5*limit
+    good = np.linalg.norm(revised, axis=1) <= cutoff
+    if good.sum() < max(14, .55*len(pts), .75*len(pick)) or np.linalg.det(np.cov(measured[good].T)) < 1.e5:
+        return r, t, pick, delta
+
+    def objective(errors, transform):
+        reprojection = limit**2*np.sum(np.log1p(np.sum(errors**2, axis=1)/limit**2))
+        return reprojection+damping**2*np.sum((prior @ transform)**2)
+
+    if objective(revised, v) < objective(delta, np.r_[r.ravel(), t.ravel()]):
+        return v[:3].copy(), v[3:].copy(), pick[good], revised[good]
+    return r, t, pick, delta
+
+
+def estimate_edge(previous, current, camera, initial=None, *, robust=False):
+    """Estimate current camera -> previous camera, in metres and radians.
+
+    Only local depth odometry opts into the small-flow refinement. Keep
+    independent loop checks and inertial search predictions unregularized.
+    """
     if len(previous.pixels)<18:
         return None
     params = dict(winSize=(21, 21), maxLevel=3,
                   criteria=(cv.TERM_CRITERIA_COUNT | cv.TERM_CRITERIA_EPS, 25, .01))
-    orig = previous.pixels.reshape(-1, 1, 2)
-    tracked, ok1, err = cv.calcOpticalFlowPyrLK(previous.image, current, orig, None, **params)
-    reverse, ok2, _ = cv.calcOpticalFlowPyrLK(current, previous.image, tracked, None, **params)
+    orig = np.ascontiguousarray(previous.pixels, dtype=np.float32).reshape(-1, 1, 2)
+    flags = 0 if initial is None else cv.OPTFLOW_USE_INITIAL_FLOW
+    tracked, ok1, err = cv.calcOpticalFlowPyrLK(previous.image, current, orig, initial, flags=flags, **params)
+    back = orig.copy() if initial is not None else None
+    reverse, ok2, _ = cv.calcOpticalFlowPyrLK(current, previous.image, tracked, back, flags=flags, **params)
     ok = (ok1.ravel().astype(bool) & ok2.ravel().astype(bool) & (err.ravel()<22)
           & (np.linalg.norm((orig-reverse).reshape(-1, 2), axis=1)<.9))
     xy = tracked.reshape(-1, 2)[ok].astype(float)
@@ -195,10 +260,18 @@ def estimate_edge(previous, current, camera):
     projected = cv.projectPoints(pts[pick], r, t, camera.K, camera.D)[0][:, 0]
     delta = projected-xy[pick]
     rms = float(np.sqrt(np.sum(delta*delta)/len(pick)))
+    # A refinement must never rescue a rejected PnP step.
+    if not (rms < 1.7 and np.linalg.norm(t) < .50 and rotation_angle(mat(r)) < 45):
+        return None
+    flow = np.inf
+    if robust:
+        motion = np.linalg.norm(xy[pick]-previous.pixels[ok][pick], axis=1)
+        flow = float(np.percentile(motion, 80))
+        if flow < 2.:
+            r, t, pick, delta = _local_fit(pts, xy, camera, pick, r, t, delta, flow)
+            rms = float(np.sqrt(np.sum(delta*delta)/len(pick)))
     rot = mat(r).T
     trans = -rot @ t.ravel()
-    if not (rms<1.7 and np.linalg.norm(trans)<.50 and rotation_angle(rot)<45):
-        return None
     # When gyro fusion revises the rotation, translation must be solved again.
     # Store this small linear operator instead of the full feature tracks.
     rays = camera.rays(xy[pick])
@@ -210,4 +283,4 @@ def estimate_edge(previous, current, camera):
     normal = terms.sum(axis=0)
     weighted_points = np.einsum("nij,nk->ijk", terms, pts[pick])
     fit = np.linalg.solve(normal, weighted_points.reshape(3, 9)) if np.linalg.cond(normal)<1.e4 else None
-    return MotionEdge(rot, trans, len(pick), rms, fit)
+    return MotionEdge(rot, trans, len(pick), rms, fit, flow)

@@ -60,6 +60,8 @@ struct AttitudeSeed {
 class Attitude {
 public:
     void reset();
+    // Invalidate the current solution, retaining diagnostics for this capture.
+    void loseContinuity();
     void setMount(QQuaternion sensorToOptical);
     AttitudeSeed snapshot() const;
     void restore(const AttitudeSeed &seed);
@@ -69,16 +71,22 @@ public:
     std::optional<Pose> at(quint64 boardNs) const;
     quint64 resets() const { return m_resets; }
     quint64 invalidTimes() const { return m_invalidTimes; }
+    quint64 isolatedTicks() const { return m_isolatedTicks; }
     const QVector3D &bias() const { return m_bias; }
 private:
-    void loseContinuity();
     void step(const CxwlDepthImuSample &s);
+    bool nearRest(const CxwlDepthImuSample &s) const;
+    void clearRest();
+    bool updateRest(const QVector3D &rawAccel, const QVector3D &gyro, double dt);
     QQuaternion m_mount;
     QVector3D m_bias, m_restGyro, m_restAccel;
     Pose m_pose;
     std::deque<Pose> m_history;
     quint64 m_lastSequence = 0, m_lastNs = 0, m_resets = 0, m_invalidTimes = 0;
-    quint32 m_lastEpoch = 0;
+    quint64 m_isolatedTicks = 0;
+    quint32 m_lastEpoch = 0, m_lastTick = 0;
+    bool m_pendingTick = false;
+    float m_gyroVariance = 0, m_accelVariance = 0;
     double m_quietSeconds = 0;
     int m_quietCount = 0;
 };

@@ -18,12 +18,12 @@ QVector3D multiply(const QMatrix3x3 &r, QVector3D v) {
 }
 CameraModel loadReference() {
     CameraModel c;
-    QFile file(":/camera/tof_to_rgb_sdk320.json");
+    QFile file(":/camera/tof_to_rgb_sdk330.json");
     if (!file.open(QIODevice::ReadOnly)) return c;
     const auto root=QJsonDocument::fromJson(file.readAll()).object();
     const auto rgb=root["rgb_optical_model"].toObject();
     const auto k=rgb["K"].toArray(), d=rgb["D"].toArray(), r=root["R"].toArray(), t=root["t_m"].toArray();
-    if (r.size()!=3 || t.size()!=3 || k.size()!=3 || d.size()!=5
+    if (root["tof_mount_degrees"]!=90 || r.size()!=3 || t.size()!=3 || k.size()!=3 || d.size()!=5
         || rgb["image_size"].toArray()!=QJsonArray{2304,1296}
         || rgb["model_pixels_to_sdk_pixels"].toArray()!=QJsonArray{QJsonArray{-1,0,2303},QJsonArray{0,1,0},QJsonArray{0,0,1}}) return c;
     for (int i=0;i<3;++i) {

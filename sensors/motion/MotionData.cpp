@@ -21,6 +21,12 @@ bool finite(const QVector3D &v) {
 bool clipped(const QVector3D &a, float limit) {
     return std::max({std::abs(a.x()), std::abs(a.y()), std::abs(a.z())}) >= limit;
 }
+bool atRawLimit(const int16_t (&axis)[3]) {
+    for (auto value : axis)
+        if (value == std::numeric_limits<int16_t>::min() || value == std::numeric_limits<int16_t>::max())
+            return true;
+    return false;
+}
 bool copyPlane(QByteArray &out, const CxwlDepthImage &image, QSize grid, uint32_t format, int bytes) {
     const auto stride = quint64(grid.width()) * bytes;
     if (grid.isEmpty() || grid.width() > 48 || grid.height() > 32 || !image.data
@@ -54,6 +60,10 @@ Packet Packet::fromImage(const CxwlDepthFrame &frame) {
 
 bool Packet::setTof(const CxwlDepthFrameEx &frame, const QByteArray &depth, const CxwlDepthFrame &cloud) {
     const auto &f = frame.frame;
+    if (frame.size<sizeof(frame) || f.size<sizeof(f) || cloud.size<sizeof(cloud)
+        || f.session_epoch!=sessionEpoch || f.mode!=mode || f.sequence!=sequence || f.timestamp_ns!=sourceNs
+        || generation!=QString::fromUtf8(f.capture_generation_utf8)
+        || qstrcmp(f.device_id_utf8,cloud.device_id_utf8)!=0) return false;
     grid = QSize(int(f.image.width), int(f.image.height));
     if (stream != Stream::Tof || f.stream != CXWL_DEPTH_STREAM_DEPTH || cloud.stream!=CXWL_DEPTH_STREAM_POINT_CLOUD
         || cloud.coordinate!=CXWL_DEPTH_COORDINATE_SENSOR_XYZ || f.clock_domain != CXWL_DEPTH_CLOCK_BOARD_MONOTONIC
@@ -85,7 +95,9 @@ Packet Packet::fromImu(const CxwlDepthImuBatch &batch, quint32 mode) {
 }
 
 bool Packet::valid() const {
-    if (mode < 1 || mode > 6 || !sequence || !sourceNs || arrivalNs <= 0
+    // The on-disk JSON stores signed 64-bit clock and sequence values.
+    if (mode < 1 || mode > 6 || !sequence || sequence>INT64_MAX-24 || !sourceNs || sourceNs>INT64_MAX
+        || sessionEpoch>INT64_MAX || missing>INT64_MAX || arrivalNs <= 0
         || generation.isEmpty() || generation.size() > 128) return false;
     if (stream == Stream::Rgb)
         return !rgb.isNull() && rgb.format() == QImage::Format_RGB888
@@ -101,7 +113,7 @@ bool Packet::valid() const {
         }
         return true;
     }
-    if (stream!=Stream::Imu || samples.isEmpty() || samples.size() > 24 || sequence > std::numeric_limits<quint64>::max()-24) return false;
+    if (stream!=Stream::Imu || samples.isEmpty() || samples.size() > 24) return false;
     for (qsizetype i = 0; i < samples.size(); ++i) {
         const auto &s = samples[i];
         if (s.sequence != sequence + i || s.tick24 > 0xffffffu
@@ -160,7 +172,7 @@ bool AttitudeSeed::valid() const {
     return sequence && boardNs && validRotation(orientation) && finite(bias) && bias.length()<.2f;
 }
 AttitudeSeed Attitude::snapshot() const {
-    if (!m_pose.valid) return {};
+    if (!m_pose.valid || m_pendingTick) return {};
     return {m_pose.orientation, m_bias, m_lastNs, m_lastSequence, m_lastEpoch};
 }
 void Attitude::restore(const AttitudeSeed &seed) {
@@ -187,17 +199,67 @@ void Attitude::setMount(QQuaternion q) {
 void Attitude::loseContinuity() {
     if (m_lastNs || m_pose.valid) ++m_resets;
     m_history.clear();
+    m_pendingTick = false;
     m_lastNs = 0;
     m_pose = {};
-    m_bias = m_restGyro = m_restAccel = {};
+    m_bias = {};
+    clearRest();
+}
+void Attitude::clearRest() {
+    m_restGyro = m_restAccel = {};
+    m_gyroVariance = m_accelVariance = 0;
     m_quietCount = 0;
     m_quietSeconds = 0;
+}
+
+bool Attitude::updateRest(const QVector3D &rawAccel, const QVector3D &gyro, double dt) {
+    // A quiet sensor can have a DC offset close to the bias limit. Apply that
+    // limit to the mean, with independent bounds on spikes and vibration.
+    if (std::abs(rawAccel.length() - Gravity) >= .30f ||
+        (gyro - m_bias).length() >= (m_pose.valid ? .05f : .11f) ||
+        (m_quietCount && (rawAccel - m_restAccel).length() >= .42f)) {
+        clearRest();
+        return false;
+    }
+    // Online vector variance. Cap the weight of the history so the reference
+    // can track slowly changing bias without accumulating an unbounded buffer.
+    if (m_quietCount) m_quietSeconds += dt;
+    m_quietCount = std::min(m_quietCount+1, 500);
+    const float weight = 1.f / m_quietCount;
+    auto update = [weight](const QVector3D &value, QVector3D &mean, float &variance) {
+        const auto delta = value - mean;
+        mean += weight * delta;
+        variance = (1.f - weight) * (variance + weight * delta.lengthSquared());
+    };
+    update(gyro, m_restGyro, m_gyroVariance);
+    update(rawAccel, m_restAccel, m_accelVariance);
+    if (m_quietSeconds < .32) return false;
+    // LSM6DS3TR-C Table 3 gives a typical zero-rate level per chip
+    // axis. A static vector can exceed 0.055 rad/s even while each axis
+    // stays below 3 deg/s. Retain an additional bound on the vector norm.
+    const bool rateTooHigh = m_pose.valid
+        ? (m_restGyro - m_bias).length() >= .010f
+        : m_restGyro.length() >= .070f ||
+          clipped(m_mount.conjugated().rotatedVector(m_restGyro), qDegreesToRadians(3.f));
+    if (rateTooHigh ||
+        m_gyroVariance >= .015f*.015f || m_accelVariance >= .09f*.09f ||
+        std::abs(m_restAccel.length() - Gravity) >= .30f) {
+        clearRest();
+        return false;
+    }
+    return true;
 }
 void Attitude::zeroHeading() {
     if (!m_pose.valid || std::abs(m_pose.pitch()) > 88) return;
     const auto offset = QQuaternion::fromAxisAndAngle(0, 1, 0, -float(m_pose.heading()));
     m_pose.orientation = (offset * m_pose.orientation).normalized();
     for (auto &p : m_history) p.orientation = (offset * p.orientation).normalized();
+}
+
+bool Attitude::nearRest(const CxwlDepthImuSample &s) const {
+    return m_pose.valid && m_pose.stationary && !atRawLimit(s.accel_raw) && !atRawLimit(s.gyro_raw)
+        && (vectorOf(s.specific_force_m_s2) - m_restAccel).length() < .18f
+        && (m_mount.rotatedVector(vectorOf(s.gyro_rad_s)) - m_bias).length() < .04f;
 }
 
 void Attitude::push(const Packet &p) {
@@ -210,6 +272,13 @@ void Attitude::push(const Packet &p) {
         if (!(s.flags & CXWL_IMU_TIME_VALID) || (s.flags & (CXWL_IMU_CLOCK_RESET | CXWL_IMU_TIME_WARMUP
                                                         | CXWL_IMU_NO_FIT | CXWL_IMU_TICK_REJECTED))) {
             ++m_invalidTimes;
+            // A single rejected counter is not proof of lost measurements.
+            // Keep the last *dated* pose while waiting for a second good
+            // anchor. Never integrate this sample or give it a timestamp.
+            if (!m_pendingTick && s.flags == CXWL_IMU_TICK_REJECTED && nearRest(s)) {
+                m_pendingTick = true;
+                continue;
+            }
             loseContinuity();
             continue;
         }
@@ -218,12 +287,27 @@ void Attitude::push(const Packet &p) {
 }
 
 void Attitude::step(const CxwlDepthImuSample &s) {
+    if (m_pendingTick) {
+        // SDK 3.3 IMU at ~1.72 kHz, 24-bit chip counter. Both real
+        // endpoints must agree on two sample periods, including at wrap.
+        const auto elapsed = s.timestamp_ns - m_lastNs;
+        const auto ticks = (s.tick24 - m_lastTick) & 0xffffffu;
+        m_pendingTick = false;
+        if (s.timestamp_ns <= m_lastNs || elapsed < 1000000 || elapsed > 1300000
+            || ticks < 44 || ticks > 52 || !nearRest(s))
+            loseContinuity();
+        else
+            ++m_isolatedTicks;
+    }
     if (m_lastNs && (s.timestamp_ns <= m_lastNs || s.timestamp_ns - m_lastNs > MaxStepNs)) loseContinuity();
     const double dt = m_lastNs ? (s.timestamp_ns - m_lastNs)*1e-9 : 0.;
     m_lastNs = s.timestamp_ns;
+    m_lastTick = s.tick24;
     const auto rawAccel = vectorOf(s.specific_force_m_s2);
     const auto rawGyro = vectorOf(s.gyro_rad_s);
-    if (clipped(rawAccel, 1.999f * Gravity) || clipped(rawGyro, qDegreesToRadians(249.9f))) {
+    // At 0.061 mg/LSB even +32767 falls just below 1.999 g.
+    if (atRawLimit(s.accel_raw) || atRawLimit(s.gyro_raw)
+        || clipped(rawAccel, 1.999f * Gravity) || clipped(rawGyro, qDegreesToRadians(249.9f))) {
         loseContinuity();
         m_pose.saturated = true;
         return;
@@ -235,19 +319,7 @@ void Attitude::step(const CxwlDepthImuSample &s) {
     m_pose.acceleration = a;
     m_pose.angularRate = w;
     const float deviation = std::abs(a.length() - Gravity);
-    const bool quiet = deviation < .30f && (w-m_bias).length() < .055f
-        && (!m_quietCount || (rawAccel - m_restAccel).length() < .42f);
-    if (quiet) {
-        m_quietSeconds += dt;
-        m_quietCount=std::min(m_quietCount+1, 500);
-        const float alpha = 1.f / m_quietCount;
-        m_restGyro += (w - m_restGyro) * alpha;
-        m_restAccel += (rawAccel - m_restAccel) * alpha;
-    } else {
-        m_quietCount = 0;
-        m_quietSeconds = 0;
-    }
-    m_pose.stationary = m_quietSeconds >= .32;
+    m_pose.stationary = updateRest(rawAccel, w, dt);
     m_pose.rawGravity = m_restAccel;
     if (!m_pose.valid) {
         if (!m_pose.stationary) return;
@@ -282,7 +354,7 @@ void Attitude::step(const CxwlDepthImuSample &s) {
 }
 
 std::optional<Pose> Attitude::at(quint64 ns) const {
-    if (!ns || m_history.empty() || !m_pose.valid) return {};
+    if (!ns || m_history.empty() || !m_pose.valid || (m_pendingTick && ns > m_pose.boardNs)) return {};
     if (ns >= m_pose.boardNs) return ns - m_pose.boardNs <= PoseSkewNs ? std::optional<Pose>(m_pose) : std::nullopt;
     const auto hi = std::lower_bound(m_history.cbegin(), m_history.cend(), ns,
         [](const Pose &p, quint64 t){return p.boardNs < t;});

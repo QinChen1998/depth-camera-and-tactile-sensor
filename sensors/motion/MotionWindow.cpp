@@ -2,6 +2,7 @@
 #include "MotionInstrument.h"
 #ifndef DCTS_CUSTOMER_BUILD
 #include "MotionReview.h"
+#include "MotionSlam.h"
 #endif
 #include "MotionSpatialView.h"
 #include "../DepthSdkClient.h"
@@ -48,9 +49,9 @@ Window::Window(RvSessionController *controller,QWidget *parent)
     auto *layout=new QVBoxLayout(this);
     layout->setContentsMargins(14,12,14,12); layout->setSpacing(8);
     auto *controls=new QHBoxLayout;
-    m_source=label(this,false); m_source->setSizePolicy(QSizePolicy::Preferred,QSizePolicy::Preferred);
+    m_source=label(this,false); m_source->setObjectName("motionSource");
     auto font=m_source->font(); font.setWeight(QFont::DemiBold); m_source->setFont(font);
-    controls->addWidget(m_source); controls->addStretch();
+    controls->addWidget(m_source,1);
     m_request=new QCheckBox(this); m_request->setObjectName("motionRequested");
     m_capture=button("motionCapture",this); m_pause=button("motionPause",this);
     m_restart=button("motionRestart",this); m_demo=button("motionDemo",this); m_open=button("motionOpen",this);
@@ -117,6 +118,8 @@ Window::Window(RvSessionController *controller,QWidget *parent)
 #ifndef DCTS_CUSTOMER_BUILD
         m_review=new Review(m_player,m_tabs);
         m_tabs->addTab(m_review,QString());
+        m_slam=new SlamPanel(m_player,m_tabs);
+        m_tabs->addTab(m_slam,QString());
 #endif
         connect(m_player,&Player::changed,this,&Window::refresh);
         connect(m_player,&Player::failed,this,[this](const QString &error){
@@ -171,6 +174,9 @@ void Window::closeEvent(QCloseEvent *event) {
     }
     m_closing=false;
     m_ahead.reset();
+#ifndef DCTS_CUSTOMER_BUILD
+    if (m_slam) m_slam->stop();
+#endif
     if (m_player) m_player->pause(true);
     QWidget::closeEvent(event);
 }
@@ -189,6 +195,13 @@ void Window::openOffline(const QString &path) {
         window->m_result->hide(); window->m_folder->clear(); window->player()->demo();
     }
 }
+#ifndef DCTS_CUSTOMER_BUILD
+bool Window::openSlam(const QString &manifest) {
+    if (!m_slam || !m_player || !m_player->recording()) return false;
+    m_tabs->setCurrentWidget(m_slam);
+    return m_slam->load(manifest);
+}
+#endif
 bool Window::play(const QString &path) {
     if (!m_player) return false;
     QString error;
@@ -259,8 +272,13 @@ void Window::retranslate() {
     m_tabs->setTabText(1,tr("Spatial measurements"));
     m_tabs->setTabText(2,tr("Three-stream recording"));
     if (m_review) m_tabs->setTabText(3,tr("Analysis lab"));
+#ifndef DCTS_CUSTOMER_BUILD
+    if (m_slam) m_tabs->setTabText(4,tr("Visual-inertial SLAM"));
+#endif
     m_request->setText(tr("Enable IMU on start"));
     m_demo->setText(tr("Offline demo")); m_open->setText(tr("Open recording…"));
+    if (m_player) for (auto *b:{m_demo,m_open})
+        b->setFixedWidth(std::max(80,b->fontMetrics().horizontalAdvance(b->text())+24));
     m_zero->setText(tr("Zero yaw")); m_restart->setText(tr("Restart"));
     m_cancel->setText(tr("Cancel"));
     m_back->setText(tr("Previous ToF")); m_next->setText(tr("Next ToF"));
@@ -268,6 +286,12 @@ void Window::retranslate() {
     m_lossless->setText(tr("Store RGB8 without compression"));
     m_folder->setPlaceholderText(tr("The recording folder will appear here."));
     refresh();
+    // Language changes arrive after a resize can have laid out the former
+    // button captions. Reflow the top row before the next paint.
+    if (isVisible() && m_player) {
+        layout()->invalidate();
+        layout()->activate();
+    }
 }
 void Window::refresh() {
     if (!isVisible() && !m_closing) return;
@@ -319,6 +343,7 @@ void Window::refresh() {
     } else if (m_tabs->currentIndex()==1) m_spatial->refresh();
 #ifndef DCTS_CUSTOMER_BUILD
     else if (m_tabs->currentIndex()==3 && m_review) m_review->refresh();
+    else if (m_tabs->currentIndex()==4 && m_slam) m_slam->refresh();
 #endif
     m_lossless->setEnabled(!locked && !replay);
     m_storage->setText(tr("RGB timestamps are host decode times. ToF and IMU use board time. Streams are recorded independently.")+

@@ -11,6 +11,7 @@ param(
 )
 $ErrorActionPreference='Stop'
 $project=(Resolve-Path (Join-Path $PSScriptRoot '../..')).Path
+$depthPin=Import-PowerShellDataFile -LiteralPath (Join-Path $project 'tools/depth_sdk.psd1')
 . (Join-Path $project 'tools/resolve_vs2022_toolchain.ps1')
 $work=[IO.Path]::GetFullPath($BuildDirectory)
 $validation=Join-Path $project 'x64\validation'
@@ -74,7 +75,7 @@ function Get-SourceSnapshot {
 
 function Assert-EditionInfo($Info){
     if($Info.edition -cne $Edition -or ($Info.imaging_schemes -join ',') -cne ($imagingSchemes -join ',') -or
-        $Info.version -cne $product.version -or $Info.sdk_version -cne '3.2.0' -or $Info.sdk_abi -ne 3 -or
+        $Info.version -cne $product.version -or $Info.sdk_version -cne $depthPin.Version -or $Info.sdk_abi -ne $depthPin.Abi -or
         $Info.default_imaging_scheme -cne $imagingSchemes[0] -or $Info.measurement_capture -isnot [bool] -or
         $Info.measurement_capture -cne $profile.measurement_capture){
         throw 'The desktop edition or its compiled features do not match the requested installer.'
@@ -85,8 +86,8 @@ function Get-DesktopFiles {
     $sdk=Join-Path $payload 'cxwl-depth-sdk'
     $manifest=Join-Path $sdk 'sdk-manifest.json'
     if(!(Test-Path -LiteralPath $manifest -PathType Leaf) -or
-        (Digest $manifest) -cne '4aa07e465f3810ceea19063a2341e37257d5b6a1423f72b5fcda2bb5613c6dea'){
-        throw 'The staged SDK must match the pinned Windows SDK 3.2.0 manifest.'
+        (Digest $manifest) -cne $depthPin.ManifestSha256){
+        throw 'The staged SDK must match the pinned Windows x64 IMU SDK manifest.'
     }
     $hashes=(Get-Content -LiteralPath $manifest -Raw | ConvertFrom-Json -AsHashtable).sha256
     $files=@($exe,'cxwl-depth-sdk/sdk-manifest.json')
@@ -103,9 +104,19 @@ function Get-DesktopFiles {
         if(!$installed){continue}
         $file=Join-Path $payload $installed
         if(!(Test-Path -LiteralPath $file -PathType Leaf) -or (Digest $file) -cne $entry.Value){
-            throw "The staged runtime does not match the Windows SDK 3.2.0 file: $installed"
+            throw "The staged runtime does not match the Windows IMU SDK file: $installed"
         }
         $files+=$installed
+        # Windows can resolve a decoder from the application directory before
+        # the SDK subdirectory. Verify both copies and retain both digests.
+        $name=Split-Path $installed -Leaf
+        if($depthPin.Decoders -contains $name){
+            $file=Join-Path $payload $name
+            if(!(Test-Path -LiteralPath $file -PathType Leaf) -or (Digest $file) -cne $entry.Value){
+                throw "The application decoder does not match the pinned SDK: $name"
+            }
+            $files+=$name
+        }
     }
     # Include the installer notices in the receipt, including any files copied
     # from the SDK licenses validated against the manifest above.
@@ -185,7 +196,7 @@ if(-not $UseStagedPayload){
         }
     }
     Get-ChildItem -LiteralPath $toolchain.RedistDirectories[0] -Filter '*.dll' | Copy-Item -Destination $payload
-    foreach($name in 'avcodec-61.dll','avformat-61.dll','avutil-59.dll','swresample-5.dll','swscale-8.dll'){
+    foreach($name in $depthPin.Decoders){
         if(-not (Test-Path -LiteralPath (Join-Path $payload $name) -PathType Leaf)){throw "Missing Qt FFmpeg library $name"}
     }
     $editionReport=Join-Path $work 'compiled-edition.json'

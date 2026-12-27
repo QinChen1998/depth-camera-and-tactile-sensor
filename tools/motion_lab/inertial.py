@@ -22,10 +22,18 @@ def stationary_bias(t, gyro, acc, spans):
         if j >= len(t):
             break
         w, a = gyro[i:j], acc[i:j]
-        if (spans[i] == spans[j] and j-i>100 and np.max(np.linalg.norm(w, axis=1))<.055
-                and np.max(np.abs(np.linalg.norm(a, axis=1)-9.80665))<.35
-                and np.linalg.norm(np.std(a, axis=0))<.09):
-            return np.mean(w, axis=0)
+        if spans[i] != spans[j] or j-i <= 100:
+            continue
+        # Match the attitude initialiser: gate bias on a quiet mean, spikes
+        # and vibration separately. One noisy reading is not the DC offset.
+        bias = w.mean(0)
+        if (np.linalg.norm(bias) < .070 and np.max(np.abs(bias)) < np.deg2rad(3.)
+                and np.linalg.norm(w.std(0)) < .015
+                and np.max(np.linalg.norm(w, axis=1)) < .11
+                and np.max(np.abs(np.linalg.norm(a, axis=1)-9.80665)) < .30
+                and abs(np.linalg.norm(a.mean(0))-9.80665) < .30
+                and np.linalg.norm(a.std(0)) < .09):
+            return bias
     return None
 
 

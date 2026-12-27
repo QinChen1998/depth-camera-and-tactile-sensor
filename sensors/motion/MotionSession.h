@@ -18,6 +18,8 @@ public:
     void setLink(Link link);
     void selectDevice(const QString &device);
     void setStatus(const CxwlDepthMotionStatus &status);
+    void setDeviceCapabilities(const CxwlDepthDeviceCapabilities &caps);
+    const CxwlDepthDeviceCapabilities &deviceCapabilities() const { return m_deviceCaps; }
     void clearCapture(const QString &fault={});
     bool push(Packet p);
     const Pose &pose() const { return m_attitude.latest(); }
@@ -47,14 +49,19 @@ public:
     void refresh();
 signals:
     void updated();
+    // Samples are owned by the packet. Copy what is needed before returning.
+    void imuBatchAccepted(const Motion::Packet &packet);
     void recordingFinished(const QString &path, const QString &fault);
 private:
     friend class Player;
     void applyMount(QQuaternion q, bool calibrated);
     void resetStreams();
+    qint64 clockNs() const;
+    void advanceTime(qint64 arrivalNs);
     Source m_source;
     Link m_link=Link::Idle;
     CxwlDepthMotionStatus m_status{};
+    CxwlDepthDeviceCapabilities m_deviceCaps{};
     RecordingInfo m_info;
     QString m_device;
     Packet m_video, m_depth, m_pairedVideo;
@@ -62,7 +69,7 @@ private:
     Attitude m_attitude;
     Recorder m_recorder;
     quint64 m_samples=0, m_missing=0, m_firstFifo=0, m_latestFifo=0, m_firstCount=0, m_lastSample=0;
-    qint64 m_imuArrival=0;
+    qint64 m_imuArrival=0, m_virtualNow=0;
     bool m_dirty=false, m_fresh=false, m_imagesFresh=false;
     QTimer m_notify;
 };

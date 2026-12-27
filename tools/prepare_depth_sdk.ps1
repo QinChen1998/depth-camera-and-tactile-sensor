@@ -5,9 +5,8 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-$package = 'Cxwl-Depth-Camera-SDK-v3.2.0-windows-x64'
-# Workbench runtime built from SDK 830100b (public C ABI), see SDK_SYNC_CHECKLIST.md.
-$manifestHash = '4aa07e465f3810ceea19063a2341e37257d5b6a1423f72b5fcda2bb5613c6dea'
+$pin = Import-PowerShellDataFile -LiteralPath (Join-Path $PSScriptRoot 'depth_sdk.psd1')
+$package = $pin.Package
 $SdkRoot = [IO.Path]::GetFullPath($SdkRoot)
 $manifestPath = Join-Path $SdkRoot 'sdk-manifest.json'
 $prepareLocalCopy = !(Test-Path -LiteralPath $manifestPath -PathType Leaf)
@@ -23,22 +22,23 @@ if ($prepareLocalCopy) {
     }
 }
 $inputManifest = Join-Path $inputRoot 'sdk-manifest.json'
-if ((Get-FileHash -LiteralPath $inputManifest -Algorithm SHA256).Hash -ne $manifestHash) {
+$manifestHash = (Get-FileHash -LiteralPath $inputManifest -Algorithm SHA256).Hash
+if ($manifestHash -ne $pin.ManifestSha256) {
     throw "The unpacked Windows depth SDK manifest does not match $package."
 }
 
 $manifest = Get-Content -LiteralPath $inputManifest -Raw -Encoding UTF8 | ConvertFrom-Json
-if ($manifest.sdk_version -ne '3.2.0' -or $manifest.abi_version -ne 3 -or $manifest.platform -ne 'windows-x64') {
-    throw 'The SDK package is not Windows x64 3.2.0 / ABI v3.'
+if ($manifest.sdk_version -cne $pin.Version -or $manifest.abi_version -ne $pin.Abi -or
+    $manifest.edition -cne $pin.Edition -or $manifest.platform -cne 'windows-x64' -or
+    $manifest.exported_functions -ne $pin.Exports -or ($manifest.streams -join ',') -cne 'RGB,ToF,IMU') {
+    throw "Expected the Windows x64 IMU package $package, ABI v$($pin.Abi)."
 }
-$ffmpegFiles = @('avcodec-61.dll', 'avformat-61.dll', 'avutil-59.dll', 'swresample-5.dll', 'swscale-8.dll')
+$ffmpegFiles = $pin.Decoders
 $appFiles = @('CxwlDepthSdk.dll') + $ffmpegFiles
 $sdkFiles = @('SDK/include/DepthSdk.h', 'SDK/include/DepthSdkVersion.h', 'SDK/lib/CxwlDepthSdk.lib')
 $sdkFiles += $appFiles | ForEach-Object { "SDK/bin/$_" }
-if ($prepareLocalCopy -or $DeployDirectory) {
-    $sdkFiles += $manifest.sha256.PSObject.Properties.Name | Where-Object {
-        $_ -match '^(SDK/bin/(networkinformation/|tls/)|Licenses/|LICENSE$)'
-    }
+$sdkFiles += $manifest.sha256.PSObject.Properties.Name | Where-Object {
+    $_ -match '^(SDK/bin/(networkinformation/|tls/)|Licenses/|LICENSE$)'
 }
 
 foreach ($relative in $sdkFiles) {

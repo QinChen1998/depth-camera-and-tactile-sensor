@@ -2471,6 +2471,7 @@ int runPortSmokeTests(SensorMainWindow &window,LanguageManager &language,const Q
         settle(100);
         check("ENGLISH_IMAGING_SCHEMES", models && models->itemText(0)=="Board inference"
             && models->itemText(1)=="Board inference high accuracy");
+        runMotionTests(window,language,path,check);
         out<<"RESULT "<<(pass?"PASS":"FAIL")<<Qt::endl;
         return pass?0:1;
     }
@@ -4057,7 +4058,7 @@ int runPortSmokeTests(SensorMainWindow &window,LanguageManager &language,const Q
         const auto *maintain=devices.findChild<QPushButton *>("rvDeviceMaintainCapture");
         const auto sdk=session->depthSdk()->captureDiagnostics();
         check("SDK_DEVICE_MANAGER_READY",session->depthSdk()->available()
-            &&sdk["sdk_version"]=="3.2.0"&&sdk["abi_version"]==3);
+            &&sdk["sdk_version"]=="3.3.0"&&sdk["abi_version"]==3);
         check("SDK_DEVICE_MANAGER_HAS_USB_AND_REPAIR",usb&&!grid&&recover&&maintain);
         check("DEVICE_MANAGER_NO_MANUAL_TRUST_FIELDS",!devices.findChild<QWidget *>("rvDeviceConfirm")
             &&!devices.findChild<QWidget *>("rvDeviceCameraMount")&&!devices.findChild<QWidget *>("rvDeviceTemporaryFov"));

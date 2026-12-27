@@ -28,6 +28,8 @@ public:
     void stepDepth(int direction);
     bool seeking() const { return m_seekTimer.isActive(); }
     QString sourceFile() const { return m_file; }
+    const Reader *recording() const { return m_reader.get(); }
+    QByteArray sessionHash() const { return m_reader ? m_reader->sessionHash() : QByteArray{}; }
     void pause(bool paused);
     bool paused() const { return !m_timer.isActive(); }
     bool ended() const { return m_reader && m_cursor>=m_reader->size(); }
@@ -52,6 +54,6 @@ private:
     QVector<qsizetype> m_keep;
     QElapsedTimer m_clock;
     qsizetype m_cursor=0;
-    qint64 m_position=0, m_start=0;
+    qint64 m_position=0, m_start=0, m_seekTarget=0;
 };
 } // namespace Motion

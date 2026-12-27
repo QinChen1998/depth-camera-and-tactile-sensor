@@ -1,0 +1,8 @@
+<RCC>
+  <qresource prefix="/motion/microrgbd">
+    <file alias="body.ply">assets/camera/microrgbd/body.ply</file>
+    <file alias="cover.ply">assets/camera/microrgbd/cover.ply</file>
+    <file alias="round_window.ply">assets/camera/microrgbd/round_window.ply</file>
+    <file alias="rect_window.ply">assets/camera/microrgbd/rect_window.ply</file>
+  </qresource>
+</RCC>
