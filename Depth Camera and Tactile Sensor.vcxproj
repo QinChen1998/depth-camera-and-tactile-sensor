@@ -31,19 +31,40 @@
     <IntDir>$(MSBuildProjectDirectory)\x64\obj_$(Configuration)\</IntDir>
     <OutDir Condition="'$(DctsEdition)' == 'Customer'">$(MSBuildProjectDirectory)\x64\Customer\$(Configuration)\</OutDir>
     <IntDir Condition="'$(DctsEdition)' == 'Customer'">$(MSBuildProjectDirectory)\x64\Customer\obj_$(Configuration)\</IntDir>
+    <!-- Same bits as Workbench::Device. Never share subset build products. -->
+    <DctsEditionMask Condition="'$(DctsEdition)' == 'Customer'">3</DctsEditionMask>
+    <DctsEditionMask Condition="'$(DctsEdition)' == 'Normal'">7</DctsEditionMask>
+    <DctsModuleMask Condition="'$(DctsModuleMask)' == ''">$(DctsEditionMask)</DctsModuleMask>
+    <HasCamera Condition="$([System.Text.RegularExpressions.Regex]::IsMatch('$(DctsModuleMask)', '^[1357]$'))">true</HasCamera>
+    <HasMagnetic Condition="$([System.Text.RegularExpressions.Regex]::IsMatch('$(DctsModuleMask)', '^[2367]$'))">true</HasMagnetic>
+    <HasGlove Condition="'$(DctsEdition)' == 'Normal' and '$(DctsModuleMask)' &gt;= '4'">true</HasGlove>
+    <OutDir Condition="'$(DctsModuleMask)' != '$(DctsEditionMask)'">$(OutDir)modules-$(DctsModuleMask)\</OutDir>
+    <IntDir Condition="'$(DctsModuleMask)' != '$(DctsEditionMask)'">$(IntDir)modules-$(DctsModuleMask)\</IntDir>
     <TargetName>触想工作台</TargetName>
     <CxwlGloveSdkRoot Condition="'$(CxwlGloveSdkRoot)' == ''">$(DCTS_GLOVE_SDK_DIR)</CxwlGloveSdkRoot>
-    <CxwlGloveSdkRoot Condition="'$(CxwlGloveSdkRoot)' == ''">$(MSBuildProjectDirectory)\..\CXWL-Glove-SDK</CxwlGloveSdkRoot>
-    <CxwlDepthSdkRoot Condition="'$(CxwlDepthSdkRoot)' == ''">$(MSBuildProjectDirectory)\x64\sdk-dependencies\Cxwl-Depth-Camera-SDK-v3.1.2-usb-1.0.0-windows-x64</CxwlDepthSdkRoot>
+    <CxwlGloveSdkRoot Condition="'$(CxwlGloveSdkRoot)' == ''">$(MSBuildProjectDirectory)\x64\sdk-dependencies\Cxwl-Touch-Glove-SDK-v2.4.0-windows-x64</CxwlGloveSdkRoot>
+    <CxwlTactileSdkRoot Condition="'$(CxwlTactileSdkRoot)' == ''">$(DCTS_TACTILE_SDK_DIR)</CxwlTactileSdkRoot>
+    <CxwlTactileSdkRoot Condition="'$(CxwlTactileSdkRoot)' == ''">$(MSBuildProjectDirectory)\x64\sdk-dependencies\Cxwl-Tactile-Sensor-SDK-v1.1.1-windows-x64</CxwlTactileSdkRoot>
+    <CxwlDepthSdkRoot Condition="'$(CxwlDepthSdkRoot)' == ''">$(DCTS_DEPTH_SDK_DIR)</CxwlDepthSdkRoot>
+    <DepthBaseCache>$(MSBuildProjectDirectory)\x64\sdk-dependencies\CXWL-Depth-SDK-3.4.0-Base-Windows-x64</DepthBaseCache>
+    <DepthImuCache>$(MSBuildProjectDirectory)\x64\sdk-dependencies\CXWL-Depth-SDK-3.4.0-IMU-Windows-x64</DepthImuCache>
+    <CxwlDepthSdkRoot Condition="'$(CxwlDepthSdkRoot)' == '' and Exists('$(DepthBaseCache)\sdk-manifest.json') and ('$(DctsEdition)' == 'Customer' or !Exists('$(DepthImuCache)\sdk-manifest.json'))">$(DepthBaseCache)</CxwlDepthSdkRoot>
+    <CxwlDepthSdkRoot Condition="'$(CxwlDepthSdkRoot)' == ''">$(DepthImuCache)</CxwlDepthSdkRoot>
+    <CxwlDepthUsbRoot Condition="'$(CxwlDepthUsbRoot)' == ''">$(DCTS_DEPTH_USB_DIR)</CxwlDepthUsbRoot>
+    <CxwlDepthUsbRoot Condition="'$(CxwlDepthUsbRoot)' == ''">$(MSBuildProjectDirectory)\x64\sdk-dependencies\Cxwl-Depth-Camera-SDK-v3.1.2-usb-1.0.0-windows-x64</CxwlDepthUsbRoot>
   </PropertyGroup>
   <Import Project="$(QtMsBuild)\qt_defaults.props"/>
   <PropertyGroup Label="QtSettings" Condition="'$(Configuration)' == 'Debug'">
-    <QtModules>core;gui;widgets;network;multimedia;serialport;concurrent</QtModules>
+    <QtModules>core;gui;widgets;network;concurrent</QtModules>
     <QtBuildConfig>release</QtBuildConfig>
   </PropertyGroup>
   <PropertyGroup Label="QtSettings" Condition="'$(Configuration)' == 'Release'">
-    <QtModules>core;gui;widgets;network;multimedia;serialport;concurrent</QtModules>
+    <QtModules>core;gui;widgets;network;concurrent</QtModules>
     <QtBuildConfig>release</QtBuildConfig>
+  </PropertyGroup>
+  <PropertyGroup Label="QtSettings">
+    <QtModules Condition="'$(HasCamera)' == 'true'">$(QtModules);multimedia</QtModules>
+    <QtModules Condition="'$(HasMagnetic)' == 'true'">$(QtModules);serialport</QtModules>
   </PropertyGroup>
   <Import Project="$(QtMsBuild)\Qt.props"/>
   <ItemDefinitionGroup>
@@ -52,19 +73,30 @@
       <MultiProcessorCompilation>true</MultiProcessorCompilation>
       <WarningLevel>Level3</WarningLevel>
       <AdditionalOptions>/utf-8 /Zc:__cplusplus %(AdditionalOptions)</AdditionalOptions>
-      <AdditionalIncludeDirectories>$(CxwlDepthSdkRoot)\SDK\include;$(ProjectDir)third_party\ffmpeg_7_1_3;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <RuntimeLibrary>MultiThreadedDLL</RuntimeLibrary>
-      <PreprocessorDefinitions>NOMINMAX;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <PreprocessorDefinitions>DCTS_MODULE_MASK=$(DctsModuleMask);NOMINMAX;%(PreprocessorDefinitions)</PreprocessorDefinitions>
     </ClCompile>
     <Link>
       <SubSystem>Windows</SubSystem>
-      <AdditionalDependencies>$(CxwlDepthSdkRoot)\SDK\lib\CxwlDepthSdk.lib;$(CxwlDepthSdkRoot)\SDK\lib\CxwlDepthUsb.lib;advapi32.lib;bcrypt.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalDependencies>advapi32.lib;bcrypt.lib;%(AdditionalDependencies)</AdditionalDependencies>
       <GenerateDebugInformation>true</GenerateDebugInformation>
       <AdditionalOptions>/PDBALTPATH:%_PDB% %(AdditionalOptions)</AdditionalOptions>
     </Link>
   </ItemDefinitionGroup>
-  <ItemDefinitionGroup Condition="'$(DctsEdition)' == 'Normal'">
+  <ItemDefinitionGroup Condition="'$(HasCamera)' == 'true'">
+    <ClCompile><AdditionalIncludeDirectories>$(CxwlDepthSdkRoot)\SDK\include;$(CxwlDepthUsbRoot)\SDK\include;$(ProjectDir)third_party\ffmpeg_7_1_3;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories></ClCompile>
+    <Link><AdditionalDependencies>$(CxwlDepthSdkRoot)\SDK\lib\CxwlDepthSdk.lib;$(CxwlDepthUsbRoot)\SDK\lib\CxwlDepthUsb.lib;%(AdditionalDependencies)</AdditionalDependencies></Link>
+  </ItemDefinitionGroup>
+  <ItemDefinitionGroup Condition="'$(HasMagnetic)' == 'true'">
+    <ClCompile><AdditionalIncludeDirectories>$(CxwlTactileSdkRoot)\SDK\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories></ClCompile>
+    <Link><AdditionalDependencies>$(CxwlTactileSdkRoot)\SDK\lib\CxwlTactile.lib;%(AdditionalDependencies)</AdditionalDependencies></Link>
+  </ItemDefinitionGroup>
+  <ItemDefinitionGroup Condition="'$(HasGlove)' == 'true'">
     <ClCompile><AdditionalIncludeDirectories>$(CxwlGloveSdkRoot)\SDK\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories></ClCompile>
+    <ResourceCompile>
+      <AdditionalIncludeDirectories>$(CxwlGloveSdkRoot)\SDK\Mapping;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <PreprocessorDefinitions>DCTS_GLOVE_MAPS;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+    </ResourceCompile>
   </ItemDefinitionGroup>
   <ItemDefinitionGroup Condition="'$(DctsInstallerBuild)' == 'true'">
     <ClCompile><PreprocessorDefinitions>DCTS_INSTALLER_BUILD;%(PreprocessorDefinitions)</PreprocessorDefinitions></ClCompile>
@@ -86,19 +118,68 @@
     </ClCompile>
   </ItemDefinitionGroup>
   <ItemGroup>
+    <None Include="tools\prepare_touch_sdk.ps1"/>
+    <None Include="tools\touch_sdk.psd1"/>
     <ClCompile Include="main.cpp"/>
+    <ClCompile Include="AppSettings.cpp"/>
+    <ClInclude Include="AppSettings.h"/>
     <ClCompile Include="AppEdition.cpp"/>
     <ClInclude Include="AppEdition.h"/>
     <ClCompile Include="SensorMainWindow.cpp"/>
+    <ClInclude Include="sensors\modules\WorkspaceModule.h"/>
+    <ClCompile Include="sensors\modules\WorkspaceModule.cpp"/>
+    <ClInclude Include="sensors\shared\ContactTimeline.h"/>
+    <ClInclude Include="sensors\shared\TactileForce.h"/>
     <ClCompile Include="RuntimeDiscovery.cpp">
     </ClCompile>
-    <ClCompile Include="tests\PortSmokeTests.cpp"/>
+    <ClCompile Include="tests\PortSmokeTests.cpp" Condition="'$(DctsModuleMask)' == '$(DctsEditionMask)'"/>
+    <ClCompile Include="tests\WorkspaceModuleTests.cpp"/>
     <ClCompile Include="UiStyle.cpp"/>
     <ClCompile Include="RenderingSettings.cpp"/>
     <ClCompile Include="LanguageManager.cpp"/>
-    <ClCompile Include="TactileDockWidget.cpp"/>
+    <ClCompile Include="sensors\shared\PlyMesh.cpp"/>
+    <QtMoc Include="LanguageManager.h"/>
+    <QtMoc Include="RenderingSettings.h"/>
+    <ClInclude Include="RuntimeDiscovery.h"/>
+    <ClInclude Include="RvControlProtocol.h"/>
+    <QtMoc Include="SensorMainWindow.h"/>
+    <ClInclude Include="UiStyle.h"/>
+    <ClInclude Include="sensors\LatestSensorFrameBuffer.h"/>
+    <ClInclude Include="sensors\shared\PlyMesh.h"/>
+    <ClInclude Include="sensors\shared\TactilePlot.h"/>
+    <ClInclude Include="sensors\shared\TactileViewControls.h"/>
+    <ClInclude Include="sensors\shared\TactileProjection.h"/>
+    <ClInclude Include="sensors\shared\TactileGlyphs.h"/>
+    <ResourceCompile Include="SensorApp.rc"/>
+    <QtRcc Include="SensorResources.qrc"/>
+  </ItemGroup>
+  <ItemGroup Condition="'$(HasCamera)' == 'true'">
+    <ClCompile Include="sensors\modules\DepthCameraCommands.cpp"/>
+    <ClCompile Include="tests\CameraValidation.cpp"/>
+    <ClInclude Include="sensors\modules\DepthCameraModule.h"/>
+    <ClCompile Include="sensors\modules\DepthCameraModule.cpp"/>
     <ClCompile Include="sensors\DepthMapWidget.cpp"/>
     <ClCompile Include="sensors\DepthSdkClient.cpp"/>
+    <ClInclude Include="tests\MotionTests.h"/>
+    <ClCompile Include="tests\MotionTests.cpp"/>
+    <ClCompile Include="tests\MotionLiveValidation.cpp" Condition="'$(DctsEdition)' == 'Normal' and '$(DctsInstallerBuild)' != 'true' and '$(DctsModuleMask)' == '$(DctsEditionMask)'"/>
+    <QtMoc Include="sensors\motion\MotionWindow.h"/>
+    <ClCompile Include="sensors\motion\MotionWindow.cpp"/>
+    <QtMoc Include="sensors\motion\MotionInstrument.h"/>
+    <ClCompile Include="sensors\motion\MotionInstrument.cpp"/>
+    <QtMoc Include="sensors\motion\MotionSpatialView.h"/>
+    <ClCompile Include="sensors\motion\MotionSpatialView.cpp"/>
+    <QtMoc Include="sensors\motion\MotionPlayer.h"/>
+    <ClCompile Include="sensors\motion\MotionPlayer.cpp"/>
+    <ClInclude Include="sensors\motion\MotionGeometry.h"/>
+    <ClCompile Include="sensors\motion\MotionGeometry.cpp"/>
+    <ClInclude Include="sensors\motion\MotionData.h"/>
+    <ClCompile Include="sensors\motion\MotionData.cpp"/>
+    <ClInclude Include="sensors\motion\MotionRecording.h"/>
+    <ClCompile Include="sensors\motion\MotionRecording.cpp"/>
+    <ClInclude Include="sensors\motion\MotionStartup.h"/>
+    <QtMoc Include="sensors\motion\MotionSession.h"/>
+    <ClCompile Include="sensors\motion\MotionSession.cpp"/>
     <ClCompile Include="sensors\DepthMeasurement.cpp"/>
     <ClCompile Include="sensors\GeminiMeasurement.cpp"/>
     <ClCompile Include="sensors\MeasurementCaptureDialog.cpp"/>
@@ -126,28 +207,8 @@
     <ClCompile Include="sensors\RvTunerController.cpp"/>
     <ClCompile Include="sensors\RvTunerProtocol.cpp"/>
     <ClCompile Include="sensors\RvTunerWidget.cpp"/>
-    <ClCompile Include="sensors\TactileFrame.cpp"/>
-    <ClCompile Include="sensors\TactileSceneAdapter.cpp"/>
-    <ClCompile Include="sensors\TactileCanvas.cpp"/>
-    <ClCompile Include="sensors\TactileGlyphs.cpp"/>
-    <ClCompile Include="sensors\TactileMesh.cpp"/>
-    <ClCompile Include="sensors\TactileSerialSource.cpp"/>
-    <ClCompile Include="sensors\TactileAutoZero.cpp"/>
-    <ClInclude Include="sensors\TactileAutoZero.h"/>
-    <ClCompile Include="sensors\TactileSurfaceModel.cpp"/>
-    <ClCompile Include="sensors\TactileVisualizationWidget.cpp"/>
     <ClCompile Include="tests\RvAssistRecoveryTests.cpp"/>
     <ClCompile Include="tests\RvTunerTests.cpp"/>
-    <ClCompile Include="tests\Tactile3DTests.cpp"/>
-    <ClCompile Include="tests\TactileSerialTests.cpp"/>
-    <ClCompile Include="tests\TactileVisualizationTests.cpp"/>
-    <QtMoc Include="LanguageManager.h"/>
-    <QtMoc Include="RenderingSettings.h"/>
-    <ClInclude Include="RuntimeDiscovery.h"/>
-    <ClInclude Include="RvControlProtocol.h"/>
-    <QtMoc Include="SensorMainWindow.h"/>
-    <ClInclude Include="TactileDockWidget.h"/>
-    <ClInclude Include="UiStyle.h"/>
     <ClInclude Include="sensors\DepthColorScale.h"/>
     <ClInclude Include="sensors\PointCloudColorScale.h"/>
     <QtMoc Include="sensors\DepthMapWidget.h"/>
@@ -161,7 +222,6 @@
     <QtMoc Include="sensors\ImageDisplaySettings.h"/>
     <ClInclude Include="sensors\ImageHoverTip.h"/>
     <ClInclude Include="sensors\ImagePresentation.h"/>
-    <ClInclude Include="sensors\LatestSensorFrameBuffer.h"/>
     <QtMoc Include="sensors\RtspCameraPage.h"/>
     <QtMoc Include="sensors\RvAssistDepth.h"/>
     <ClInclude Include="sensors\RvAssistFusion.h"/>
@@ -184,28 +244,55 @@
     <QtMoc Include="sensors\RvTunerController.h"/>
     <ClInclude Include="sensors\RvTunerProtocol.h"/>
     <QtMoc Include="sensors\RvTunerWidget.h"/>
+    <ClInclude Include="tests\RvAssistRecoveryTests.h"/>
+    <QtRcc Include="Component_depth.qrc"/>
+  </ItemGroup>
+  <ItemGroup Condition="'$(HasCamera)' == 'true' and '$(DctsEdition)' == 'Normal'">
+    <QtRcc Include="Component_motion.qrc"/>
+    <ClInclude Include="sensors\motion\MotionCameraBody.h"/>
+    <ClCompile Include="sensors\motion\MotionCameraBody.cpp"/>
+    <ClCompile Include="sensors\RvUniDepthWorker.cpp"/>
+    <ClInclude Include="sensors\motion\MotionAnalysis.h"/>
+    <ClCompile Include="sensors\motion\MotionAnalysis.cpp"/>
+    <QtMoc Include="sensors\motion\MotionReview.h"/>
+    <ClCompile Include="sensors\motion\MotionReview.cpp"/>
+    <QtMoc Include="sensors\motion\MotionSlam.h"/>
+    <ClCompile Include="sensors\motion\MotionSlam.cpp"/>
+    <ClInclude Include="sensors\motion\MotionSlamResult.h"/>
+    <ClCompile Include="sensors\motion\MotionSlamResult.cpp"/>
+  </ItemGroup>
+  <ItemGroup Condition="'$(HasMagnetic)' == 'true'">
+    <ClInclude Include="sensors\modules\MagneticTactileModule.h"/>
+    <ClCompile Include="sensors\modules\MagneticTactileModule.cpp"/>
+    <ClCompile Include="TactileDockWidget.cpp"/>
+    <ClCompile Include="sensors\TactileFrame.cpp"/>
+    <ClCompile Include="sensors\TactileSceneAdapter.cpp"/>
+    <ClCompile Include="sensors\TactileCanvas.cpp"/>
+    <ClCompile Include="sensors\TactileSerialSource.cpp"/>
+    <ClCompile Include="sensors\TactileSdk.cpp"/>
+    <ClInclude Include="sensors\TactileSdk.h"/>
+    <ClCompile Include="sensors\TactileSurfaceModel.cpp"/>
+    <ClCompile Include="sensors\TactileVisualizationWidget.cpp"/>
+    <ClCompile Include="tests\Tactile3DTests.cpp"/>
+    <ClInclude Include="tests\TactileSdkFixtures.h"/>
+    <ClCompile Include="tests\TactileSerialTests.cpp"/>
+    <ClCompile Include="tests\TactileVisualizationTests.cpp"/>
+    <ClInclude Include="TactileDockWidget.h"/>
     <ClInclude Include="sensors\TactileFrame.h"/>
     <ClInclude Include="tests\TactileTestFixtures.h"/>
     <ClInclude Include="sensors\TactileHistory.h"/>
     <ClInclude Include="sensors\TactileMetrics.h"/>
     <QtMoc Include="sensors\TactileSceneAdapter.h"/>
     <QtMoc Include="sensors\TactileCanvas.h"/>
-    <ClInclude Include="sensors\TactileMesh.h"/>
-    <ClInclude Include="sensors\TactilePlot.h"/>
-    <ClInclude Include="sensors\TactileViewControls.h"/>
-    <ClInclude Include="sensors\TactileProjection.h"/>
-    <ClInclude Include="sensors\TactileGlyphs.h"/>
     <QtMoc Include="sensors\TactileSerialSource.h"/>
     <ClInclude Include="sensors\TactileSurfaceModel.h"/>
     <QtMoc Include="sensors\TactileVisualizationWidget.h"/>
-    <ClInclude Include="tests\RvAssistRecoveryTests.h"/>
-    <ResourceCompile Include="SensorApp.rc"/>
-    <QtRcc Include="SensorResources.qrc"/>
-    <QtRcc Include="Component_depth.qrc"/>
     <QtRcc Include="Component_tactile.qrc"/>
   </ItemGroup>
-  <ItemGroup Condition="'$(DctsEdition)' == 'Normal'">
-    <ClCompile Include="sensors\RvUniDepthWorker.cpp"/>
+  <ItemGroup Condition="'$(HasGlove)' == 'true'">
+    <ClInclude Include="sensors\modules\TactileGloveModule.h"/>
+    <ClCompile Include="sensors\modules\TactileGloveModule.cpp"/>
+    <ClCompile Include="sensors\modules\GloveContact.cpp"/>
     <ClCompile Include="sensors\TactileGloveCanvas.cpp"/>
     <ClCompile Include="sensors\TactileGloveCoverage.cpp"/>
     <ClCompile Include="sensors\TactileGloveHeatmap.cpp"/>
@@ -217,11 +304,13 @@
     <ClCompile Include="sensors\TactileGloveOverview.cpp"/>
     <ClCompile Include="sensors\TactileGloveCapture.cpp"/>
     <ClCompile Include="sensors\TactileGloveSdk.cpp"/>
+    <ClCompile Include="sensors\TactileGloveDiagnostics.cpp"/>
+    <ClCompile Include="sensors\TactileGloveDiagnosticsUi.cpp"/>
+    <ClInclude Include="sensors\TactileGloveDiagnostics.h"/>
     <QtMoc Include="sensors\TactileGloveSdk.h"/>
     <ClCompile Include="sensors\TactileGloveRecording.cpp"/>
     <ClCompile Include="sensors\TactileGloveRecordingUi.cpp"/>
     <ClInclude Include="sensors\TactileGloveRecording.h"/>
-    <None Include="tools\touchglove\prepare_sdk.ps1"/>
     <ClCompile Include="sensors\TactileGloveStream.cpp"/>
     <ClCompile Include="sensors\TactileGloveModel.cpp"/>
     <ClCompile Include="sensors\TactileGloveShear.cpp"/>
@@ -236,28 +325,31 @@
     <QtMoc Include="sensors\TactileGloveWidget.h"/>
     <QtRcc Include="Component_tactile_glove.qrc"/>
   </ItemGroup>
+  <ItemGroup Condition="'$(HasMagnetic)' == 'true' or '$(HasGlove)' == 'true'">
+    <ClCompile Include="sensors\shared\TactileGlyphs.cpp"/>
+  </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets"/>
   <Import Project="$(QtMsBuild)\qt.targets"/>
   <Target Name="ValidateDctsEdition" BeforeTargets="PrepareForBuild">
+    <Error Condition="!$([System.Text.RegularExpressions.Regex]::IsMatch('$(DctsModuleMask)', '^[1-7]$')) or '$(DctsModuleMask)' &gt; '$(DctsEditionMask)'" Text="Invalid module mask for this edition."/>
     <Error Condition="'$(DctsEdition)' != 'Normal' and '$(DctsEdition)' != 'Customer'" Text="DctsEdition must be Normal or Customer."/>
   </Target>
-  <Target Name="PrepareCxwlDepthSdk" BeforeTargets="PrepareForBuild" Condition="'$(DesignTimeBuild)' != 'true'">
-    <Exec Command="&quot;$(MSBuildProjectDirectory)\tools\prepare_depth_sdk.cmd&quot; -SdkRoot &quot;$(CxwlDepthSdkRoot)&quot;" />
+  <Target Name="PrepareCxwlDepthSdk" BeforeTargets="PrepareForBuild" Condition="'$(HasCamera)' == 'true' and '$(DesignTimeBuild)' != 'true'">
+    <Exec Command="&quot;$(MSBuildProjectDirectory)\tools\prepare_depth_sdk.cmd&quot; -SdkRoot &quot;$(CxwlDepthSdkRoot)\.&quot; -UsbRoot &quot;$(CxwlDepthUsbRoot)\.&quot;" />
   </Target>
-  <Target Name="DeployCxwlDepthSdk" AfterTargets="Build" Condition="'$(DesignTimeBuild)' != 'true'">
-    <Exec Command="&quot;$(MSBuildProjectDirectory)\tools\prepare_depth_sdk.cmd&quot; -SdkRoot &quot;$(CxwlDepthSdkRoot)&quot; -DeployDirectory &quot;$(TargetDir).&quot;" />
+  <Target Name="DeployCxwlDepthSdk" AfterTargets="Build" Condition="'$(HasCamera)' == 'true' and '$(DesignTimeBuild)' != 'true'">
+    <Exec Command="&quot;$(MSBuildProjectDirectory)\tools\prepare_depth_sdk.cmd&quot; -SdkRoot &quot;$(CxwlDepthSdkRoot)\.&quot; -UsbRoot &quot;$(CxwlDepthUsbRoot)\.&quot; -DeployDirectory &quot;$(TargetDir).&quot;" />
   </Target>
-  <Target Name="PrepareCxwlGloveSdk" BeforeTargets="PrepareForBuild" Condition="'$(DctsEdition)' == 'Normal' and '$(DesignTimeBuild)' != 'true'">
-    <Exec Command="powershell.exe -NoProfile -ExecutionPolicy Bypass -File &quot;$(MSBuildProjectDirectory)\tools\touchglove\prepare_sdk.ps1&quot; -SdkRoot &quot;$(CxwlGloveSdkRoot)\.&quot; -Configuration $(Configuration)" />
+  <Target Name="PrepareTouchSdks" BeforeTargets="PrepareForBuild" Condition="'$(DesignTimeBuild)' != 'true'">
+    <Exec Condition="'$(HasGlove)' == 'true'" Command="powershell.exe -NoProfile -ExecutionPolicy Bypass -File &quot;$(MSBuildProjectDirectory)\tools\prepare_touch_sdk.ps1&quot; -Module Glove -SdkRoot &quot;$(CxwlGloveSdkRoot)\.&quot;"/>
+    <Exec Condition="'$(HasMagnetic)' == 'true'" Command="powershell.exe -NoProfile -ExecutionPolicy Bypass -File &quot;$(MSBuildProjectDirectory)\tools\prepare_touch_sdk.ps1&quot; -Module Tactile -SdkRoot &quot;$(CxwlTactileSdkRoot)\.&quot;"/>
   </Target>
-  <Target Name="DeployCxwlGloveSdk" AfterTargets="Build" Condition="'$(DctsEdition)' == 'Normal' and '$(DesignTimeBuild)' != 'true'">
-    <PropertyGroup>
-      <GloveRuntime>$(MSBuildProjectDirectory)\x64\sdk-dependencies\CxwlGlove-abi2-$(Configuration)\runtime</GloveRuntime>
-    </PropertyGroup>
-    <Copy SourceFiles="$(GloveRuntime)\CxwlGlove.dll;$(GloveRuntime)\Third-Party-Notices.txt" DestinationFolder="$(TargetDir)cxwl-glove-sdk" SkipUnchangedFiles="true"/>
+  <Target Name="DeployTouchSdks" AfterTargets="Build" Condition="'$(DesignTimeBuild)' != 'true'">
+    <Exec Condition="'$(HasGlove)' == 'true'" Command="powershell.exe -NoProfile -ExecutionPolicy Bypass -File &quot;$(MSBuildProjectDirectory)\tools\prepare_touch_sdk.ps1&quot; -Module Glove -SdkRoot &quot;$(CxwlGloveSdkRoot)\.&quot; -DeployDirectory &quot;$(TargetDir).&quot;"/>
+    <Exec Condition="'$(HasMagnetic)' == 'true'" Command="powershell.exe -NoProfile -ExecutionPolicy Bypass -File &quot;$(MSBuildProjectDirectory)\tools\prepare_touch_sdk.ps1&quot; -Module Tactile -SdkRoot &quot;$(CxwlTactileSdkRoot)\.&quot; -DeployDirectory &quot;$(TargetDir).&quot;"/>
   </Target>
   <ItemGroup>
-    <ClCompile Include="tests\LiveValidation.cpp"/>
+    <ClCompile Include="tests\LiveValidation.cpp" Condition="'$(HasCamera)' == 'true'"/>
   </ItemGroup>
   <ItemGroup>
     <None Include="tools\rv_capture\build.sh" />

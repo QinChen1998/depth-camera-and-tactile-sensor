@@ -1,6 +1,6 @@
 #include "TactileGloveWidget.h"
 #include "TactileGloveCanvas.h"
-#include "TactileGlyphs.h"
+#include "shared/TactileGlyphs.h"
 #include <QAbstractButton>
 #include <QComboBox>
 #include <QPainter>

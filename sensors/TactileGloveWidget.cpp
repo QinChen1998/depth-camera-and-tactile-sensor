@@ -1,8 +1,8 @@
 #include "TactileGloveWidget.h"
 #include "TactileGloveCanvas.h"
-#include "TactileHistory.h"
-#include "TactilePlot.h"
-#include "TactileViewControls.h"
+#include "shared/TactileForce.h"
+#include "shared/TactilePlot.h"
+#include "shared/TactileViewControls.h"
 
 #include <QButtonGroup>
 #include <QDoubleSpinBox>
@@ -168,7 +168,7 @@ protected:
 
 private:
     QVector<TactilePlotSample> m_samples;
-    qint64 m_end = 0, m_window = tactile::TactileHistory::WindowNs;
+    qint64 m_end = 0, m_window = tactile::PlotWindowNs;
     quint64 m_originUs = 0, m_observations = 0;
     bool m_hadZero = false;
 };
@@ -415,6 +415,18 @@ QWidget *TactileGloveWidget::createConnectionPanel(bool offlineOnly)
     m_transport->addItem(QStringLiteral("USB · CXWL SDK"));
     m_transport->addItem(QStringLiteral("UDP · 127.0.0.1"));
     layout->addWidget(tactileSettingRow(m_transport));
+    m_wiring = new TactileSettingsCombo;
+    m_wiring->setObjectName("gloveUsbWiring");
+    m_wiring->addItem(QString(), 0u);
+    m_wiring->addItem(QString(), CXG_USB_LEGACY_7);
+    layout->addWidget(tactileSettingRow(m_wiring));
+    m_usbRate = new TactileSettingsSpin<QSpinBox>;
+    m_usbRate->setObjectName("gloveUsbRate");
+    m_usbRate->setRange(1, CXG_USB_MAX_HZ);
+    m_usbRate->setSuffix(QStringLiteral(" Hz"));
+    m_usbRate->setKeyboardTracking(false);
+    m_usbRate->setValue(CXG_USB_MAX_HZ);
+    layout->addWidget(tactileSettingRow(m_usbRate, true));
     m_strictUsb = displaySwitch("gloveStrictUsb");
     layout->addWidget(tactileSettingRow(m_strictUsb));
     m_port = new TactileSettingsSpin<QSpinBox>;
@@ -438,6 +450,7 @@ QWidget *TactileGloveWidget::createConnectionPanel(bool offlineOnly)
     actions->addWidget(m_disconnect);
     actions->addStretch();
     layout->addWidget(m_connectionActions);
+    createDiagnosticControls(layout);
     m_connectionMessage = new QLabel;
     m_connectionMessage->setObjectName("gloveConnectionMessage");
     m_connectionMessage->setTextFormat(Qt::PlainText);
@@ -1019,6 +1032,7 @@ void TactileGloveWidget::retranslate()
     m_reset->setText(tr("Reset view"));
     m_front->setText(tr("Front view"));
     m_connect->setText(tr("Connect sensor"));
+    translateDiagnostics();
     m_disconnect->setText(tr("Disconnect sensor"));
     m_minimizeConnection->setAccessibleName(tr("Minimize connection settings"));
     m_minimizeDisplay->setAccessibleName(tr("Minimize display settings"));
@@ -1029,7 +1043,14 @@ void TactileGloveWidget::retranslate()
     m_binding->setItemText(2,tr("Right hand"));
     tactileSettingCaption(m_binding,tr("Stream hand"));
     tactileSettingCaption(m_transport, tr("Connection"));
-    tactileSettingCaption(m_strictUsb, tr("Require all seven USB channels"));
+    tactileSettingCaption(m_wiring, tr("USB wiring"));
+    m_wiring->setItemText(0, tr("Five channels (A–E)"));
+    m_wiring->setItemText(1, tr("Legacy seven (A–G)"));
+    m_wiring->setAccessibleDescription(tr("Select the wiring before connecting. A3 and E3 are optional palm sensors on five-channel boards."));
+    tactileSettingCaption(m_usbRate, tr("Sample rate"));
+    const auto rateHelp = tr("Target per sensor and per frame, 1–50 Hz. Readings expire after 300 ms even at low rates.");
+    m_usbRate->setAccessibleDescription(rateHelp);
+    tactileSettingCaption(m_strictUsb, tr("Require all selected USB channels"));
     tactileSettingCaption(m_port,tr("UDP port"));
     tactileSettingCaption(m_alignmentWindow,tr("Region update window"),tr("ms"));
     tactileSettingCaption(m_arrayChoice, tr("Sensor array"));
@@ -1073,7 +1094,7 @@ void TactileGloveWidget::retranslate()
     m_table->setHorizontalHeaderLabels({tr("Point"), QStringLiteral("X"), QStringLiteral("Y"), QStringLiteral("Z")});
     m_table->setColumnWidth(0, qMax(46, m_table->fontMetrics().horizontalAdvance(tr("Point")) + 16));
 
-    for (auto *combo : {m_device, m_binding, m_transport, m_preset, m_mode, m_shearDirection, m_density}) sizeTactileSettingsCombo(combo);
+    for (auto *combo : {m_device, m_binding, m_transport, m_wiring, m_preset, m_mode, m_shearDirection, m_density}) sizeTactileSettingsCombo(combo);
     m_arrayChoice->setProperty("tactileCompactControl", true);
     m_arrayChoice->setMinimumHeight(30);
     sizeTactileSettingsSpins(this);

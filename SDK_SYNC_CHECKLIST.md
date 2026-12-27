@@ -1,18 +1,92 @@
-# Windows SDK 同步及接口整理
+# 工作台 Windows x64 SDK 依赖
 
-## Windows SDK 3.1.2
+工作台按编译的设备模块选择 SDK。环境变量指向含 `sdk-manifest.json` 的解包根目录。没有设置环境变量时，从 `x64/sdk-dependencies/` 下的对应缓存读取。设置路径和构建命令见 [README](README.md#开发)。
 
-正常版和客户版使用 `CXWL-Depth-Camera-SDK-3.1.2-Viewer-Host-1.2.0-Windows-x64.zip`（2026-12-16）。解包后将 `DCTS_DEPTH_SDK_DIR` 指向含 `sdk-manifest.json` 的 `Windows-x64` 目录。构建和打包共用 [版本及文件清单](tools/depth_sdk.psd1)，逐项检查头文件、导入库、运行库、USB 配置助手、解码器、插件与许可。源码仓库不包含 SDK 二进制。
+| 模块 | 版本与 ABI | 环境变量 | 缓存目录 |
+| --- | --- | --- | --- |
+| 触觉手套，仅正常版 | 2.4.0，ABI 2 | `DCTS_GLOVE_SDK_DIR` | `Cxwl-Touch-Glove-SDK-v2.4.0-windows-x64` |
+| 磁触觉传感器 | 1.1.1，ABI 1 | `DCTS_TACTILE_SDK_DIR` | `Cxwl-Tactile-Sensor-SDK-v1.1.1-windows-x64` |
+| 深度相机 | 3.4.0，ABI 3 | `DCTS_DEPTH_SDK_DIR` | `CXWL-Depth-SDK-3.4.0-Base-Windows-x64` 或 `CXWL-Depth-SDK-3.4.0-IMU-Windows-x64` |
+| 相机 USB 网卡扩展 | 1.0.0，ABI 1 | `DCTS_DEPTH_USB_DIR` | `Cxwl-Depth-Camera-SDK-v3.1.2-usb-1.0.0-windows-x64` |
+
+## Windows USB 网卡扩展
+
+含相机的正常版和客户版使用独立的 USB 1.0.0。将 `DCTS_DEPTH_USB_DIR` 指向 `CXWL-Depth-Camera-SDK-3.1.2-Viewer-Host-1.2.0-Windows-x64.zip` 解包后含 `sdk-manifest.json` 的目录，也可使用表中的缓存。工作台仅从这个包读取 `DepthUsb.h`、`CxwlDepthUsb.lib`、`CxwlDepthUsb.dll`、`CxwlDepthUsbConfig.exe` 和对应许可、清单。扩展只负责检查和准备 USB 网卡。采集头文件、导入库、DLL 及解码器统一取自 3.4.0。安装器按两份独立清单校验运行库与许可。未选择相机时不使用这两项依赖。
+
+- USB 来源 ZIP 的 SHA-256 为 `369723a136adefea208cba5446118410c7c1c5e2d8395860029899d043d56544`，解包清单固定于 [depth_sdk.psd1](tools/depth_sdk.psd1)。
+- USB 检查只读。需配置固定 IPv4 地址时按相机 USB 序号和当前请求确认，停止后原确认失效。整机号选机保留 3.4.0 的独立扫描和身份复核。两版均不引入旧 Host 扩展。
+
+## 触觉设备
+
+[固定清单](tools/touch_sdk.psd1) 和 [准备脚本](tools/prepare_touch_sdk.ps1) 验证各自的 SDK 版本、ABI、清单和所用文件，部署运行库及第三方声明。可用 `--edition-info` 检查当前程序的模块、SDK 版本和 ABI。更换 SDK 时同时核实下列边界。
+
+- 手套通过 SDK 枚举、USB 采集、TGLV 解码、样本跟踪及健康检查。SDK 的安装点表和标准插值表决定区域点位与权重。工作台保留手别绑定、表面渲染、显示置零和 UDP 来源管理。A3、E3 掌部可在原始快照和诊断中查看，当前 SDK 没有对应的手形安装点，三维界面不推算其位置。离线工具使用同版本 Python 包。
+- 磁触觉通过 SDK 独占串口，识别 F、G、S 型，执行 CRC、采集、置零、配置及显示点计算。Qt 仅辅助识别串口设备信息。诊断只能显示 SDK 提供的最近一次收发。
+
+### 磁触觉参数保存
+
+[工作台](sensors/TactileSdk.cpp)通过 SDK 的 `Cxt_ApplyConfig` 写入并保存。SDK 1.1.1 与原工作台界面都使用十进制 18013（`0x465D`）。`0x466F` 是十进制 18031，仅用于[排查手册中不一致的地址](https://github.com/QinChen1998/depth-camera-and-tactile-sensor/blob/6d767b97ecb7afd9ba00758db7ad4f8b7719a712/sensors/TactileSerialSource.h#L42-L45)。当时设备返回异常码 3，没有依据按新旧型号区分保存地址。
+
+在单设备总线上可用公共地址 0 连接。以 SDK 查到的存储 ID 为准，存储 ID 在 1 至 127 之间时可单独修改波特率。若设备实际存储 ID 为 0，SDK 要求同时指定 1 至 127 的新 ID。工作台不会自动分配 ID 或尝试其他保存地址。采集时的 CRC 错帧会被丢弃，不能据此判断设备是否保存过参数。
+
+F 款已通过[修改及恢复 ID 和波特率的两次断电验证](docs/TESTING.md#磁触觉-f-款参数断电保存)。更换 SDK 后复测时，保存应答和断电后重新连接的结果应分别记录。
+
+## 深度相机 3.4.0
+
+[固定清单](tools/depth_sdk.psd1) 与 [准备脚本](tools/prepare_depth_sdk.ps1) 分别校验基础版和 IMU 适配版的清单、流声明、ABI、59 个导出函数的数量和使用文件的摘要。两包提供相同的 C 头文件、导入库和运行库。两份缓存均存在时，正常版优先使用 IMU 包，客户版优先使用基础包。已连接设备在当前档位上报告的能力决定是否开放正常版 IMU 操作。详见 [相机与三流录制](docs/MOTION_RGBD.md)。
 
 | 校验对象 | SHA-256 |
-|---|---|
-| Windows x64 ZIP | `369723a136adefea208cba5446118410c7c1c5e2d8395860029899d043d56544` |
-| `sdk-manifest.json` | `080cd7089569a1ac36866511d77222dc630f0721d9984d504557151def51092f` |
+| --- | --- |
+| `CXWL-Depth-SDK-3.4.0-Base-Windows-x64.zip` | `97f04704cfe74a2bfd4728d04e418bc95fd514c1717cf65a7a9822fec559b122` |
+| `CXWL-Depth-SDK-3.4.0-IMU-Windows-x64.zip` | `58ee5f116d5ba4a87e97b4913d3dc0ea9f8807d2b19ed9de8629c427f210b857` |
+| 两包的 `SDK/bin/CxwlDepthSdk.dll` | `b1a0d57beca7faa5ba8776e72ca7ad740c57a22c422c4a55a080503b687cc228` |
 
-- 主 SDK 3.1.2（ABI v3）负责设备服务、采集、同帧质量数据和原生点云。USB 扩展 1.0.0（ABI v1）检查网卡，经用户确认后可配置地址。仅有相同主版本号、缺少该扩展的包无法用于本工程。
-- Host 1.2.0 是独立的上位机推理扩展。它提供校正深度与对齐 RGB。正常版沿用现有推理链路，以保留单目结果、手动偏移和筛点诊断。客户版保留两档 48×32 板端成像和测量采集。两版均不打包 Host、模型或示例界面。
+参考外参 `assets/camera/tof_to_rgb_sdk330.json` 与 3.4.0 的 `Example/cpp/RgbdOverlay/parameters/tof_to_rgb.json` 相同，仅适用于对应的 90° 装配。更换 SDK 时核对 [离线专项与实机验证](docs/TESTING.md) 和 [按模块安装](docs/MODULAR_INSTALLATION.md)，分别记录硬件能力、档位、时间连续性以及安装增减结果。
 
-接入和验证见 [项目说明](README.md#rv1103-设备管理)、[架构](docs/ARCHITECTURE.md#sdk-采集与板端准入) 和 [测试文档](docs/TESTING.md)。
+## 历史交接记录 · Windows SDK 3.3.0 IMU
+
+以下仅供旧版本复现。
+
+正常版和客户版共用[官方 v3.3.0](https://github.com/QinChen1998/Cxwl-Depth-Camera-SDK/releases/tag/v3.3.0) 的 Windows x64 IMU 包和 ABI v3。仅正常版启用 IMU 工具。编译使用 `SDK/include` 和 `SDK/lib`，部署使用清单中列出的 DLL、解码器、网络与 TLS 插件和许可。安装载荷核对应用程序目录与 `cxwl-depth-sdk` 目录中的两份解码器。
+
+| 校验对象 | SHA-256 或提交 |
+| --- | --- |
+| v3.3.0 源码 | `526d5aadb6605753391388acfb61ac5f419a517e` |
+| `CXWL-Depth-SDK-3.3.0-IMU-Windows-x64.zip` | `e7e3c2f7f0c5f2e21ecfd7aa6411bd99c8894f45ff645fca8787bebaa48c89a5` |
+| `sdk-manifest.json` | `5eb8abb354c7c999f838abe6b3fb4d3428cce23451b0fdbb79c8f494b23d45ba` |
+| `SDK/bin/CxwlDepthSdk.dll` | `ebb9f6db6e5dd7160fa5c31da7db956e5447ce9024174c29afcb16c99d740395` |
+
+1. 在 Release 下载上述 ZIP 和对应 `.sha256`，核对后解压。设置 `DCTS_DEPTH_SDK_DIR` 指向含清单的目录。正常版另需手套 SDK。命令见 [README](README.md#开发)。
+2. [依赖定义](tools/depth_sdk.psd1)和[准备脚本](tools/prepare_depth_sdk.ps1)检查版本、IMU 版、三流声明和 59 个公开函数的清单，逐项核对实际使用的文件。应用与 SDK 使用 Qt 6.11.1 和相同版本的 FFmpeg。切换版本时保留旧目录，避免混装。
+3. 构建后运行 `--edition-info` 核对实际加载的 ABI 和版本。对照发布提交的 `sdk/examples/ExpectedExports.h` 检查 DLL 的导出名。运行[离线与实机专项](docs/TESTING.md)，再记录设备、模式、连续性和测试边界。参考外参来自 `Example/cpp/RgbdOverlay/parameters/tof_to_rgb.json`，适用于 90° 装配。
+
+## 历史交接记录 · Windows SDK 3.2.0
+
+以下保留旧分支的依赖来源和复现命令，仅用于追溯。在现行工程使用上方的 3.4.0 清单。
+
+
+当时正常版和客户版共用 SDK 3.2.0（ABI v3）。本次未取得官方 3.2.0 Windows 发布包，当前采用 [SDK 源码](https://github.com/QinChen1998/Cxwl-Depth-Camera-SDK) 提交 `830100b7cecfd22178670b5d3604a7906019b6a6` 的本地构建。清单标记为 `workbench-source-build`。普通版开放 IMU 菜单，客户版保留原有入口和采集配置。
+
+- Windows x64、VS 2022 v143、Qt 6.11.1。使用独立源码副本构建 `CxwlDepthSdk.vcxproj`，参数为 `/p:Configuration=Release /p:Platform=x64 /p:CxwlInstallerBuild=true /p:LinkIncremental=false`，设置 `LINK=/Brepro /INCREMENTAL:NO`。核对 `ExpectedExports.h` 的 55 个公开 C 导出，运行 SDK 的 `tests/test_depth_sdk_abi.py`。
+- 头文件、DLL、导入库、产品许可和第三方声明来自 3.2.0。Qt 插件、FFmpeg 7.1.3 和配套许可使用旧包内已校验的相同版本文件，逐件对照旧清单 `a88713c5063b1083d9d9ce88dd525b2f8c5f66a69960f5a7e9708a5d2feca6ae`。RGB-D 参考投影取自 `sdk/examples/RgbdOverlay/parameters/tof_to_rgb.json`。
+- 工作台包 `Cxwl-Depth-Camera-SDK-v3.2.0-windows-x64` 的 `sdk-manifest.json` SHA-256 为 `4aa07e465f3810ceea19063a2341e37257d5b6a1423f72b5fcda2bb5613c6dea`。DLL SHA-256 为 `9140c597ed8b02bb643afbb4492cae497ffbd5a149c65a8c7ce63e289e29ee21`。
+- 本机已准备在 `x64/sdk-dependencies/`。其他机器首次构建时，设置 `DCTS_DEPTH_SDK_DIR` 为上述工作台包解压后含清单的目录。源码不包含运行库。切换为官方发布包或不同工具链构建时，先复核 ABI、导出、运行时依赖和许可，更新 `tools/prepare_depth_sdk.ps1` 和 `tools/installer/build.ps1` 的固定清单，重新执行 [离线回归](docs/TESTING.md)。同名但清单不同的包会被拒绝。
+
+设备协议、独立时钟和接实物检查见 [IMU 与 RGB-D](docs/MOTION_RGBD.md)。
+
+### 换机后的离线复测
+
+交接包缺失时，本轮从同一提交 `830100b7` 的独立源码副本重建 SDK，沿用上述 Qt、FFmpeg 及许可核对方式。55 个导出与预期列表匹配，7 项 ABI 检查通过。离线副本的清单 SHA-256 为 `dcaf3a06f2dbefb2ca326da437869863f24ef24f1f8cdb0831eeb14b6245a178`，DLL SHA-256 为 `53776605fbc0b2fe9ac0e27c39084eea195f0c5bbf1e1ee0254ae03412c16896`。这份副本没有作为官方发布包或交付依赖验收。
+
+仅当构建进程设置 `RV_TEST_OFFLINE_ONLY=1` 时，`tools/prepare_depth_sdk.ps1` 额外接受这份清单，继续核对包内文件。普通构建和安装器仍固定原清单。复测时把 `CxwlDepthSdkRoot` 指向单独保存的副本，避免改动默认 SDK 目录。以下示例使用本机验证目录。
+
+```powershell
+$env:RV_TEST_OFFLINE_ONLY = '1'
+$env:CxwlDepthSdkRoot = Join-Path $PWD 'x64/validation/motion-1226-offline/Cxwl-Depth-Camera-SDK-v3.2.0-windows-x64'
+./tools/build_desktop.ps1 -Edition Normal -Configuration Release -QtRoot 'E:/Qt/6.11.1/msvc2022_64'
+```
+
+构建时的开关只约束本次进程。另开窗口测试仍须使用离线运行器或 `START_MOTION_OFFLINE.cmd`。
 
 ## 历史版本
 

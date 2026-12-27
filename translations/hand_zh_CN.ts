@@ -1269,6 +1269,7 @@ Projected camera-Z %8 m</source>
   </context>
   <context>
     <name>RvSessionController</name>
+    <message><source>Stop synchronized capture before selecting host-assisted depth.</source><translation>请先停止同步采集，再选择上位机辅助推理。</translation></message>
     <message><source>Unavailable in this edition.</source><translation>此版本不可用。</translation></message>
     <message><source>Benefit needs the local GPU runtime and weights on drive F.</source><translation>Benefit 需要 F 盘的本机 GPU 运行环境和权重。</translation></message>
     <message><source>Waiting for Benefit depth...</source><translation>等待 Benefit 深度图…</translation></message>
@@ -1929,8 +1930,12 @@ Projected camera-Z %8 m</source>
       <translation>复制全部原始数据</translation>
     </message>
     <message>
-      <source>Off accepts CRC-mismatched data for diagnosis. Length, ID and function checks remain active; range warnings do not alter raw values.</source>
-      <translation>关闭后允许接收 CRC 不匹配的数据用于诊断，仍检查长度、从站地址和功能码；越界提示不会更改原始值。</translation>
+      <source>The SDK always verifies the CRC. Corrupt replies are counted and discarded.</source>
+      <translation>SDK 始终校验 CRC。校验失败的回包会计入错误统计并丢弃。</translation>
+    </message>
+    <message>
+      <source>Zero failed. Wait for a valid reading and try again.</source>
+      <translation>置零失败，请等待读数有效后重试。</translation>
     </message>
     <message>
       <source>Connection settings</source>
@@ -2195,8 +2200,8 @@ Projected camera-Z %8 m</source>
       <translation>各测点原始值 / delta · counts（保持）</translation>
     </message>
     <message>
-      <source>Use the latest CRC-valid values, or the previous values held in the table after a CRC error. Without valid data, the zero point stays unchanged.</source>
-      <translation>使用最新 CRC 校验通过的数据；CRC 失败时使用列表保持的上一帧。尚无有效数据时，零点保持不变。</translation>
+      <source>Use the latest valid SDK reading as the software zero. Invalid or out-of-range readings cannot be used.</source>
+      <translation>使用 SDK 最近一次有效读数设置软件零点。无效或超量程的读数无法置零。</translation>
     </message>
     <message>
       <source>Held: %1</source>
@@ -2340,6 +2345,11 @@ After reconnecting power, click 'Connect selected module' using the new values.<
 </context>
   <context>
     <name>RvDeviceManagerDialog</name>
+    <message><source>Connect by product S/N</source><translation>按整机 S/N 连接</translation></message>
+    <message><source>Camera</source><translation>相机</translation></message>
+    <message><source>Checking connected cameras…</source><translation>正在核验已连接的相机…</translation></message>
+    <message><source>Could not scan cameras. Check the USB connection and try again.</source><translation>无法枚举相机，请检查 USB 连接后重试。</translation></message>
+    <message><source>No verified, idle camera with a product S/N was found. Use Connect via USB for cameras that require registration.</source><translation>未找到已核验且空闲的整机 S/N 相机。需要登记的设备请使用“USB 一键连接”。</translation></message>
     <message><source>2026-11-09 calibration / F=6 (automatic)</source><translation>2026-11-09 标定 / F=6（自动应用）</translation></message>
     <message>
       <source>Read automatically when connecting</source>
@@ -3298,6 +3308,11 @@ Range %6 mm (radial) | SNR %7 | slot %8 | Signal %9 | Noise encoded %10</source>
 </context>
   <context>
     <name>RvPointCloudWidget</name>
+    <message><source> · Leveled</source><translation> · 已调平</translation></message>
+    <message><source> · Calibrate IMU first</source><translation> · 请先标定 IMU</translation></message>
+    <message><source> · No matching pose</source><translation> · 没有匹配的姿态</translation></message>
+    <message><source>Auto-level</source><translation>自动调平</translation></message>
+    <message><source>Use calibrated gravity for this frame. Original coordinates and saved depth are unchanged.</source><translation>根据当前帧对应的重力方向调平。原始坐标和保存的深度数据保持不变。</translation></message>
     <message><source>Smooth (120×160)</source><translation>流畅（120×160）</translation></message>
     <message><source>Full (480×640)</source><translation>全分辨率（480×640）</translation></message>
     <message><source>Point cloud resolution</source><translation>点云分辨率</translation></message>
@@ -3536,6 +3551,8 @@ Range %6 mm (radial) | SNR %7 | slot %8 | Signal %9 | Noise encoded %10</source>
     <message><source>USB camera network</source><translation>USB 相机网络</translation></message>
     <message><source>Allow the SDK to set a fixed IPv4 address on the USB adapter for camera %1?</source><translation>允许 SDK 为相机 %1 的 USB 网卡设置固定 IPv4 地址吗？</translation></message>
     <message><source>Windows may request administrator permission and disable DHCP on this adapter. The address persists after restart. Gateway and DNS settings stay unchanged.</source><translation>Windows 可能请求管理员权限并关闭此网卡的 DHCP。重启后仍保留该地址，网关和 DNS 设置保持不变。</translation></message>
+    <message><source>IMU orientation and level...</source><translation>IMU 姿态与水平仪…</translation></message>
+    <message><source>RGB, ToF and IMU recording...</source><translation>RGB、ToF 与 IMU 三路录制…</translation></message>
     <message><source>Tactile Glove</source><translation>触觉手套</translation></message>
     <message>
       <source>Measurement Capture...</source>
@@ -3905,6 +3922,7 @@ SSH 指纹：%2
     <message><source>The USB camera changed. Try connecting again.</source><translation>USB 相机已变化，请重新连接。</translation></message>
     <message><source>USB network setup was not authorized.</source><translation>USB 网络配置未获授权。</translation></message>
     <message><source>USB network is not ready (SDK error %1). Check the adapter and retry.</source><translation>USB 网络尚未就绪（SDK 错误 %1），请检查网卡后重试。</translation></message>
+    <message><source>Synchronized capture failed. Check the 66 ms period. The next start will use independent streams.</source><translation>同步采集失败。请检查测距周期是否为 66 毫秒。下次启动将使用独立流。</translation></message>
     <message><source>Starting capture...</source><translation>正在开始采集…</translation></message>
     <message><source>Stopping capture...</source><translation>正在停止采集…</translation></message>
     <message><source>Capture stopped</source><translation>采集已停止</translation></message>
@@ -3921,6 +3939,32 @@ SSH 指纹：%2
 </context>
   <context>
     <name>TactileGloveWidget</name>
+    <message><source>Open folder</source><translation>打开所在文件夹</translation></message>
+    <message><source>Finger connection issues during the check: %1.</source><translation>期间出现通信异常的指部从站为 %1。</translation></message>
+    <message><source>Offline. No USB access.</source><translation>离线模式，未访问串口。</translation></message>
+    <message><source>No frames. See report.txt.</source><translation>未收到状态帧，请查看 report.txt。</translation></message>
+    <message><source>Last frame: %1/13 finger sensors.</source><translation>末帧指部有效 %1/13。</translation></message>
+    <message><source>Last frame: %1/13 finger sensors, %2/2 optional palm sensors.</source><translation>末帧指部有效 %1/13，掌部可选 %2/2。</translation></message>
+    <message><source>Save an 8 s USB report with port details and raw sensor data locally. No upload.</source><translation>采集 8 秒，在本地保存端口信息和传感器原始读数，不会自动上传。</translation></message>
+    <message><source>Saving diagnostics…</source><translation>正在保存诊断包…</translation></message>
+    <message><source>Save now (%1 s left)</source><translation>提前保存（剩余 %1 秒）</translation></message>
+    <message><source>Diagnose USB connection…</source><translation>诊断 USB 连接…</translation></message>
+    <message><source>Save local USB diagnostics including raw sensor readings</source><translation>保存 USB 诊断包（含传感器原始读数）</translation></message>
+    <message><source>Diagnostic archive (*.zip)</source><translation>诊断压缩包 (*.zip)</translation></message>
+    <message><source>Checking the current USB session. Recording continues.</source><translation>正在检查当前连接，不中断采集和录制。</translation></message>
+    <message><source>Checking each USB channel. Temporary ports close automatically.</source><translation>正在逐路探测，结束后自动释放临时连接。</translation></message>
+    <message><source>Cannot save USB report. %1</source><translation>无法保存诊断包。%1</translation></message>
+    <message><source>Diagnostics saved locally. %1
+%2</source><translation>诊断包已保存在本地。%1
+%2</translation></message>
+    <message><source>USB wiring</source><translation>USB 接线</translation></message>
+    <message><source>Five channels (A–E)</source><translation>五路（A–E）</translation></message>
+    <message><source>Legacy seven (A–G)</source><translation>旧七路（A–G）</translation></message>
+    <message><source>Sample rate</source><translation>采样率</translation></message>
+    <message><source>Select the wiring before connecting. A3 and E3 are optional palm sensors on five-channel boards.</source><translation>请按实物接线选择。五路板的 A3 和 E3 为可选掌部传感器。</translation></message>
+    <message><source>Target per sensor and per frame, 1–50 Hz. Readings expire after 300 ms even at low rates.</source><translation>每个传感器的轮询和整手发布目标为 1–50 Hz。低频采样时读数仍在 300 毫秒后过期。</translation></message>
+    <message><source>Not detected</source><translation>未接入</translation></message>
+    <message><source>Optional palm · A3 %1 · E3 %2</source><translation>掌部（可选） · A3 %1 · E3 %2</translation></message>
     <message><source>Connect sensor</source><translation>连接传感器</translation></message>
     <message><source>Disconnect sensor</source><translation>断开传感器</translation></message>
     <message>
@@ -4150,7 +4194,7 @@ SSH 指纹：%2
     <message><source>Choose a CSV file name.</source><translation>请选择以 .csv 结尾的文件名。</translation></message>
     <message><source>Choose a recording folder</source><translation>选择录制保存目录</translation></message>
     <message><source>Close recording</source><translation>关闭回放</translation></message>
-    <message><source>Connecting to USB channels A–G…</source><translation>正在连接 USB 通道 A–G…</translation></message>
+    <message><source>Connecting to USB %1 at %2 Hz…</source><translation>正在连接 USB %1，目标 %2 Hz…</translation></message>
     <message><source>Connection</source><translation>连接方式</translation></message>
     <message><source>Could not finish the recording. Partial data kept at %1</source><translation>未能完成录制，部分原始数据保存在 %1</translation></message>
     <message><source>Could not start recording: %1</source><translation>无法开始录制：%1</translation></message>
@@ -4197,7 +4241,7 @@ SSH 指纹：%2
     <message><source>Highlighted points · %1</source><translation>高亮测点 · %1</translation></message>
     <message><source>Offline channels: %1</source><translation>离线通道：%1</translation></message>
     <message><source>P%1 · %2</source><translation>P%1 · %2</translation></message>
-    <message><source>Require all seven USB channels</source><translation>要求七路 USB 全部在线</translation></message>
+    <message><source>Require all selected USB channels</source><translation>要求所选 USB 通道全部在线</translation></message>
     <message><source>Saturated</source><translation>量程饱和</translation></message>
     <message><source>Sudden change</source><translation>读数突变</translation></message>
     <message><source>USB %1 offline · reconnecting these channels</source><translation>USB 通道 %1 离线，正在自动重连</translation></message>
@@ -4218,5 +4262,337 @@ SSH 指纹：%2
     <message><source>Glove surface unavailable.</source><translation>手套表面模型不可用。</translation></message>
     <message><source>Simulated counts</source><translation>模拟计数</translation></message>
     <message><source>Interpolated counts</source><translation>插值计数</translation></message>
+  </context>
+  <context>
+    <name>Motion::Instrument</name>
+    <message><source>3D orientation</source><translation>三维姿态</translation></message>
+    <message><source>Electronic level</source><translation>电子水平仪</translation></message>
+    <message><source>Calibrate the camera axes first</source><translation>请先标定相机轴向</translation></message>
+    <message><source>Waiting for a stable pose</source><translation>等待姿态稳定</translation></message>
+    <message><source>Level within 1°</source><translation>已调平，偏差在 1° 内</translation></message>
+    <message><source>Moving · tilt is estimated</source><translation>运动中 · 倾角为估计值</translation></message>
+    <message><source>Tilted · centre the bubble</source><translation>存在倾斜，请将水平泡移到中心</translation></message>
+    <message><source>Roll</source><translation>横滚</translation></message>
+    <message><source>Pitch</source><translation>俯仰</translation></message>
+    <message><source>Relative yaw</source><translation>相对偏航</translation></message>
+  </context>
+  <context>
+    <name>Motion::Overlay</name>
+    <message><source>Waiting for paired RGB and 48 × 32 ToF.</source><translation>等待可配对的 RGB 和 48 × 32 ToF 数据。</translation></message>
+  </context>
+  <context>
+    <name>Motion::Player</name>
+    <message><source>Finish the recording first.</source><translation>请先结束录制。</translation></message>
+    <message><source>Recording sequence or clock is invalid.</source><translation>录制文件的序号或时钟异常。</translation></message>
+  </context>
+  <context>
+    <name>Motion::Reader</name>
+    <message><source>Invalid, incomplete or unsupported recording.</source><translation>录制文件无效、不完整或格式不受支持。</translation></message>
+    <message><source>Cannot read the recorded frame.</source><translation>无法读取录制帧。</translation></message>
+  </context>
+  <context>
+    <name>Motion::Recorder</name>
+    <message><source>Check the destination and available disk space.</source><translation>请检查保存目录和磁盘剩余空间。</translation></message>
+    <message><source>Cannot create the recording directory.</source><translation>无法创建录制目录。</translation></message>
+    <message><source>Cannot start recording.</source><translation>无法开始录制。</translation></message>
+    <message><source>Stream identity or format changed.</source><translation>数据流标识或格式发生变化。</translation></message>
+    <message><source>Recording stopped because the disk queue filled.</source><translation>写盘队列已满，录制已停止。</translation></message>
+    <message><source>Failed to write recording.</source><translation>写入录制文件失败。</translation></message>
+    <message><source>Recording size or available space limit reached.</source><translation>已达到录制上限或磁盘空间不足。</translation></message>
+    <message><source>Time or sequence moved backwards.</source><translation>时间或序号回退。</translation></message>
+    <message><source>Recording is missing one or more streams.</source><translation>录制缺少一路或多路数据。</translation></message>
+  </context>
+  <context>
+    <name>Motion::Session</name>
+    <message><source>Capture interrupted or changed.</source><translation>采集意外中断或会话已切换。</translation></message>
+    <message><source>IMU connection lost.</source><translation>IMU 连接已断开。</translation></message>
+    <message><source>Invalid sensor data.</source><translation>传感器数据无效。</translation></message>
+    <message><source>Waiting for RGB, ToF and IMU from one capture.</source><translation>等待同一采集会话的 RGB、ToF 和 IMU 数据。</translation></message>
+    <message><source>IMU stream expired.</source><translation>IMU 数据超时。</translation></message>
+    <message><source>Image stream expired.</source><translation>图像数据超时。</translation></message>
+  </context>
+  <context>
+    <name>Motion::SpatialView</name>
+    <message><source>Waiting for a matched 48 × 32 ToF and RGB group.</source><translation>正在等待配对的 48 × 32 ToF 和 RGB 图像。</translation></message>
+    <message><source>%1 / 1536 cells · %2 · SYN1 span %3 ms · %4</source><translation>%1 / 1536 个测点 · %2 · SYN1 跨度 %3 ms · %4</translation></message>
+    <message><source>Pick two dots to freeze and measure. RGB uses the SDK reference projection and SYN1 group.</source><translation>点击第一点冻结画面，点击第二点测距。RGB 叠加采用 SDK 参考投影和 SYN1 同组数据。</translation></message>
+    <message>
+        <source>Unknown ToF mount. Confirm the hardware orientation before projecting onto RGB.</source>
+        <translation>尚未确认 ToF 安装角度，请先核对硬件方向再叠加到 RGB 图像。</translation>
+    </message>
+    <message>
+        <source>This 0° ToF mount needs a matching RGB calibration. The reference is for 90°.</source>
+        <translation>本机的 ToF 安装角度为 0°，需要配套的 RGB 标定。参考参数适用于 90°。</translation>
+    </message>
+    <message><source>Reset view</source><translation>重置视角</translation></message>
+    <message><source>Clear picks and resume</source><translation>清除选点并继续</translation></message>
+    <message><source>Auto-level cloud</source><translation>点云自动调平</translation></message>
+    <message><source>Show ToF cells</source><translation>显示 ToF 测点</translation></message>
+    <message><source>Drag to rotate. Scroll to zoom.</source><translation>拖动旋转视角，滚轮缩放。</translation></message>
+    <message><source>No reliable ToF cell here. Pick a visible dot.</source><translation>这里没有可靠的 ToF 测点，请点击可见测点。</translation></message>
+    <message><source>Original axes</source><translation>原始轴向</translation></message>
+    <message><source>Levelled</source><translation>已调平</translation></message>
+    <message><source>No matched attitude</source><translation>没有匹配的姿态</translation></message>
+    <message><source>Requires 48 × 32 ToF and RGB within 120 ms of host arrival.</source><translation>需要 48 × 32 ToF 数据，且与 RGB 到达主机的时间差在 120 ms 以内。</translation></message>
+    <message><source>The reference projection requires verification on each camera.</source><translation>投影采用参考参数，需在实际相机上校验。</translation></message>
+    <message><source>Plane %1 cells · RMS %2 mm</source><translation>平面内点 %1 个 · 均方根误差 %2 mm</translation></message>
+    <message><source>No support plane</source><translation>未找到支撑平面</translation></message>
+    <message><source>%1 / 1536 cells · %2 · arrival difference %3 ms · %4</source><translation>%1 / 1536 个测点 · %2 · 到达时间差 %3 ms · %4</translation></message>
+    <message><source>Pick two dots to freeze and measure. RGB uses the SDK reference projection and host arrival times.</source><translation>点击第一点冻结画面，点击第二点测距。RGB 叠加采用 SDK 参考投影和主机到达时间。</translation></message>
+    <message><source>Frozen · range %1 mm · camera Z %2 mm · SNR %3</source><translation>已冻结 · 径向距离 %1 mm · 相机 Z %2 mm · SNR %3</translation></message>
+    <message><source> · height %1 mm</source><translation> · 高度 %1 mm</translation></message>
+    <message><source> · A–B %1 mm</source><translation> · A–B 距离 %1 mm</translation></message>
+    <message><source>No measured target selected. Heights are relative to the dominant plane.</source><translation>未选中实测目标。高度以场景主平面为基准。</translation></message>
+    <message><source>#%1 · centre (%2, %3, %4) mm · measured span %5 × %6 mm · height %7 mm</source><translation>#%1 · 中心 (%2, %3, %4) mm · 实测跨度 %5 × %6 mm · 高度 %7 mm</translation></message>
+    <message><source> · normal (%1, %2, %3)</source><translation> · 法向量 (%1, %2, %3)</translation></message>
+  </context>
+  <context>
+    <name>Motion::Window</name>
+    <message><source>Independent streams</source><translation>独立流</translation></message>
+    <message><source>Sync · RGB 15 Hz</source><translation>三路同步 · RGB 15 Hz</translation></message>
+    <message><source>Sync · RGB 30 Hz</source><translation>三路同步 · RGB 30 Hz</translation></message>
+    <message><source>Applies at the next start of native depth. Sync requires a 66 ms ranging period and compatible camera firmware.</source><translation>下次启动原生深度采集时生效。三路同步需要相机固件支持，测距周期须为 66 毫秒。</translation></message>
+    <message><source> · Waiting for sync lock…</source><translation> · 等待同步锁定…</translation></message>
+    <message><source> · Sync %1 Hz · span %2 ms · bound %3 ms · warning %4</source><translation> · 同步 %1 Hz · 跨度 %2 ms · 上界 %3 ms · 告警 %4</translation></message>
+    <message><source> · Sync unavailable. Using independent streams.</source><translation> · 当前同步模式不可用，已使用独立流。</translation></message>
+    <message><source> · Host-assisted depth uses independent streams.</source><translation> · 上位机辅助推理使用独立流。</translation></message>
+    <message><source>SYN1 uses board timestamps. Only explicitly paired RGB frames share a ToF frame and IMU sample.</source><translation>SYN1 采用板端时间戳。只有已配对的 RGB 帧才有对应的 ToF 帧和 IMU 样本。</translation></message>
+    <message><source>Visual-inertial SLAM</source><translation>视觉惯性 SLAM</translation></message>
+    <message><source>Analysis lab</source><translation>离线分析（实验）</translation></message>
+    <message><source>Previous ToF</source><translation>上一帧 ToF</translation></message>
+    <message><source>Next ToF</source><translation>下一帧 ToF</translation></message>
+    <message><source>Rebuilding the pose at this time…</source><translation>正在重建所选时刻的姿态…</translation></message>
+    <message><source>Open three-stream recording</source><translation>打开三路录制</translation></message>
+    <message><source>Recording (session.json)</source><translation>录制文件 (session.json)</translation></message>
+    <message><source>Recording saved in %1</source><translation>录制已保存至 %1</translation></message>
+    <message><source>Recording incomplete. %1</source><translation>录制不完整。%1</translation></message>
+    <message><source>Choose the parent folder for a new recording</source><translation>选择新录制的保存位置</translation></message>
+    <message><source>The two poses must be stationary and 90° apart. Point the lens up and retry.</source><translation>两次姿态应保持静止且相差 90°。请将镜头朝正上方后重试。</translation></message>
+    <message><source>Cannot save the device calibration.</source><translation>无法保存设备标定。</translation></message>
+    <message><source>Camera axes saved. Hold still again to initialise the pose.</source><translation>相机轴向已保存。请再次静置，等待姿态初始化。</translation></message>
+    <message><source>Select a single camera scheme to use the IMU.</source><translation>请选择单相机成像方案以使用 IMU。</translation></message>
+    <message><source>Playback complete.</source><translation>回放结束。</translation></message>
+    <message><source>Start shared imaging to receive the sensor streams.</source><translation>请启动共享成像以接收传感器数据。</translation></message>
+    <message><source>Checking IMU support for this camera and mode…</source><translation>正在检查当前相机和档位是否支持 IMU…</translation></message>
+    <message><source>IMU is off. Enable it and restart imaging.</source><translation>IMU 已关闭。勾选启用后，请重新启动成像。</translation></message>
+    <message><source>This mode or camera service does not provide IMU. RGB and ToF remain available.</source><translation>当前档位或相机服务不提供 IMU，仍可使用 RGB 和 ToF。</translation></message>
+    <message><source>IMU unavailable. Check the camera service or restart imaging with IMU off.</source><translation>IMU 不可用。请检查相机服务，或关闭 IMU 后重新启动成像。</translation></message>
+    <message><source>Waiting for IMU samples…</source><translation>等待 IMU 样本…</translation></message>
+    <message><source>No recent IMU samples. Pose and levelling suspended.</source><translation>IMU 数据超时，已暂停姿态估计和调平。</translation></message>
+    <message><source>Sensor saturated. Hold still to recover.</source><translation>传感器已饱和，请静置等待恢复。</translation></message>
+    <message><source>Waiting for valid IMU timestamps…</source><translation>等待有效 IMU 时间戳…</translation></message>
+    <message><source>Hold the device still for at least 0.4 seconds.</source><translation>请将设备静置至少 0.4 秒。</translation></message>
+    <message><source>No camera calibration in this file. Displaying chip readings only.</source><translation>文件中没有相机轴向标定，仅显示芯片读数。</translation></message>
+    <message><source>Hold the camera upright with the lens horizontal, then capture the first pose.</source><translation>请将相机正立，镜头水平向前，静置后采集第一个姿态。</translation></message>
+    <message><source>Stationary · gravity reference available</source><translation>静止 · 重力参考可用</translation></message>
+    <message><source>Moving · relative yaw can drift</source><translation>运动中 · 相对偏航可能漂移</translation></message>
+    <message><source>IMU and RGB-D · Offline</source><translation>IMU 与 RGB-D · 离线</translation></message>
+    <message><source>IMU and RGB-D</source><translation>IMU 与 RGB-D</translation></message>
+    <message><source>Orientation and level</source><translation>姿态与水平仪</translation></message>
+    <message><source>Spatial measurements</source><translation>空间测量</translation></message>
+    <message><source>Three-stream recording</source><translation>三路录制</translation></message>
+    <message><source>Enable IMU on next start</source><translation>下次启动成像时启用 IMU</translation></message>
+    <message><source>Offline demo</source><translation>离线演示</translation></message>
+    <message><source>Open recording…</source><translation>打开录制…</translation></message>
+    <message><source>Zero yaw</source><translation>偏航归零</translation></message>
+    <message><source>Restart</source><translation>重新开始</translation></message>
+    <message><source>Cancel</source><translation>取消</translation></message>
+    <message><source>Each recording has a new folder. It contains RGB frames, native ToF range, SNR, validity, XYZ and raw six-axis samples. Open session.json for offline replay.</source><translation>每次录制都会新建文件夹，保存 RGB 图像、ToF 原生径向距离、SNR、有效标记、XYZ 和六轴原始样本。打开 session.json 即可离线回放。</translation></message>
+    <message><source>Store RGB8 without compression</source><translation>无压缩保存 RGB8</translation></message>
+    <message><source>The recording folder will appear here.</source><translation>这里将显示录制目录。</translation></message>
+    <message><source>Simulated replay</source><translation>模拟数据回放</translation></message>
+    <message><source>File replay</source><translation>文件回放</translation></message>
+    <message><source>Offline simulation</source><translation>离线模拟</translation></message>
+    <message><source>Replay</source><translation>重新播放</translation></message>
+    <message><source>Play</source><translation>播放</translation></message>
+    <message><source>Pause</source><translation>暂停</translation></message>
+    <message><source>Shared camera · %1</source><translation>共享相机 · %1</translation></message>
+    <message><source>Start imaging</source><translation>开始成像</translation></message>
+    <message><source>Stop imaging</source><translation>停止成像</translation></message>
+    <message><source>Point the lens straight up and hold still, then capture the second pose.</source><translation>请将镜头朝正上方，静置后采集第二个姿态。</translation></message>
+    <message><source> · The recording has gaps.</source><translation> · 录制数据有缺口。</translation></message>
+    <message><source>2 · Lens up</source><translation>2 · 镜头朝上</translation></message>
+    <message><source>1 · Lens level</source><translation>1 · 镜头水平</translation></message>
+    <message><source>Keep the camera still before saving.</source><translation>请在保存前保持相机静止。</translation></message>
+    <message><source>For calibration, start upright with a horizontal lens. The second pose points up.</source><translation>轴向标定时，先将相机正立、镜头水平向前，再将镜头朝正上方。</translation></message>
+    <message><source>Six axes · yaw is relative. No compass reference.</source><translation>六轴 IMU · 偏航为相对角度，没有磁北参考。</translation></message>
+    <message><source>%1 · specific force %2 m/s² · angular rate %3 rad/s</source><translation>%1坐标系 · 比力 %2 m/s² · 角速度 %3 rad/s</translation></message>
+    <message><source>Camera</source><translation>相机</translation></message>
+    <message><source>Chip</source><translation>芯片</translation></message>
+    <message><source>Waiting for valid measurements.</source><translation>等待有效测量数据。</translation></message>
+    <message><source>RGB timestamps are host decode times. ToF and IMU use board time. Streams are recorded independently.</source><translation>RGB 使用主机解码时间，ToF 和 IMU 使用板端时间。三路分别记录，未做硬件同步。</translation></message>
+    <message><source> RGB8 needs about 269 MB/s at 2304 × 1296 and 30 fps.</source><translation> 在 2304 × 1296、30 帧/秒时，RGB8 约需 269 MB/s 写入速度。</translation></message>
+    <message><source> JPEG quality 95 saves space. ToF and IMU are lossless.</source><translation> JPEG 质量为 95，ToF 和 IMU 无损保存。</translation></message>
+    <message><source>RGB %1 · ToF %2 · IMU %3</source><translation>RGB %1 帧 · ToF %2 帧 · IMU %3 个样本</translation></message>
+    <message><source>Received · RGB #%1 · ToF #%2 · IMU %3</source><translation>已接收 · RGB #%1 · ToF #%2 · IMU %3 个样本</translation></message>
+    <message><source>Stop recording</source><translation>停止录制</translation></message>
+    <message><source>Finishing…</source><translation>正在写入…</translation></message>
+    <message><source>Record RGB + ToF + IMU…</source><translation>录制 RGB + ToF + IMU…</translation></message>
+    <message><source>Requires all three streams from the same capture.</source><translation>需要来自同一次采集的三路数据。</translation></message>
+    <message><source>Recording %1 · %2</source><translation>录制中 %1 · %2</translation></message>
+    <message><source>%1 Hz · missing %2 · invalid times %3 · pose resets %4</source><translation>%1 Hz · 缺失 %2 · 无效时间 %3 · 姿态重置 %4 次</translation></message>
+  </context>
+  <context>
+    <name>Motion::ContactReader</name>
+    <message><source>Use a glove recording with thumb and index zero references.</source><translation>请使用包含拇指和食指置零参考的手套录制。</translation></message>
+  </context>
+  <context>
+    <name>Motion::Review</name>
+    <message>
+        <source>No matching ToF calibration. Use RGB + IMU in the SLAM tab.</source>
+        <translation>缺少与 ToF 安装方向匹配的标定。可在 SLAM 页使用 RGB + IMU。</translation>
+    </message>
+    <message><source>Link a glove recording</source><translation>关联手套录制</translation></message>
+    <message><source>Glove recording (capture.tglv)</source><translation>手套录制 (capture.tglv)</translation></message>
+    <message><source>Open analysis</source><translation>打开分析结果</translation></message>
+    <message><source>Analysis (analysis.json)</source><translation>分析结果 (analysis.json)</translation></message>
+    <message><source>Tracking</source><translation>正在跟踪</translation></message>
+    <message><source>Analysing</source><translation>正在分析</translation></message>
+    <message><source>Analysis stopped. Partial results are not loaded.</source><translation>分析已停止，未加载不完整的结果。</translation></message>
+    <message><source>Analysis failed. %1</source><translation>分析失败。%1</translation></message>
+    <message><source>Results saved in %1</source><translation>结果已保存至 %1</translation></message>
+    <message><source>Detection / stabilisation</source><translation>检测与防抖对照</translation></message>
+    <message><source>Targets and grasp</source><translation>目标与抓取候选</translation></message>
+    <message><source>3D scan</source><translation>三维扫描</translation></message>
+    <message><source>Depth completion</source><translation>深度补全</translation></message>
+    <message><source>Open results…</source><translation>打开结果…</translation></message>
+    <message><source>Hands and objects</source><translation>手部与物体识别</translation></message>
+    <message><source>Requires the three locally verified OpenCV Zoo models.</source><translation>需要三份通过本地校验的 OpenCV Zoo 模型。</translation></message>
+    <message><source>Tag off</source><translation>关闭标签</translation></message>
+    <message><source>Enter the measured edge length of the black AprilTag square. Zero disables tags.</source><translation>填写 AprilTag 黑色方框的实测边长。填 0 关闭标签检测。</translation></message>
+    <message><source>Offset </source><translation>偏移 </translation></message>
+    <message><source>Time on the camera timeline corresponding to the first glove frame.</source><translation>手套第一帧在相机时间轴上的位置。</translation></message>
+    <message><source>Threshold </source><translation>阈值 </translation></message>
+    <message><source>Minimum absolute change of thumb and index normal counts relative to recorded zero.</source><translation>拇指和食指法向计数相对录制零点的最小绝对变化量。</translation></message>
+    <message><source>Track</source><translation>跟踪号</translation></message>
+    <message><source>Class</source><translation>类别</translation></message>
+    <message><source>Cells</source><translation>测点数</translation></message>
+    <message><source>Centre (mm)</source><translation>中心 (mm)</translation></message>
+    <message><source>Observation</source><translation>观测结果</translation></message>
+    <message><source>Choose Python with NumPy and OpenCV</source><translation>选择已安装 NumPy 和 OpenCV 的 Python</translation></message>
+    <message><source>Python (python.exe)</source><translation>Python (python.exe)</translation></message>
+    <message><source>Choose the parent folder for new results</source><translation>选择新分析结果的保存位置</translation></message>
+    <message><source>Starting offline analysis…</source><translation>正在启动离线分析…</translation></message>
+    <message><source>These results are invalid or belong to a different recording.</source><translation>结果无效或与当前录制不匹配。</translation></message>
+    <message><source>Visual + gyro · estimated offset %1 ms</source><translation>视觉与陀螺仪融合 · 估计偏移 %1 ms</translation></message>
+    <message><source>Visual tracking only · no reliable IMU alignment</source><translation>仅视觉跟踪 · 未取得可靠的 IMU 对齐结果</translation></message>
+    <message><source>%1 · %2 tracked intervals · %3 segments · %4</source><translation>%1 · 跟踪 %2 个间隔 · %3 段轨迹 · %4</translation></message>
+    <message><source>One return constraint</source><translation>已加入一次回环约束</translation></message>
+    <message><source>Open trajectory</source><translation>未做回环校正</translation></message>
+    <message><source>Cancel analysis</source><translation>取消分析</translation></message>
+    <message><source>Analyse…</source><translation>开始分析…</translation></message>
+    <message><source>Open a recorded session.json first. The offline demo can also be recorded.</source><translation>请先打开三路录制的 session.json，也可以先录一段离线演示。</translation></message>
+    <message><source>Analyse a 48 × 32 recording or open its analysis.json. The original data stays unchanged.</source><translation>可分析 48 × 32 录制或打开对应的 analysis.json。原始数据保持不变。</translation></message>
+    <message><source>Experimental · camera coordinates only. Verify alignment and object identity before interpreting the results.</source><translation>实验功能 · 使用相机坐标系。请先检查对齐情况和目标身份。</translation></message>
+    <message><source>%1 native scan points · segment %2 · drag to rotate, scroll to zoom</source><translation>%1 个原生点融合结果 · 第 %2 段 · 拖动旋转，滚轮缩放</translation></message>
+    <message><source>No valid scan points.</source><translation>没有有效扫描点。</translation></message>
+    <message><source>Map capacity reached. Some cells are omitted.</source><translation>地图容量已满，部分测点未纳入。</translation></message>
+    <message><source>Static scene assumption. The scan excludes interpolated depth.</source><translation>扫描假定场景静止，仅使用原生测点。</translation></message>
+    <message><source>No matching analysis frame.</source><translation>没有匹配的分析帧。</translation></message>
+    <message><source>Surface centres are geometric estimates. Grasp arrows are for inspection only.</source><translation>表面中心由几何估算，抓取方向仅供观察。</translation></message>
+    <message><source>Depth keyframe missing.</source><translation>缺少深度关键帧。</translation></message>
+    <message><source>Keyframe %1 · white measured · colour interpolated · dark unknown</source><translation>关键帧 %1 · 白色为实测，彩色为插值，深色为未知</translation></message>
+    <message><source>Held-out cells · coverage %1% · median error %2 mm · P95 %3 mm</source><translation>留出测点 · 覆盖率 %1% · 误差中位数 %2 mm · P95 %3 mm</translation></message>
+    <message><source>Comparison image missing.</source><translation>缺少对照图。</translation></message>
+    <message><source>Left · unmirrored RGB and estimates     Right · rotational stabilisation, crop ×%1</source><translation>左侧为取消镜像的 RGB 和检测结果，右侧为旋转防抖，裁切倍率 ×%1</translation></message>
+    <message><source>ToF #%1 · segment %2 · camera %3 mm · %4 inliers · %5 raised regions</source><translation>ToF #%1 · 第 %2 段 · 相机位置 %3 mm · %4 个内点 · %5 个凸起区域</translation></message>
+    <message><source>Raised surface</source><translation>凸起表面</translation></message>
+    <message><source>Height %1 mm</source><translation>高度 %1 mm</translation></message>
+    <message><source> · approach (%1, %2, %3)</source><translation> · 接近方向 (%1, %2, %3)</translation></message>
+    <message><source>Tag pose · RMS %1 px</source><translation>标签位姿 · 均方根误差 %1 px</translation></message>
+    <message><source>Hand</source><translation>手</translation></message>
+    <message><source>21 keypoints · pinch ratio %1</source><translation>21 个关键点 · 捏合距离比 %1</translation></message>
+    <message><source>Confidence %1%</source><translation>置信度 %1%</translation></message>
+    <message><source>Unlink glove</source><translation>取消关联</translation></message>
+    <message><source>Link glove…</source><translation>关联手套…</translation></message>
+    <message><source>Link capture.tglv and set the relative start time to compare touch and vision.</source><translation>关联 capture.tglv 并设置相对起始时间，可对照触觉和视觉。</translation></message>
+    <message><source>No matching glove sample.</source><translation>没有匹配的手套样本。</translation></message>
+    <message><source>Pinch and touch candidate</source><translation>视觉捏合与触觉响应候选</translation></message>
+    <message><source>Both tips over threshold</source><translation>双指超过阈值</translation></message>
+    <message><source>No two-tip confirmation</source><translation>未确认双指响应</translation></message>
+    <message><source>%1 · thumb / index |ΔZ| %2 / %3 counts · %4</source><translation>%1 · 拇指 / 食指 |ΔZ| %2 / %3 计数 · %4</translation></message>
+    <message><source>Right</source><translation>右手</translation></message>
+    <message><source>Left</source><translation>左手</translation></message>
+  </context>
+  <context>
+    <name>Motion::SlamPanel</name>
+    <message>
+        <source>Neither calibrated depth nor reliable inertial tracking is available.</source>
+        <translation>缺少配套的深度标定，也没有可靠的惯性跟踪结果。</translation>
+    </message>
+    <message><source>Run RGB + IMU…</source><translation>运行 RGB + IMU…</translation></message>
+    <message>
+        <source>No matching ToF calibration. This recording can use RGB and IMU only.</source>
+        <translation>缺少与 ToF 安装方向匹配的标定。本次录制仅使用 RGB 和 IMU。</translation>
+    </message>
+    <message><source>Refine timing</source><translation>复核并修正时差</translation></message>
+    <message><source>For the next comparison, adjust IMU time only if separate video intervals agree. The rig file stays unchanged.</source><translation>下次比较时，只有多个独立时间段的结果一致才会修正 IMU 时差。原始标定文件保持不变。</translation></message>
+    <message><source>Checking camera and IMU timing</source><translation>正在复核图像与 IMU 的时差</translation></message>
+    <message><source>IMU time adjusted by %1 ms for this result only.</source><translation>本次结果的 IMU 查询时间已调整 %1 毫秒。</translation></message>
+    <message><source>Timing check kept the original IMU offset.</source><translation>时差复核后保留了原 IMU 偏移。</translation></message>
+    <message><source>Offline estimate · percentages show frame coverage.</source><translation>离线估计 · 百分比表示帧覆盖率。</translation></message>
+    <message><source>Jump to event…</source><translation>跳到关键时刻…</translation></message>
+    <message><source>Pause at a loss, a segment start, a loop or a verified recovery.</source><translation>跳到跟踪丢失、分段起点、回环或重定位时刻并暂停。</translation></message>
+    <message><source>Tracking lost</source><translation>跟踪丢失</translation></message>
+    <message><source>%1 s · %2</source><translation>%1 秒 · %2</translation></message>
+    <message><source>Estimating gyro bias from motion</source><translation>根据运动估计陀螺仪零偏</translation></message>
+    <message><source>Possible occlusion in %1 ToF frames. %2 were withheld from depth tracking.</source><translation>检测到 %1 帧 ToF 可能受遮挡，其中 %2 帧已停用深度跟踪。</translation></message>
+    <message><source>Gyro bias estimated from motion for this recording. Check against a stationary recording.</source><translation>本次使用运动数据估计陀螺仪零偏，请用静置录制复核。</translation></message>
+    <message><source>RGB-D + gyro</source><translation>RGB-D + 陀螺仪</translation></message>
+    <message><source>ToF scale</source><translation>ToF 定尺度</translation></message>
+    <message><source>Depth anchor</source><translation>深度锚点</translation></message>
+    <message><source>Offline comparison</source><translation>离线方案对比</translation></message>
+    <message><source>%1 loops · %2 recoveries</source><translation>%1 次回环 · %2 次重定位</translation></message>
+    <message><source>%1 m · %2 maps</source><translation>%1 米 · %2 张地图</translation></message>
+    <message><source>Open a recording to compare trajectories</source><translation>打开录制，对比各方案的定位轨迹</translation></message>
+    <message><source>No reliable metric trajectory</source><translation>尚无可靠的米制轨迹</translation></message>
+    <message><source>Map %1</source><translation>地图 %1</translation></message>
+    <message><source>Grid %1 mm</source><translation>网格 %1 毫米</translation></message>
+    <message><source>%1 measured voxels</source><translation>%1 个实测体素</translation></message>
+    <message><source>%1 estimated landmarks</source><translation>%1 个估计路标</translation></message>
+    <message><source>No point map for this component</source><translation>当前分图没有点云</translation></message>
+    <message><source>Overlaid paths share a start frame</source><translation>仅叠加起始帧一致的轨迹</translation></message>
+    <message><source>White start · Gold loop · Coral recovery</source><translation>白色起点 · 金色回环 · 珊瑚色重定位</translation></message>
+    <message><source>Measured camera and IMU calibration</source><translation>选择相机与 IMU 联合标定</translation></message>
+    <message><source>Rig calibration (*.json)</source><translation>联合标定 (*.json)</translation></message>
+    <message><source>Open SLAM results</source><translation>打开 SLAM 结果</translation></message>
+    <message><source>SLAM results (slam.json)</source><translation>SLAM 结果 (slam.json)</translation></message>
+    <message><source>Tracking RGB frames</source><translation>跟踪 RGB 帧</translation></message>
+    <message><source>Building maps</source><translation>生成地图</translation></message>
+    <message><source>SLAM stopped. No partial results were loaded.</source><translation>SLAM 已停止，未加载未完成的结果。</translation></message>
+    <message><source>SLAM failed. %1</source><translation>SLAM 失败。%1</translation></message>
+    <message><source>Results saved in %1</source><translation>结果已保存到 %1</translation></message>
+    <message><source>Trajectory</source><translation>运动轨迹</translation></message>
+    <message><source>3D map</source><translation>三维地图</translation></message>
+    <message><source>Overlay paths</source><translation>叠加对比</translation></message>
+    <message><source>Reset view</source><translation>复位视角</translation></message>
+    <message><source>Drag to rotate, scroll to zoom, double-click to reset.</source><translation>拖动旋转，滚轮缩放，双击复位。</translation></message>
+    <message><source>Load…</source><translation>打开结果…</translation></message>
+    <message><source>Rig file…</source><translation>联合标定…</translation></message>
+    <message><source>Clear rig</source><translation>清除标定</translation></message>
+    <message><source>Optional measured rotation, lever arm and timing for the next run.</source><translation>可为下一次计算选择实测的安装旋转、平移和时间参数。</translation></message>
+    <message><source>Compare RGB + IMU, ToF fusion, gyro-assisted RGB-D and RGB-D on the same recording.</source><translation>在同一段录制上对比 RGB + IMU、ToF 融合、陀螺仪辅助 RGB-D 和 RGB-D。</translation></message>
+    <message><source>Choose Python with NumPy and OpenCV</source><translation>选择带 NumPy 和 OpenCV 的 Python</translation></message>
+    <message><source>Python (python.exe)</source><translation>Python (python.exe)</translation></message>
+    <message><source>Choose the parent folder for new results</source><translation>选择新结果的保存目录</translation></message>
+    <message><source>Starting offline SLAM…</source><translation>正在启动离线 SLAM…</translation></message>
+    <message><source>Invalid SLAM results or a different recording. The current view is unchanged.</source><translation>SLAM 结果无效或不属于当前录制，保留现有视图。</translation></message>
+    <message><source>Cancel</source><translation>取消</translation></message>
+    <message><source>Compare…</source><translation>四方案对比…</translation></message>
+    <message><source>Try a 16-second demo recording, then open session.json.</source><translation>可先录制约 16 秒模拟演示，再打开录制目录中的 session.json。</translation></message>
+    <message><source>Compare this recording or open its slam.json. The original files stay unchanged.</source><translation>可运行四方案对比，或打开对应的 slam.json。原始录制保持不变。</translation></message>
+    <message><source>Unstable timing or no overlap. Affected sensor streams were excluded.</source><translation>时间戳不稳定或时间段不重叠，已排除对应的传感器数据。</translation></message>
+    <message><source>No mounting rotation. RGB-D remains available, inertial tracking is off.</source><translation>缺少安装旋转标定，已停用惯性定位。仍可使用 RGB-D。</translation></message>
+    <message><source>No reliable IMU interval or bias. Only depth-based tracking is available.</source><translation>缺少可靠的 IMU 时间段或零偏，当前只提供深度辅助定位。</translation></message>
+    <message><source>Depth scale disagrees with inertial motion. Conflicting depth windows are excluded.</source><translation>深度与惯性尺度冲突，已排除冲突时段的深度数据。</translation></message>
+    <message><source>Offline estimate · drag to rotate, scroll to zoom. Percentages show frame coverage, not accuracy.</source><translation>离线估计 · 拖动旋转，滚轮缩放。百分比表示可定位帧占比，不代表精度。</translation></message>
+    <message><source>RGB follows visual features. Acceleration or measured ToF constrains metric scale.</source><translation>RGB 跟踪视觉特征，加速度或 ToF 实测距离提供米制尺度。</translation></message>
+    <message><source>No metric solution. Check mounting, time coverage, parallax and acceleration.</source><translation>没有可靠的米制解。请检查安装标定、时间覆盖、视差和加速度变化。</translation></message>
+    <message><source>No reliable pose at this time. No position is extrapolated.</source><translation>当前时刻没有可靠位姿，未外推位置。</translation></message>
+    <message><source>Loop</source><translation>回环</translation></message>
+    <message><source>Recovered</source><translation>重定位</translation></message>
+    <message><source>Start</source><translation>起点</translation></message>
+    <message><source>Tracking</source><translation>跟踪</translation></message>
+    <message><source>%1 · %2 · segment %3 · XYZ (%4, %5, %6) mm · %7 inliers</source><translation>%1 · %2 · 第 %3 段 · XYZ (%4, %5, %6) 毫米 · %7 个内点</translation></message>
   </context>
 </TS>

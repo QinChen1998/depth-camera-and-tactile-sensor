@@ -59,10 +59,24 @@ bool sdkNativeMeasurementContract(uint32_t sdkMode) {
         {"dtof_fov_correction", RvCalibration::Fov},
         {"dtof_format", "range_uq2_u16le_snr_u8_valid_u8"}, {"dtof_range_unit", "0.25_mm"},
         {"dtof_source", "tmf8829_ipc_first_peak"}, {"dtof_coordinate", "sensor_radial_native"}};
-    if (DepthSdkFrames::radialDepth(frame) != depth) return false;
+    if (DepthSdkFrames::radialDepth(frame) != depth || DepthSdkFrames::radialDepth(frame, true) != depth) return false;
+    valid[0] = 0;
+    frame.valid_mask.data = valid.constData();
+    if (!DepthSdkFrames::radialDepth(frame, true).isEmpty()
+        || DepthSdkFrames::radialDepth(frame).left(4) != QByteArray(4, 0)) return false;
+    valid[0] = 1;
+    frame.valid_mask.data = valid.constData();
     const auto native = DepthSdkFrames::nativeMeasurement(frame, depth, metadata);
     if (!native.isValid() || native.rangeUq2(0) != 4001 || native.rangeUq2(columns + 3) != 65535
         || native.snr(columns + 3) != 37 || native.valid(2) || native.radialMetres() != depth) return false;
+    if (!native.fromSdk() || native.metadata["sdk_version"] != CXWL_DEPTH_VERSION
+        || native.metadata["sdk_mode"] != int(sdkMode) || native.metadata["sdk_session_epoch"] != 3
+        || native.metadata["generation"] != metadata["source_generation"]) return false;
+    for (const auto key : {"source_generation", "candidate_mode", "tof_sequence", "tof_timestamp_ns"}) {
+        auto wrong = metadata;
+        wrong.remove(key);
+        if (!DepthSdkFrames::nativeMeasurement(frame, depth, wrong).samples.isEmpty()) return false;
+    }
     auto wrongEpoch = metadata;
     wrongEpoch["generation"] = 2;
     if (!DepthSdkFrames::nativeMeasurement(frame, depth, wrongEpoch).samples.isEmpty()) return false;
@@ -71,6 +85,7 @@ bool sdkNativeMeasurementContract(uint32_t sdkMode) {
         || !DepthSdkFrames::nativeMeasurement(frame, depth, metadata).samples.isEmpty()) return false;
     frame.valid_mask = {};
     return DepthSdkFrames::radialDepth(frame) == depth
+        && DepthSdkFrames::radialDepth(frame, true).isEmpty()
         && DepthSdkFrames::nativeMeasurement(frame, depth, metadata).samples.isEmpty();
 }
 

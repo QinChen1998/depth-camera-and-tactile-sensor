@@ -6,6 +6,7 @@
 #include <QCloseEvent>
 #include <QComboBox>
 #include <QHBoxLayout>
+#include <QInputDialog>
 #include <QLabel>
 #include <QListWidget>
 #include <QMessageBox>
@@ -16,7 +17,8 @@
 
 RvDeviceManagerDialog::RvDeviceManagerDialog(RvSessionController *session, QWidget *parent)
     : QDialog(parent), m_imaging(session), m_session(session->depthSdk()), m_devices(new QListWidget(this)),
-      m_usb(new QPushButton(this)), m_select(new QPushButton(this)), m_remove(new QPushButton(this)),
+      m_usb(new QPushButton(this)), m_product(new QPushButton(this)), m_currentProduct(new QLabel(this)),
+      m_select(new QPushButton(this)), m_remove(new QPushButton(this)),
       m_maintain(new QPushButton(this)), m_recover(new QPushButton(this)),
       m_status(new QLabel(this))
 {
@@ -24,6 +26,9 @@ RvDeviceManagerDialog::RvDeviceManagerDialog(RvSessionController *session, QWidg
     resize(660, 320);
     m_devices->setObjectName("rvDeviceList");
     m_usb->setObjectName("rvDeviceConnectUsb");
+    m_product->setObjectName("rvDeviceConnectProduct");
+    m_currentProduct->setObjectName("rvDeviceCurrentProduct");
+    m_currentProduct->setTextFormat(Qt::PlainText);
     m_select->setObjectName("rvDeviceUse");
     m_remove->setObjectName("rvDeviceRemove");
     m_maintain->setObjectName("rvDeviceMaintainCapture");
@@ -33,7 +38,12 @@ RvDeviceManagerDialog::RvDeviceManagerDialog(RvSessionController *session, QWidg
     m_status->setWordWrap(true);
 
     auto *layout = new QVBoxLayout(this);
-    layout->addWidget(m_usb, 0, Qt::AlignLeft);
+    auto *connections = new QHBoxLayout;
+    connections->addWidget(m_usb);
+    connections->addWidget(m_product);
+    connections->addStretch();
+    layout->addLayout(connections);
+    layout->addWidget(m_currentProduct);
     layout->addWidget(m_devices, 1);
     auto *actions = new QHBoxLayout;
     actions->addWidget(m_select);
@@ -56,6 +66,7 @@ RvDeviceManagerDialog::RvDeviceManagerDialog(RvSessionController *session, QWidg
     layout->addWidget(m_status);
 
     connect(m_usb, &QPushButton::clicked, this, [this] { connectViaUsb(); });
+    connect(m_product, &QPushButton::clicked, this, &RvDeviceManagerDialog::connectProduct);
     connect(m_select, &QPushButton::clicked, this, &RvDeviceManagerDialog::selectDevice);
     connect(m_remove, &QPushButton::clicked, this, &RvDeviceManagerDialog::removeDevice);
     connect(m_maintain, &QPushButton::clicked, this, &RvDeviceManagerDialog::checkBoardFiles);
@@ -66,6 +77,13 @@ RvDeviceManagerDialog::RvDeviceManagerDialog(RvSessionController *session, QWidg
     connect(m_imaging, &RvSessionController::deviceChanged, this, &RvDeviceManagerDialog::syncControls);
     connect(m_session, &DepthSdkClient::stateChanged, this, [this] {
         if (m_usbPending && m_session->userStopped()) finishUsbEnrollment(false);
+        if (!m_session->selectedProduct().id.isEmpty() && !operationPending()) {
+            const auto status=m_session->captureStatus();
+            if (status==DepthSdkClient::CaptureStatus::Running)
+                message(tr("The CXWL Depth Camera was verified and selected for imaging."));
+            else if (status==DepthSdkClient::CaptureStatus::Failed || status==DepthSdkClient::CaptureStatus::Stopped)
+                message(m_session->captureStatusText(),status==DepthSdkClient::CaptureStatus::Failed);
+        }
         syncControls();
     });
     connect(m_session, &DepthSdkClient::deviceChanged, this, [this] { refresh(m_session->activeDeviceId()); });
@@ -104,6 +122,9 @@ void RvDeviceManagerDialog::refresh(const QString &id)
 {
     const QSignalBlocker block(m_devices);
     m_devices->clear();
+    const auto &product=m_session->selectedProduct();
+    m_currentProduct->setVisible(!product.id.isEmpty());
+    m_currentProduct->setText(product.id.isEmpty()?QString():tr("%1 (current)").arg(product.label()));
     const auto devices = m_session->savedDevices(&m_registryReady);
     int number = 0;
     for (const auto &device : devices) {
@@ -112,9 +133,10 @@ void RvDeviceManagerDialog::refresh(const QString &id)
         const auto savedName = fields["name"].toString();
         ++number;
         const auto name = savedName.isEmpty() ? tr("CXWL Depth Camera %1").arg(number) : savedName;
-        auto *item = new QListWidgetItem(fields["selected"].toBool() ? tr("%1 (current)").arg(name) : name, m_devices);
+        const bool selected = product.id.isEmpty() && fields["selected"].toBool();
+        auto *item = new QListWidgetItem(selected ? tr("%1 (current)").arg(name) : name, m_devices);
         item->setData(Qt::UserRole, deviceId);
-        item->setData(Qt::UserRole + 1, fields["selected"].toBool());
+        item->setData(Qt::UserRole + 1, selected);
         if (deviceId == id) m_devices->setCurrentItem(item);
     }
     if (!m_devices->currentItem() && m_devices->count()) m_devices->setCurrentRow(0);
@@ -125,15 +147,18 @@ void RvDeviceManagerDialog::refresh(const QString &id)
 void RvDeviceManagerDialog::syncControls()
 {
     m_usb->setEnabled(m_registryReady && !operationPending() && !m_session->busy() && m_session->userStopped());
+    m_product->setEnabled(!operationPending() && m_session->available() && !m_session->busy()
+                          && m_session->userStopped() && !m_imaging->busy() && !m_imaging->benefitSelected());
     m_devices->setEnabled(!operationPending());
     const bool allowed = canManageSavedDevice() && !m_imaging->busy();
     m_select->setEnabled(allowed && !m_devices->currentItem()->data(Qt::UserRole + 1).toBool());
-    m_remove->setEnabled(allowed);
-    m_maintain->setEnabled(allowed);
-    m_recover->setEnabled(allowed);
+    const bool product = !m_session->selectedProduct().id.isEmpty();
+    m_remove->setEnabled(allowed && !product);
+    m_maintain->setEnabled(allowed && !product);
+    m_recover->setEnabled(allowed && !product);
     if (m_rotation) {
-        const bool selected = m_devices->currentItem() && m_devices->currentItem()->data(Qt::UserRole + 1).toBool();
-        m_rotation->setEnabled(allowed && selected && m_imaging->userStopped());
+        const bool selected = product || (m_devices->currentItem() && m_devices->currentItem()->data(Qt::UserRole + 1).toBool());
+        m_rotation->setEnabled((product ? m_product->isEnabled() : allowed) && selected && m_imaging->userStopped());
         m_rotation->setCurrentIndex(selected ? m_rotation->findData(m_imaging->assistInputRotationDegrees()) : -1);
     }
 }
@@ -151,7 +176,7 @@ void RvDeviceManagerDialog::showEvent(QShowEvent *event)
 {
     QDialog::showEvent(event);
     refresh(m_session->activeDeviceId());
-    if (m_registryReady && !operationPending() && m_status->text().isEmpty()) {
+    if (m_registryReady && m_session->selectedProduct().id.isEmpty() && !operationPending() && m_status->text().isEmpty()) {
         message(m_devices->count() ? tr("Stop capture to switch or maintain saved devices.")
                                   : tr("Connect a CXWL Depth Camera with a USB data cable to get started."));
     }
@@ -166,6 +191,40 @@ void RvDeviceManagerDialog::closeEvent(QCloseEvent *event)
 {
     if (operationPending()) event->ignore();
     else QDialog::closeEvent(event);
+}
+
+void RvDeviceManagerDialog::connectProduct()
+{
+    if (operationPending() || !m_product->isEnabled()) return;
+    if (qEnvironmentVariable("RV_TEST_OFFLINE_ONLY")=="1") {
+        message(tr("USB connection is unavailable in offline mode."),true);
+        return;
+    }
+    // The SDK requires enumeration and selection on the manager's owner thread.
+    QList<DepthSdkClient::Product> devices;
+    message(tr("Checking connected cameras…"));
+    m_status->repaint();
+    if (m_session->listProducts(devices)!=CXWL_DEPTH_OK) {
+        message(tr("Could not scan cameras. Check the USB connection and try again."),true);
+        return;
+    }
+    if (devices.isEmpty()) {
+        message(tr("No verified, idle camera with a product S/N was found. Use Connect via USB for cameras that require registration."));
+        return;
+    }
+    QStringList labels;
+    for (const auto &d:devices) labels.append(d.label());
+    bool ok=false;
+    const auto choice=QInputDialog::getItem(this,tr("Connect by product S/N"),tr("Camera"),labels,0,false,&ok);
+    if (!ok) { message({}); return; }
+    const auto index=labels.indexOf(choice);
+    if (index<0 || !m_product->isEnabled() || !m_session->selectProduct(devices[index])) {
+        message(tr("Could not select the device. Reopen Device Manager and try again."),true);
+        return;
+    }
+    m_imaging->start();
+    message(m_session->captureStatusText(),m_session->captureStatus()==DepthSdkClient::CaptureStatus::Failed);
+    syncControls();
 }
 
 void RvDeviceManagerDialog::connectViaUsb(quint64 checkId)
@@ -309,6 +368,7 @@ void RvDeviceManagerDialog::initializeLabels()
     setWindowTitle(tr("Device Manager"));
     m_devices->setAccessibleName(tr("Saved devices"));
     m_usb->setText(tr("Connect via USB"));
+    m_product->setText(tr("Connect by product S/N"));
     m_select->setText(tr("Use selected device"));
     m_remove->setText(tr("Remove device"));
     m_maintain->setText(tr("Check board files"));

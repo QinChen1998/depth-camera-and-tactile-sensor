@@ -1,13 +1,13 @@
 param(
     [Parameter(Mandatory = $true)][string]$SdkRoot,
     [string]$SourceDirectory = $env:DCTS_DEPTH_SDK_DIR,
+    [string]$UsbRoot = $env:DCTS_DEPTH_USB_DIR,
     [string]$DeployDirectory = ''
 )
 
 $ErrorActionPreference = 'Stop'
 $pin = Import-PowerShellDataFile -LiteralPath (Join-Path $PSScriptRoot 'depth_sdk.psd1')
 $package = $pin.Package
-$manifestHash = $pin.ManifestSha256
 $SdkRoot = [IO.Path]::GetFullPath($SdkRoot)
 $manifestPath = Join-Path $SdkRoot 'sdk-manifest.json'
 $prepareLocalCopy = !(Test-Path -LiteralPath $manifestPath -PathType Leaf)
@@ -18,29 +18,53 @@ if ($prepareLocalCopy) {
     if (!(Test-Path -LiteralPath (Join-Path $inputRoot 'sdk-manifest.json') -PathType Leaf)) {
         throw "Set DCTS_DEPTH_SDK_DIR to the unpacked Windows $package package."
     }
-    if ((Split-Path $SdkRoot -Leaf) -ne $package) {
+    if ((Split-Path $SdkRoot -Leaf) -notin "$package-Base-Windows-x64","$package-IMU-Windows-x64") {
         throw "A local SDK preparation root must end in $package."
     }
 }
 $inputManifest = Join-Path $inputRoot 'sdk-manifest.json'
-if ((Get-FileHash -LiteralPath $inputManifest -Algorithm SHA256).Hash -ne $manifestHash) {
+$manifestHash = (Get-FileHash -LiteralPath $inputManifest -Algorithm SHA256).Hash
+if ($manifestHash -notin $pin.Manifests.Values) {
     throw "The unpacked Windows depth SDK manifest does not match $package."
 }
 
 $manifest = Get-Content -LiteralPath $inputManifest -Raw -Encoding UTF8 | ConvertFrom-Json
-if ($manifest.sdk_version -cne $pin.Version -or $manifest.abi_version -ne $pin.Abi -or
-    $manifest.platform -cne 'Windows x64' -or $manifest.extensions.usb -cne $pin.Usb) {
-    throw "Expected the Windows x64 SDK $($pin.Version) with USB $($pin.Usb)."
+$streams = if ($manifest.edition -ceq 'Base') { 'RGB,ToF' } else { 'RGB,ToF,IMU' }
+if ($prepareLocalCopy -and (Split-Path $SdkRoot -Leaf) -cne "$package-$($manifest.edition)-Windows-x64") {
+    throw "Use a matching local SDK cache directory for $($manifest.edition)."
 }
-$ffmpegFiles = $pin.Decoders
-$appFiles = $pin.Runtime + $ffmpegFiles
-$sdkFiles = @('SDK/include/DepthSdk.h', 'SDK/include/DepthSdkVersion.h', 'SDK/include/DepthUsb.h',
-              'SDK/lib/CxwlDepthSdk.lib', 'SDK/lib/CxwlDepthUsb.lib')
-$sdkFiles += $appFiles | ForEach-Object { "SDK/bin/$_" }
-if ($prepareLocalCopy -or $DeployDirectory) {
-    $sdkFiles += $manifest.sha256.PSObject.Properties.Name | Where-Object {
-        $_ -match '^(SDK/bin/(networkinformation/|tls/)|Licenses/|LICENSE$)'
+if ($manifest.sdk_version -cne $pin.Version -or $manifest.abi_version -ne $pin.Abi -or
+    $manifestHash -ne $pin.Manifests[$manifest.edition] -or $manifest.platform -cne 'windows-x64' -or
+    $manifest.exported_functions -ne $pin.Exports -or ($manifest.streams -join ',') -cne $streams) {
+    throw "Expected the Windows x64 Base or IMU package $package, ABI v$($pin.Abi)."
+}
+# The two USB binaries have their own ABI and do not import the capture SDK.
+# Use only their own header and import library from this separately pinned package.
+if (!$UsbRoot) { $UsbRoot = Join-Path (Split-Path $PSScriptRoot -Parent) "x64/sdk-dependencies/$($pin.Usb.Package)" }
+$UsbRoot = [IO.Path]::GetFullPath($UsbRoot)
+$usbManifest = Join-Path $UsbRoot 'sdk-manifest.json'
+if (!(Test-Path -LiteralPath $usbManifest -PathType Leaf) -or
+    (Get-FileHash -LiteralPath $usbManifest -Algorithm SHA256).Hash -ne $pin.Usb.Manifest) {
+    throw "Set DCTS_DEPTH_USB_DIR to the unpacked Windows package containing USB $($pin.Usb.Version)."
+}
+$usb = Get-Content -LiteralPath $usbManifest -Raw -Encoding UTF8 | ConvertFrom-Json
+if ($usb.extensions.usb -cne $pin.Usb.Version) { throw 'Unexpected depth USB extension version.' }
+$usbFiles = @('SDK/include/DepthUsb.h', 'SDK/lib/CxwlDepthUsb.lib', 'LICENSE')
+$usbFiles += $pin.Usb.Runtime | ForEach-Object { "SDK/bin/$_" }
+foreach ($relative in $usbFiles) {
+    $source = Join-Path $UsbRoot $relative
+    if (!(Test-Path -LiteralPath $source -PathType Leaf) -or
+        (Get-FileHash -LiteralPath $source -Algorithm SHA256).Hash -ne $usb.sha256.$relative) {
+        throw "USB extension input is missing or has changed: $relative"
     }
+}
+
+$ffmpegFiles = $pin.Decoders
+$appFiles = @('CxwlDepthSdk.dll') + $ffmpegFiles
+$sdkFiles = @('SDK/include/DepthSdk.h', 'SDK/include/DepthSdkVersion.h', 'SDK/lib/CxwlDepthSdk.lib')
+$sdkFiles += $appFiles | ForEach-Object { "SDK/bin/$_" }
+$sdkFiles += $manifest.sha256.PSObject.Properties.Name | Where-Object {
+    $_ -match '^(SDK/bin/(networkinformation/|tls/)|Licenses/|LICENSE$)'
 }
 
 foreach ($relative in $sdkFiles) {
@@ -84,6 +108,12 @@ if ($DeployDirectory) {
     $sdkRuntime = Join-Path $DeployDirectory 'cxwl-depth-sdk'
     New-Item -ItemType Directory -Force -Path $sdkRuntime | Out-Null
     Copy-Item -LiteralPath $manifestPath -Destination $sdkRuntime -Force
+    $usbNotices = Join-Path $sdkRuntime 'usb'
+    New-Item -ItemType Directory -Force -Path $usbNotices | Out-Null
+    Copy-Item -LiteralPath $usbManifest, (Join-Path $UsbRoot 'LICENSE') -Destination $usbNotices -Force
+    foreach ($file in $pin.Usb.Runtime) {
+        Copy-Item -LiteralPath (Join-Path $UsbRoot "SDK/bin/$file") -Destination $DeployDirectory -Force
+    }
     foreach ($relative in $sdkFiles) {
         $source = Join-Path $SdkRoot $relative
         $name = Split-Path $relative -Leaf

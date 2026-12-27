@@ -4,6 +4,8 @@
 #include <DepthUsb.h>
 #include <QFutureWatcher>
 #include "RvTofFrame.h"
+#include "motion/MotionSession.h"
+#include "motion/MotionStartup.h"
 #include <QImage>
 #include <QJsonArray>
 #include <QJsonObject>
@@ -12,8 +14,10 @@
 #include <optional>
 
 namespace DepthSdkFrames {
-QByteArray radialDepth(const CxwlDepthFrameEx &frame);
+QByteArray radialDepth(const CxwlDepthFrameEx &frame, bool synchronized = false);
 QVector<RvTofFrame::SensorPoint> sensorPoints(const CxwlDepthFrame &depth, const CxwlDepthFrame &cloud);
+bool synchronizedDepth(QJsonObject &metadata, const Motion::Packet &depth, const Motion::Packet &color);
+QByteArray synchronizedSamples(QJsonObject metadata, const Motion::Packet &depth, const Motion::Packet &color);
 RvTofFrame nativeMeasurement(const CxwlDepthFrameEx &frame, const QByteArray &depth, QJsonObject metadata);
 }
 
@@ -23,6 +27,10 @@ class DepthSdkClient final : public QObject
     Q_OBJECT
 public:
     enum class CaptureStatus { Idle, Starting, Running, Stopping, Stopped, Failed, StopFailed };
+    struct Product {
+        QString id, model, serial, scan;
+        QString label() const { return model + " · S/N " + serial; }
+    };
 
     explicit DepthSdkClient(const QString &deviceStore, QObject *parent = nullptr);
     ~DepthSdkClient() override;
@@ -40,15 +48,29 @@ public:
     bool retainingRecoveryDisplay() const { return !m_stopping && m_capture["retaining_display"].toBool(); }
     double videoFps() const { return m_capture["video_fps"].toDouble(); }
     QString currentImagingScheme() const;
-    bool setMode(uint32_t mode);
+    bool setMode(uint32_t mode, bool hostAssisted=false);
     quint64 stopRevision() const { return m_stopRevision; }
     bool shutdown();
+    Motion::Session *motion() { return &m_motion; }
+    const CxwlDepthMotionCapabilities &motionCapabilities() const { return m_motionStart.capabilities(); }
+    bool motionToolsAvailable() const;
+    // A change while streaming only affects the next connection.
+    bool motionRequested() const { return m_motionRequested; }
+    bool setMotionRequested(bool enable);
+    int requestedSyncHz() const { return m_requestedSyncHz; }
+    bool setRequestedSyncHz(int hz);
+    int activeSyncHz() const { return m_motionStart.phase()==Motion::Startup::Phase::Active ? m_motionStart.syncRgbHz() : 0; }
+    bool syncUnavailable() const { return m_motionStart.syncUnavailable(); }
 
     QJsonArray savedDevices(bool *ok = nullptr) const;
     QString activeDeviceId() const;
     std::optional<CxwlDepthDeviceInfo> sessionDeviceInfo() const;
+    static QList<Product> selectableProducts(const QJsonObject &snapshot);
+    CxwlDepthResult listProducts(QList<Product> &products) const;
+    bool selectProduct(const Product &product);
+    const Product &selectedProduct() const { return m_product; }
     QJsonObject captureDiagnostics() const;
-    void setExternalCapture(bool reserved) { m_externalCapture = reserved; }
+    void setExternalCapture(bool reserved) { m_externalCapture = reserved; refreshMotionAvailability(); }
     bool canManageDevices() const { return !m_externalCapture && m_managerState["can_manage"].toBool() && !m_request && !m_stopping && !m_shuttingDown; }
     CxwlDepthResult selectDevice(const QString &id);
     CxwlDepthResult removeDevice(const QString &id);
@@ -65,6 +87,7 @@ public slots:
 
 signals:
     void stateChanged();
+    void motionAvailabilityChanged(bool available);
     void deviceChanged();
     void cameraFrameReady(const QImage &image, quint64 sequence, qint64 decodedNs,
                           quint64 epoch, const QString &generation);
@@ -95,6 +118,7 @@ private:
         uint32_t target;
         quint64 checkId;
         QString deviceId;
+        QString scan;
         QByteArray usbSerial;
     };
     struct UsbNetworkResult {
@@ -110,8 +134,12 @@ private:
     void restoreUsbSelection();
     static void CXWL_DEPTH_CALL receiveFrameEx(void *user, const CxwlDepthFrameEx *frame) noexcept;
     void receive(const CxwlDepthFrameEx &extended);
+    static void CXWL_DEPTH_CALL receiveImu(void *user, const CxwlDepthImuBatch *batch);
+    void refreshMotionAvailability();
+    bool negotiateMotion(const CxwlDepthSessionStatus &status);
     static void CXWL_DEPTH_CALL captureEvent(void *user, uint32_t event);
     static void CXWL_DEPTH_CALL managerEvent(void *user, uint32_t event);
+    CxwlDepthResult requestSelectedCamera();
     CxwlDepthResult requestConnection(ConnectionRequest request);
     CxwlDepthResult connectRequested();
     void beginDisconnect();
@@ -123,12 +151,20 @@ private:
 
     CxwlDepthDeviceManager *m_manager = nullptr;
     CxwlDepthSession *m_session = nullptr;
+    Motion::Session m_motion{Motion::Session::Source::Camera};
+    Motion::Startup m_motionStart;
+    bool m_motionRequested = false;
+    bool m_motionAvailable = false;
+    bool m_hostAssisted = false, m_syncFailed = false;
+    int m_requestedSyncHz = 0;
+    quint64 m_capabilityEpoch = 0;
     QTimer m_dispatch;
     QTimer m_drain;
     std::optional<ConnectionRequest> m_request;
     QFutureWatcher<UsbNetworkResult> m_usbWorker;
     bool m_usbChecking = false, m_usbConfirming = false;
     std::optional<QByteArray> m_previousUsbSerial;
+    Product m_product;
     QJsonObject m_capture, m_managerState;
     QJsonObject m_lastCaptureFailure;
     QByteArray m_depth;

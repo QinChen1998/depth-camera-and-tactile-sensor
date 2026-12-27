@@ -1,5 +1,7 @@
 #include "TactileSurfaceModel.h"
-#include "TactileMesh.h"
+#include "shared/PlyMesh.h"
+#include "TactileHistory.h"
+#include "TactileSdk.h"
 #include <QCryptographicHash>
 #include <QFile>
 #include <QJsonArray>
@@ -10,7 +12,7 @@
 
 namespace {
 bool loadHousing(const QByteArray &bytes, TactileSurfaceModel &model) {
-    if (!readTactilePly(bytes, model.meshVertices, model.meshIndices)) return false;
+    if (!readPlyMesh(bytes, model.meshVertices, model.meshIndices)) return false;
     for (auto &position : model.meshVertices)
         position = (model.meshRotation.rotatedVector(position) + model.meshPosition) * 1000;
     return true;
@@ -55,25 +57,37 @@ std::array<TactileSurfaceModel,3> load() {
                 ||!vector(point["normal"],normal)||std::abs(normal.lengthSquared()-1)>1e-4||normal.z()<.2){okay=false;break;}
             model.positions.append(position);model.normals.append(normal);
         }
-        const auto levels=s["interpolation"].toArray();
-        okay &= levels.size()==2;
-        for(int level=0;okay&&level<2;++level) {
-            const auto entry=levels[level].toObject();
-            const auto extras=entry["points"].toArray();
-            const int total=i==2?(level==0?49:100):(level==0?65:136);
-            if(entry["subdivisions"].toInt()!=level+2||extras.size()+points.size()!=total){okay=false;break;}
-            for(const auto &value:extras) {
-                const auto point=value.toObject();TactileInterpolatedPoint p;
-                const auto sources=point["sources"].toArray(),weights=point["weights"].toArray();
-                if(!vector(point["positionM"],p.position)||sources.size()<3||sources.size()>4||sources.size()!=weights.size()){okay=false;break;}
-                double sum=0;QVector3D weighted;
-                for(int j=0;j<sources.size();++j) {
-                    const int index=sources[j].toInt(-1);const double weight=weights[j].toDouble(-1);
-                    if(index<0||index>=points.size()||p.sources.contains(index)||!std::isfinite(weight)||weight<0||weight>1){okay=false;break;}
-                    p.sources.append(index);p.weights.append(weight);sum+=weight;weighted+=model.positions[index]*float(weight);
+        // The PLY and its normals describe the housing. Only the SDK defines
+        // physical and interpolated sampling locations and source weights.
+        CxtFrame empty{sizeof(CxtFrame)};
+        empty.model = i + 1;
+        empty.point_count = uint32_t(points.size());
+        empty.flags = CXT_SYNTHETIC;
+        for (int level=0; okay && level<2; ++level) {
+            CxtDisplay layout{sizeof(CxtDisplay)};
+            if (!tactile::sdkCompatible() || Cxt_MakeDisplay(&empty, level+1, CXT_RAW, 0, &layout) != CXT_OK ||
+                layout.physical_count != empty.point_count || layout.count > CXT_MAX_DISPLAY) {
+                okay = false;
+                break;
+            }
+            for (uint32_t n=0; n<layout.count; ++n) {
+                const auto &node = layout.points[n];
+                const QVector3D xyz(float(node.position_m[0]),float(node.position_m[1]),float(node.position_m[2]));
+                if (n < layout.physical_count) {
+                    if ((model.positions[n]-xyz).length() > 1e-6f || node.source_count!=1 || node.sources[0]!=n)
+                        okay = false;
+                    model.positions[n] = xyz;
+                    continue;
                 }
-                if(!okay||std::abs(sum-1)>1e-6||std::abs(weighted.x()-p.position.x())>1e-6||std::abs(weighted.y()-p.position.y())>1e-6){okay=false;break;}
-                model.interpolation[level].append(p);
+                TactileInterpolatedPoint point;
+                point.position = xyz;
+                if (node.source_count < 3 || node.source_count > 4) { okay = false; break; }
+                for (uint32_t j=0; j<node.source_count; ++j) {
+                    if (node.sources[j]>=layout.physical_count) { okay = false; break; }
+                    point.sources.append(int(node.sources[j]));
+                    point.weights.append(node.weights[j]);
+                }
+                model.interpolation[level].append(point);
             }
         }
         model.valid=okay;
@@ -95,22 +109,95 @@ int tactileDisplayPointCount(int type,int gridSize) {
 namespace {
 const tactile::Force &forceValue(const tactile::Force &value) { return value; }
 const tactile::Force &forceValue(const tactile::Point &value) { return value.force; }
-template<class Values> tactile::Force samplePoint(const Values &raw,int type,int gridSize,int point) {
-    if(type<0||type>=3||raw.size()!=tactile::sensorLayout(type).points.size()
-        ||point<0||point>=tactileDisplayPointCount(type,gridSize))return {};
-    if(point<raw.size())return forceValue(raw[point]);
-    const auto &sample=tactileSurfaceModel(type).interpolation[gridSize-3][point-raw.size()];
-    tactile::Force result;
-    for(int i=0;i<sample.sources.size();++i){
-        const auto &force=forceValue(raw[sample.sources[i]]);const double weight=sample.weights[i];
-        result.x+=force.x*weight;result.y+=force.y*weight;result.z+=force.z*weight;
+// A native snapshot is passed through unchanged for regular acquisition.
+// Display-only transitions and old history can use a newer software baseline.
+// Materialize those values in a separate synthetic frame, never in the raw log.
+template<class Values>
+bool makeDisplay(const Values &values, const CxtFrame *source, int type, int grid,
+                 const tactile::Frame *baseline, double threshold, CxtDisplay &out)
+{
+    if (type<0 || type>2 || grid<2 || grid>4 || values.size()!=tactile::sensorLayout(type).points.size()
+        || !std::isfinite(threshold) || threshold<0 || threshold>65535 || !tactile::sdkCompatible()) return false;
+    const bool relative=baseline && baseline->valid && baseline->hardwareType==type;
+    const auto *zero=relative ? &baseline->fingers[type].modules[0].points : nullptr;
+    CxtFrame input{sizeof(CxtFrame)};
+    if (source) input=*source;
+    else {
+        input.model=type+1;
+        input.point_count=uint32_t(values.size());
+        input.flags=CXT_SYNTHETIC;
     }
+    if (input.model!=uint32_t(type+1) || input.point_count!=values.size() || input.out_of_range_mask) return false;
+    bool newBaseline = relative && !(input.flags & CXT_ZERO_VALID);
+    for (int i=0; i<values.size(); ++i) {
+        const auto v=forceValue(values[i]);
+        if (!source) {
+            if (!tactile::finiteForce(v) || std::abs(v.x)>32767 || std::abs(v.y)>32767 || v.z<0 || v.z>32767)
+                return false;
+            input.raw[i]={int(v.x),int(v.y),int(v.z)};
+            input.registers[3*i]=uint16_t(int(v.x));
+            input.registers[3*i+1]=uint16_t(int(v.y));
+            input.registers[3*i+2]=uint16_t(v.z);
+            input.sum.x+=int(v.x); input.sum.y+=int(v.y); input.sum.z+=int(v.z);
+        }
+        if (relative) {
+            const auto d=tactile::relativeForce(v,zero->at(i).force);
+            const auto &prior=input.delta[i];
+            newBaseline |= prior.x!=d.x || prior.y!=d.y || prior.z!=d.z;
+        }
+    }
+    if (newBaseline) {
+        input.flags=CXT_SYNTHETIC | CXT_ZERO_VALID | CXT_ZERO_MANUAL;
+        input.zero_samples=1;
+        input.delta_sum={};
+        for (int i=0; i<values.size(); ++i) {
+            const auto d=tactile::relativeForce(forceValue(values[i]),zero->at(i).force);
+            input.delta[i]={int(d.x),int(d.y),int(d.z)};
+            input.delta_sum.x+=int(d.x); input.delta_sum.y+=int(d.y); input.delta_sum.z+=int(d.z);
+        }
+    }
+    out.size=sizeof(out);
+    return Cxt_MakeDisplay(&input,grid-2,relative?CXT_DELTA:CXT_RAW,uint32_t(threshold),&out)==CXT_OK;
+}
+
+tactile::Force displayValue(const CxtDisplay &out,int point)
+{
+    if (point<0 || point>=int(out.count)) return {};
+    const auto &v=out.points[point].value;
+    return {v[0],v[1],v[2]};
+}
+}
+
+TactileDisplay tactileDisplay(const tactile::Frame &frame,int grid,const tactile::Frame *baseline,double threshold)
+{
+    if (!frame.rangeOk || !frame.crcOk || !tactile::validateFrame(frame)) return {};
+    const int type=frame.hardwareType;
+    if (!baseline || !tactile::matchingBaseline(frame,*baseline) || !tactile::validateFrame(*baseline))
+        baseline=nullptr;
+    CxtDisplay out{};
+    const auto &raw=frame.fingers[type].modules[0].points;
+    if (!makeDisplay(raw,frame.sdk.get(),type,grid,baseline,threshold,out)) return {};
+    TactileDisplay result;
+    result.resultant={double(out.sum.x),double(out.sum.y),double(out.sum.z)};
+    result.values.reserve(out.count);
+    for (uint32_t i=0;i<out.count;++i) result.values.append(displayValue(out,i));
     return result;
 }
+
+tactile::Force tactileHistoryPoint(const QVector<tactile::Force> &raw,const CxtFrame *sdk,int type,int grid,
+                                   int point,const tactile::Frame *baseline,double threshold)
+{
+    CxtDisplay out{};
+    return makeDisplay(raw,sdk,type,grid,baseline,threshold,out) ? displayValue(out,point) : tactile::Force{};
 }
-tactile::Force sampleTactileDisplayPoint(const QVector<tactile::Force> &raw,int type,int gridSize,int point) {
-    return samplePoint(raw,type,gridSize,point);
+
+tactile::Force sampleTactileDisplayPoint(const QVector<tactile::Force> &raw,int type,int grid,int point)
+{
+    return tactileHistoryPoint(raw,nullptr,type,grid,point,nullptr,0);
 }
-tactile::Force sampleTactileDisplayPoint(const QVector<tactile::Point> &raw,int type,int gridSize,int point) {
-    return samplePoint(raw,type,gridSize,point);
+
+tactile::Force sampleTactileDisplayPoint(const QVector<tactile::Point> &raw,int type,int grid,int point)
+{
+    CxtDisplay out{};
+    return makeDisplay(raw,nullptr,type,grid,nullptr,0,out) ? displayValue(out,point) : tactile::Force{};
 }

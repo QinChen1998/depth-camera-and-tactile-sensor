@@ -1,3 +1,4 @@
+#include "TactileSdkFixtures.h"
 #include "TactileTestFixtures.h"
 #include "../sensors/TactileCanvas.h"
 #include "../sensors/TactileVisualizationWidget.h"
@@ -109,19 +110,37 @@ int runTactileVisualizationTests(const QString &path)
             QJsonArray baselineValues;
             if(result.baseline.valid)for(const auto &point:result.baseline.fingers[0].modules[0].points)
                 baselineValues.append(QJsonArray{point.force.x,point.force.y,point.force.z});
-            const auto first=live.m_serialSample;
-            bool restored=interval==60000;
-            if(interval!=60000)restored=waitFor([&]{return live.m_serialSample.frame.sequence>first.frame.sequence
-                &&live.m_serialSample.effectiveIntervalMs==interval;},interval+700);
-            else {wait(200);restored=live.m_serialSample.requests==first.requests;}
-            check(restored&&live.m_interval->value()==interval&&live.m_serialSample.settings.intervalMs==interval
+            // A CRC rejection advances the request counter without publishing a
+            // frame. Check the polling deadline and the next usable frame separately.
+            const auto &sample=live.m_serialSample;
+            const auto first=sample;
+            const bool longPause=interval==60000;
+            if(longPause)wait(200);
+            else waitFor([&]{return sample.requests>first.requests;},interval+700);
+            const auto next=sample;
+            const auto gap=next.receivedMs-first.receivedMs;
+            const bool restored=longPause ? next.requests==first.requests
+                : next.requests>first.requests&&next.effectiveIntervalMs==interval
+                    &&gap>=interval-1&&gap<=interval+700;
+            check(restored&&live.m_interval->value()==interval&&next.settings.intervalMs==interval
                 &&live.m_tareFrame.sequence==baselineSequence,
                 "live completion restores the requested polling interval and keeps the zero fixed");
+            if(!longPause) {
+                const bool resumed=restored&&waitFor([&]{
+                    return sample.accepted&&sample.crcOk&&sample.frame.valid&&sample.frame.sequence>first.requests;
+                },3*interval+700);
+                check(resumed&&sample.effectiveIntervalMs==interval&&sample.frame.sessionId==first.frame.sessionId
+                    &&sample.timeouts==first.timeouts&&sample.protocolErrors==first.protocolErrors
+                    &&live.m_tareFrame.sequence==baselineSequence,
+                    "live polling delivers a new CRC-valid frame without losing the zero or reconnecting");
+            }
             QJsonObject row{{"interval_ms",interval},{"elapsed_zero_ms",result.elapsedMs},{"elapsed_connection_ms",wallMs},
                 {"baseline_frames",result.sampleCount},{"phase",int(result.phase)},{"model",live.m_hardwareType},
                 {"requested_interval_after",live.m_serialSample.settings.intervalMs},
                 {"effective_interval_after",live.m_serialSample.effectiveIntervalMs},
-                {"next_response_gap_ms",double(live.m_serialSample.receivedMs-first.receivedMs)},
+                {"next_response_gap_ms",double(gap)},{"crc_errors_at_zero",double(first.crcErrors)},
+                {"next_crc_errors",double(next.crcErrors)},{"next_accepted",!longPause&&next.accepted},
+                {"next_valid_gap_ms",!longPause&&sample.accepted?double(sample.receivedMs-first.receivedMs):0.0},
                 {"crc_errors",double(live.m_serialSample.crcErrors)},{"timeouts",double(live.m_serialSample.timeouts)},
                 {"status",live.m_zeroStatus->toolTip()},{"baseline_xyz",baselineValues}};
             report<<QJsonDocument(row).toJson(QJsonDocument::Compact)<<'\n';report.flush();
@@ -193,10 +212,10 @@ int runTactileVisualizationTests(const QString &path)
             const auto curve=metrics.curve.json(seconds), view=metrics.view.json(seconds);
             wait(150); // Allow the last coalesced readout to catch up after timing.
             bool finalReadingsMatch=tactile::validateFrame(widget.m_liveFrame);
+            const auto reference=tactileDisplay(widget.m_liveFrame,grid,&widget.m_tareFrame,widget.noiseDisplayThreshold());
+            finalReadingsMatch &= reference.values.size()==widget.displayPointCount();
             for(int row=0;finalReadingsMatch&&row<widget.displayPointCount();++row) {
-                const auto &points=widget.m_liveFrame.fingers[0].modules[0].points;
-                const auto force=sampleTactileDisplayPoint(points,0,grid,row);
-                const auto delta=widget.curveForce(force,row);
+                const auto delta=reference.values[row];
                 const double axes[]={delta.x,delta.y,delta.z};
                 for(int axis=0;axis<3;++axis)
                     finalReadingsMatch &= widget.m_pointTable->item(row,axis+1)->text()==QString::number(axes[axis],'f',0);
@@ -568,7 +587,8 @@ int runTactileVisualizationTests(const QString &path)
             silent.m_availableSerialPorts=[]{return QStringList{"OFFLINE_SILENT_SENSOR"};};
             silent.m_serial.m_exchangeForTests=[](const QByteArray &){return QByteArray{};};
             silent.show();wait(30);silent.connectDefaultSerial();
-            waitFor([&]{return !silent.m_serial.isRunning()&&!silent.m_waitingForFirstHardwareFrame;},2000);
+            waitFor([&]{return !silent.m_serial.isRunning()&&!silent.m_waitingForFirstHardwareFrame
+                &&silent.m_connect->isEnabled();},2500);
             check(!silent.m_serial.isRunning()&&!silent.m_waitingForFirstHardwareFrame
                 &&silent.m_connectionSettings->isChecked()&&!silent.m_tareFrame.valid&&silent.m_connect->isEnabled()
                 &&!silent.m_serialSample.error.isEmpty(),
@@ -627,6 +647,21 @@ int runTactileVisualizationTests(const QString &path)
                 "automatic completion reclaims the status row height and leaves only normal toolbar spacing");
             check(stable.grab().save(folder+"/tactile_auto_zero_no_notice.png"),
                 "capture automatic zero completion without the retired status row");
+            // At 1 s polling, a rejected first reply means no valid frame is due
+            // until the second period. Never use the rejected frame as a new zero.
+            const auto before=stable.m_serialSample;
+            const auto zeroSequence=stable.m_tareFrame.sequence;
+            readingsReady=false;
+            check(waitFor([&]{return stable.m_serialSample.requests>before.requests;},1700)
+                &&stable.m_serialSample.effectiveIntervalMs==1000&&!stable.m_serialSample.accepted
+                &&!stable.m_serialSample.frame.valid&&stable.m_serialSample.crcErrors==before.crcErrors+1
+                &&stable.m_serialSample.acceptedCount==before.acceptedCount&&stable.m_tareFrame.sequence==zeroSequence,
+                "CRC rejection at the first slow poll advances diagnostics only");
+            readingsReady=true;
+            check(waitFor([&]{return stable.m_serialSample.accepted&&stable.m_serialSample.frame.sequence>before.requests;},1700)
+                &&stable.m_serialSample.crcOk&&stable.m_serialSample.frame.sessionId==before.frame.sessionId
+                &&stable.m_serialSample.effectiveIntervalMs==1000&&stable.m_tareFrame.sequence==zeroSequence,
+                "the next valid slow poll resumes sampling with the same zero and session");
             stable.disconnectSerial();stable.m_serial.wait(1000);wait(20);
             unstable=true;stable.m_interval->setValue(60000);elapsed.restart();stable.m_connect->click();
             check(waitFor([&]{return !stable.m_waitingForFirstHardwareFrame;})&&elapsed.elapsed()<1100
@@ -645,7 +680,7 @@ int runTactileVisualizationTests(const QString &path)
             check(stable.m_tareFrame.sequence==sequence&&stable.m_autoZeroResult.sampleCount==1,
                 "later frames do not automatically repeat the deadline zero");
             stable.m_tareButton->click();
-            check(stable.hasDisplayBaseline()&&stable.m_autoZeroResult.phase==tactile::AutoZeroPhase::Inactive,
+            check(waitFor([&]{return stable.hasDisplayBaseline()&&stable.m_autoZeroResult.phase==tactile::AutoZeroPhase::Inactive;}),
                 "manual zero remains available after the automatic deadline fallback");
             stable.stop();check(stable.m_serial.wait(500),"stop during long normal polling releases the auto-zero session");stable.close();
             settings.remove("tactile/serial");settings.sync();
@@ -1303,7 +1338,7 @@ int runTactileVisualizationTests(const QString &path)
         const EditCase edits[]={
             {0,1,921600,true,"public address 0 to 1 enables saving"},
             {0,127,115200,true,"public address 0 to 127 plus baud change enables saving"},
-            {0,0,115200,true,"public address 0 baud-only change enables saving"},
+            {0,0,115200,false,"stored ID 0 requires an assignable ID even for a baud change"},
             {0,0,921600,false,"unchanged public connection cannot save"},
             {1,0,115200,false,"writing nonzero ID back to 0 remains forbidden even with baud change"},
             {1,0,921600,false,"address-only change back to 0 remains forbidden"},
@@ -1340,6 +1375,13 @@ int runTactileVisualizationTests(const QString &path)
                 "public settings remain locked until the previous connection closes");
             widget.writeDeviceAddress();check(!widget.m_serial.configBusy(),"direct write entry also rejects pending connection close");
             widget.m_configAwaitClose=false;
+            widget.deviceSettingsEdited();widget.writeDeviceAddress();
+            check(!widget.m_serial.configBusy()&&!widget.m_writeAddress->isEnabled()
+                &&widget.m_configStatus->text().contains("1-127")&&!widget.m_configStatus->isHidden(),
+                "stored ID 0 blocks a baud-only change before confirmation");
+            widget.m_connectedSettings.slave=7;
+            {const QSignalBlocker blocker(widget.m_slave);widget.m_slave->setValue(7);}
+            widget.deviceSettingsEdited();
             bool confirmationSeen=false;QTimer decline;
             QObject::connect(&decline,&QTimer::timeout,[&]{
                 for(auto *dialog:widget.findChildren<QMessageBox *>())if(dialog->isVisible()&&dialog->standardButtons().testFlag(QMessageBox::Yes)){
@@ -1353,6 +1395,7 @@ int runTactileVisualizationTests(const QString &path)
             decline.start(10);widget.writeDeviceAddress();decline.stop();
             check(confirmationSeen&&!widget.m_serial.configBusy(),"public save requires explicit single-device confirmation and No leaves acquisition intact");
             widget.m_connectedSettings.slave=1;
+            {const QSignalBlocker blocker(widget.m_slave);widget.m_slave->setValue(0);}
             widget.writeDeviceAddress();
             check(!widget.m_serial.configBusy()&&widget.m_configStatus->text().contains("1-127")&&!widget.m_configStatus->isHidden(),
                 "direct write entry refuses a target ID 0 before configuration is queued");
@@ -1430,12 +1473,12 @@ int runTactileVisualizationTests(const QString &path)
         tactile::DeviceConfigResult baudOnly;baudOnly.requestedBaud=115200;baudOnly.originalBaud=921600;
         baudOnly.configuredBaud=115200;baudOnly.writeAttempted=baudOnly.writeAcknowledged=baudOnly.baudVerified=baudOnly.saveAcknowledged=true;
         widget.m_connectedSettings.slave=0;widget.m_connectedSettings.port="TACTILE_TEST_PORT";
-        for(int storedId:{0,7}){
+        for(int storedId:{1,127}){
             baudOnly.configuredAddress=storedId;widget.receiveDeviceConfig(baudOnly);
             check(!widget.findChild<QMessageBox *>("tactilePowerCycleNotice")&&widget.m_pendingAddress==storedId
                 &&widget.m_slave->value()==storedId&&widget.m_pendingBaud==115200
                 &&widget.m_pendingPort=="TACTILE_TEST_PORT"&&!widget.m_verifyingAddress&&!widget.m_serial.isRunning(),
-                "public baud-only save displays the actual stored ID, including 0, and waits for manual power cycling");
+                "public baud-only save displays the actual nonzero stored ID and waits for manual power cycling");
             check(!widget.findChild<QMessageBox *>("tactileSaveReminder"),"readback updates reconnect ID without opening another edit reminder");
             widget.m_verifyingAddress=true;widget.m_serialSample.accepted=true;widget.m_serialSample.crcOk=false;
             widget.m_serialSample.settings.slave=storedId;widget.m_serialSample.settings.baud=115200;
@@ -1447,7 +1490,7 @@ int runTactileVisualizationTests(const QString &path)
             check(widget.m_verifyingAddress,"public baud-only reconnect cannot be verified on another port");
             widget.m_serialSample.settings.port="TACTILE_TEST_PORT";widget.updateSerialStatus();
             check(!widget.m_verifyingAddress&&widget.m_pendingBaud==0,
-                "public baud-only reconnect verifies actual stored ID 0 or nonzero only with new baud, original port and valid CRC");
+                "public baud-only reconnect verifies resolved stored ID only with new baud, original port and valid CRC");
         }
     }
     widget.m_pendingAddress=0;widget.m_pendingBaud=0;widget.m_pendingPort.clear();
@@ -1490,12 +1533,12 @@ int runTactileVisualizationTests(const QString &path)
     serialUi.findChild<QPushButton*>("tactileConnect")->click();wait(200);
     check(!serialUi.frame().valid&&serialUi.findChild<QTableWidget*>("tactilePointValues")->item(0,1)->text()=="--","failed F connection does not fall back to simulated values");
     serialUi.findChild<QPushButton*>("finger1")->click();wait(80);check(!serialUi.frame().valid&&!serialUi.m_adapter->valid(),"G stays unavailable after F connection failure");
-    serialUi.findChild<QCheckBox*>("tactileVerifyCrc")->setChecked(false);serialUi.findChild<QPushButton*>("finger0")->click();
-    check(!serialUi.frame().valid,"CRC toggle cannot revive rejected hardware data");serialUi.close();
+    check(!serialUi.findChild<QCheckBox*>("tactileVerifyCrc")->isEnabled(),"CRC cannot be disabled");serialUi.findChild<QPushButton*>("finger0")->click();
+    check(!serialUi.frame().valid,"Changing model cannot revive rejected hardware data");serialUi.close();
     {
     using namespace tactile;
-    SerialSettings settings;settings.port="TEST";settings.verifyCrc=false;
-    SerialSample sample;sample.accepted=true;sample.verifyCrc=false;sample.crcOk=true;sample.registers.fill(0,64);
+    SerialSettings settings;settings.port="TEST";
+    SerialSample sample;sample.accepted=true;sample.crcOk=true;sample.registers.fill(0,64);
     sample.registers[0]=10;sample.registers[2]=100;
     const auto session=QUuid::createUuid();
     auto good=serialFrame(sample,settings,session,1,1,1);
@@ -1508,9 +1551,10 @@ int runTactileVisualizationTests(const QString &path)
     check(deltaAdapter.valid()&&!deltaAdapter.points()[0].toMap()["arrowVisible"].toBool(),"all-zero baseline removes force arrow");
     deltaAdapter.publish(release,0,false,0,&good);
     check(deltaAdapter.valid()&&deltaAdapter.points()[0].toMap()["components"].toList()[2].toMap()["value"].toDouble()==-50,"negative Z delta retained without allowing negative raw Z");
-    TactileVisualizationWidget ui;ui.m_hardwareType=0;ui.m_crc->setChecked(false);
+    TactileVisualizationWidget ui;ui.m_hardwareType=0;
     ui.m_serialHistory.begin(session,1);
-    const auto feed=[&](const Frame &frame){SerialSample data;data.accepted=true;data.portOpen=true;data.verifyCrc=false;data.frame=frame;data.requests=frame.sequence;
+    const auto feed=[&](const Frame &frame){SerialSample data;data.accepted=data.crcOk=frame.crcOk;data.portOpen=true;data.frame=frame;
+        if(!frame.crcOk)data.error="CRC mismatch";data.requests=frame.sequence;
         QElapsedTimer now;now.start();data.receivedMs=now.msecsSinceReference();
         ui.receiveSerialSample(data);ui.updateValues();};
     feed(good);ui.setDisplayZero();
@@ -1552,11 +1596,11 @@ int runTactileVisualizationTests(const QString &path)
     const auto holdHistory=ui.history().samples().size();
     auto corrupt=release;corrupt.sequence=7;corrupt.monotonicNs=7;corrupt.crcOk=false;
     feed(corrupt);
-    check(ui.m_adapter->valid()&&ui.m_adapter->sourceLabel().contains("DISPLAY HELD")&&ui.chartForce().z==-50,"CRC-off corruption holds the recent trusted delta display");
+    check(ui.m_adapter->valid()&&ui.m_adapter->sourceLabel().contains("DISPLAY HELD")&&ui.chartForce().z==-50,"CRC rejection holds the recent trusted delta display");
     ui.m_trustedReceivedMs-=1001;corrupt.sequence=8;corrupt.monotonicNs=8;feed(corrupt);
-    check(ui.frame().valid&&!ui.visualFrame().valid&&!ui.m_adapter->valid()
+    check(!ui.frame().valid&&!ui.visualFrame().valid&&!ui.m_adapter->valid()
         &&ui.m_displayFilter.last.sequence==release.sequence&&ui.history().samples().size()==holdHistory
-        &&ui.hasDisplayBaseline()&&ui.curveForce(release.fingers[0].modules[0].points[0].force,0).z==-50,"new corrupt raw samples cannot extend trusted display age or change historical delta baseline");
+        &&ui.hasDisplayBaseline()&&tactileDisplay(release,2,&ui.m_tareFrame,ui.noiseDisplayThreshold()).values.value(0).z==-50,"new corrupt raw samples cannot extend trusted display age or change historical delta baseline");
     release.sequence=9;release.monotonicNs=9;feed(release);
     check(ui.m_adapter->valid()&&!ui.m_serialHistory.samples().back().bridgeFromPrevious,"recovery after trusted expiry starts without bridging the unavailable period");
     ui.setSuspended(true);
@@ -1662,15 +1706,14 @@ int runTactileVisualizationTests(const QString &path)
     check(checked.m_pointTable->item(0,1)->text()=="--", "timeout ends held table continuity");
     checkedBad.sequence=10;checkedBad.monotonicNs=10;feedChecked(checkedBad,false);
     check(checked.m_pointTable->item(0,1)->text()=="--", "CRC failure after timeout cannot revive a retired table snapshot");
-    TactileVisualizationWidget unverified;unverified.m_hardwareType=0;unverified.m_crc->setChecked(false);unverified.m_serialHistory.begin(session,1);
+    TactileVisualizationWidget unverified;unverified.m_hardwareType=0;unverified.m_serialHistory.begin(session,1);
     SerialSample unchecked;unchecked.accepted=true;unchecked.portOpen=true;unchecked.verifyCrc=false;unchecked.frame=good;unchecked.requests=1;
     QElapsedTimer now;now.start();unchecked.receivedMs=now.msecsSinceReference();
     unverified.receiveSerialSample(unchecked);unverified.updateValues();
     unchecked.frame=spike;unchecked.frame.crcOk=false;unchecked.requests=3;unchecked.receivedMs=now.msecsSinceReference();
     unverified.receiveSerialSample(unchecked);unverified.updateValues();unverified.m_tareButton->click();
-    check(unverified.frame().fingers[0].modules[0].points[0].force.x==5011&&unverified.m_tareFrame.sequence==good.sequence
-        &&unverified.m_tareFrame.crcOk&&unverified.m_pointTable->item(0,1)->text()=="5001",
-        "CRC-off corrupt raw display cannot become zero; tare uses the last CRC-good snapshot");
+    check(!unverified.frame().valid&&!unverified.m_tareFrame.valid&&!unverified.m_adapter->valid(),
+        "unverified samples cannot reach the SDK-only display or zero");
     {
         TactileVisualizationWidget status;status.resize(837,640);status.show();wait(30);
         status.m_hardwareType=0;status.m_connectedSettings.port="OFFLINE_STATUS_FIXTURE";
@@ -1737,13 +1780,12 @@ int runTactileVisualizationTests(const QString &path)
             "Z arrow reversal defaults off and belongs to display settings");
         quint64 sequence=0;
         const auto noiseFeed=[&](Force value,bool crcOk=true,bool rangeOk=true){
-            auto f=good;f.sequence=++sequence;f.monotonicNs=sequence;f.crcVerified=true;f.crcOk=crcOk;f.rangeOk=rangeOk;
-            auto &finger=f.fingers[0];finger.resultant={};finger.modules[0].resultant={};
-            for(auto &point:finger.modules[0].points)point.force={};
-            finger.modules[0].points[0].force=value;finger.modules[0].resultant=value;finger.resultant=value;
+            ++sequence;
             SerialSample reading;reading.accepted=crcOk;reading.portOpen=true;reading.verifyCrc=true;reading.crcOk=crcOk;
-            reading.rangeOk=rangeOk;reading.frame=f;reading.requests=sequence;reading.registers.fill(0,64);
+            reading.rangeOk=rangeOk;reading.requests=sequence;reading.registers.fill(0,64);
             reading.registers[0]=quint16(int(value.x));reading.registers[1]=quint16(int(value.y));reading.registers[2]=quint16(int(value.z));
+            reading.frame=serialFrame(reading,settings,session,1,sequence,sequence);
+            reading.frame.crcOk=crcOk;reading.frame.rangeOk=rangeOk;
             if(!crcOk)reading.error="CRC mismatch";
             QElapsedTimer received;received.start();reading.receivedMs=received.msecsSinceReference();
             noise.receiveSerialSample(reading);noise.m_arrowTransition.invalidate();noise.updateValues();
@@ -1784,10 +1826,12 @@ int runTactileVisualizationTests(const QString &path)
         check(smallOutput>=20,"nonuniform measurements produce a small interpolated display component");
         if(smallOutput>=20){
             noise.selectPoint(smallOutput);
-            check(sameForce(noise.chartForce(),{0,0,interpolated.z})&&noise.m_pointTable->item(smallOutput,1)->text()=="0"
+            check(sameForce(noise.chartForce(),interpolated)
+                &&noise.m_pointTable->item(smallOutput,1)->text()==QString::number(interpolated.x,'f',0)
+                &&std::abs(noise.m_adapter->points()[smallOutput].toMap()["fx"].toDouble()-interpolated.x)<1e-9
                 &&noise.m_pointTable->item(smallOutput,3)->text()==QString::number(interpolated.z,'f',0)
                 &&std::abs(noise.m_adapter->points()[smallOutput].toMap()["fz"].toDouble()-interpolated.z)<1e-9,
-                "interpolated Z bypasses suppression in model chart and delta-only list while X/Y keep their deadband");
+                "SDK suppresses physical XY before interpolation in the model, chart and table");
             noise.m_noiseEnabled->setChecked(false);
             check(sameForce(noise.chartForce(),interpolated)
                 &&noise.m_pointTable->item(smallOutput,1)->text()==QString::number(interpolated.x,'f',0),

@@ -3,6 +3,7 @@
 #include <QWidget>
 #include <QVector3D>
 #include <QVector4D>
+#include <QQuaternion>
 #include <QVector>
 
 /* Qt Widgets raster renderer. No Qt Quick 3D, QML or GPL-only module. */
@@ -19,6 +20,8 @@ public:
     explicit RvPointCloudCanvas(SceneInstanceBuffer *native, SceneInstanceBuffer *assisted, QWidget *parent = nullptr);
     void setMesh(const QByteArray &vertices, const QByteArray &indices);
     void setAssisted(bool enabled);
+    void setLevelRotation(const QQuaternion &rotation);
+    QQuaternion levelRotation() const { return m_level; }
     void resetView();
     void setDepthPointDiameter(double diameter);
     double depthPointDiameter() const { return m_depthPointDiameter; }
@@ -38,6 +41,7 @@ private:
     SceneInstanceBuffer *const m_native;
     SceneInstanceBuffer *const m_assisted;
     QByteArray m_vertices, m_indices;
+    QQuaternion m_level;
     QVector3D m_target{0, 0, -600};
     double m_distance = 900, m_yaw = -25, m_pitch = -18;
     double m_depthPointDiameter = 2.4;

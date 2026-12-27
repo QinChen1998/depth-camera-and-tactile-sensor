@@ -34,6 +34,11 @@ void RvPointCloudCanvas::setAssisted(bool enabled) {
     m_showAssisted = enabled;
     update();
 }
+void RvPointCloudCanvas::setLevelRotation(const QQuaternion &rotation) {
+    if (m_level == rotation) return;
+    m_level = rotation;
+    update();
+}
 void RvPointCloudCanvas::setDepthPointDiameter(double diameter) {
     if (m_depthPointDiameter == diameter) return;
     m_depthPointDiameter = diameter;
@@ -51,8 +56,13 @@ QImage RvPointCloudCanvas::renderFrame() const {
     QVector<float> zBuffer(w * h, std::numeric_limits<float>::infinity());
     const double focal = h / (2 * std::tan(Pi / 8));
     const double nearPlane = std::max(1., m_distance / 2000);
-    const QQuaternion orbit = QQuaternion::fromEulerAngles(float(m_pitch), float(m_yaw), 0);
-    const QVector3D eye = m_target + orbit.rotatedVector({0, 0, float(m_distance)});
+    // Transform the view once instead of rotating every measured point.
+    // Keep the pivot, manual orbit, zoom, raw buffers and Z colours independent.
+    const auto reverse = m_level.conjugated();
+    const QQuaternion orbit = reverse * QQuaternion::fromEulerAngles(float(m_pitch), float(m_yaw), 0);
+    const QVector3D pivot(0, 0, -600);
+    const QVector3D eye = pivot + reverse.rotatedVector(m_target - pivot)
+        + orbit.rotatedVector({0, 0, float(m_distance)});
     const auto right = orbit.rotatedVector({1, 0, 0});
     const auto up = orbit.rotatedVector({0, 1, 0});
     const auto forward = orbit.rotatedVector({0, 0, -1});

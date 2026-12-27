@@ -17,7 +17,7 @@ inline constexpr int FootprintNodes = FootprintSide * FootprintSide;
 inline constexpr int RegionsPerHand = 13;
 inline constexpr int ArrayCount = 2 * RegionsPerHand;
 inline constexpr int FingersPerHand = 5;
-inline constexpr int MaximumSimulationHz = 100;
+inline constexpr int MaximumSimulationHz = 50;
 inline constexpr int SimulatedNormalBias = 17, SimulatedNormalRipple = 16;
 
 enum class Hand { Left, Right };

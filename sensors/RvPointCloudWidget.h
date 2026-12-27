@@ -2,6 +2,7 @@
 
 #include "PointCloudColorScale.h"
 #include "RvTofFrame.h"
+#include "motion/MotionData.h"
 #include "RvPointCloudCanvas.h"
 #include <QFutureWatcher>
 #include <QPromise>
@@ -10,6 +11,7 @@
 #include <QWidget>
 
 class QComboBox;
+class QCheckBox;
 class QDoubleSpinBox;
 class QLabel;
 class QPushButton;
@@ -41,6 +43,7 @@ private:
         MeshData mesh;
     };
 
+    void acceptSynchronizedDepth(const QByteArray &depth, const QJsonObject &metadata);
     void acceptTofFrame(const RvTofFrame &frame);
     void acceptAssistedDepth(const QByteArray &depth, const QJsonObject &metadata, const QImage &camera,
                              const RvTofFrame &tof, const QByteArray &diagnostic);
@@ -66,6 +69,7 @@ private:
     void refreshColors();
     void updateColorLegend();
     void updateStatus();
+    void applyLevel();
     void retranslate();
 
     RvSessionController *const m_session;
@@ -78,6 +82,10 @@ private:
     QComboBox *const m_colorMode;
     QPushButton *const m_pause;
     QPushButton *const m_reset;
+    QCheckBox *m_autoLevel = nullptr;
+    struct FrameTime { QString generation; quint64 ns=0; };
+    FrameTime m_latestDepthTime, m_conversionTime, m_displayTime;
+    bool m_levelMatched=false;
     QWidget *const m_diameterControls;
     QWidget *const m_rangeControls;
     QLabel *const m_colorLegend;
@@ -92,6 +100,8 @@ private:
     QPushButton *const m_applyRange;
     QTimer m_expiry;
     RvTofFrame m_latestTof;
+    Motion::Packet m_syncDepth;
+    bool m_syncOptical=false;
     QByteArray m_latestDepth, m_latestMonocularDepth;
     QFutureWatcher<DepthProjection> m_depthConversion;
     int m_conversionStep = 1, m_displayedStep = 1;

@@ -1,4 +1,5 @@
 #include "MeasurementCaptureDialog.h"
+#include "DepthSdkClient.h"
 #include "RvAssistFusion.h"
 #include "RvCameraView.h"
 #include "RvCalibration.h"
@@ -113,6 +114,7 @@ MeasurementCaptureDialog::MeasurementCaptureDialog(RvSessionController *session,
     connect(m_source, &QComboBox::currentIndexChanged, this, &MeasurementCaptureDialog::refresh);
     connect(m_directory, &QLineEdit::textChanged, this, &MeasurementCaptureDialog::refresh);
     connect(m_session, &RvSessionController::tofFrameReady, this, &MeasurementCaptureDialog::acceptNative);
+    connect(m_session, &RvSessionController::depthFrameReady, this, &MeasurementCaptureDialog::acceptSynchronized);
     connect(m_session, &RvSessionController::assistDepthSnapshotReady, this, &MeasurementCaptureDialog::acceptAssist);
     connect(m_session, &RvSessionController::dtofCandidateSelectionChanged, this, [this] { checkRvSession(); refresh(); });
     connect(m_session, &RvSessionController::stateChanged, this, &MeasurementCaptureDialog::checkRvSession);
@@ -218,28 +220,55 @@ void MeasurementCaptureDialog::acceptNative(const RvTofFrame &frame)
         || frame.columns() != 48 || frame.rows() != 32 || !frame.isValid()
         || frame.metadata["processing_fov_correction"] != RvCalibration::Fov)
         return;
-    const auto &meta = frame.metadata;
+    submitNative(frame.samples, frame.metadata);
+}
+
+void MeasurementCaptureDialog::acceptSynchronized(const QByteArray &depth, const QJsonObject &meta)
+{
+    if (!m_job || !m_rv || m_assisted || meta["protocol"] != "SYN1" || meta["candidate_mode"] != m_mode)
+        return;
+    auto *sdk = m_session->depthSdk();
+    if (!sdk || !sdk->activeSyncHz() || meta["rgb_hz"] != sdk->activeSyncHz()) return;
+    const auto *motion = sdk->motion();
+    const auto &packet = motion->depth();
+    if (packet.radial != depth) return;
+    const auto samples = DepthSdkFrames::synchronizedSamples(meta, packet, motion->pairedVideo());
+    if (!samples.isEmpty()) submitNative(samples, meta);
+}
+
+void MeasurementCaptureDialog::submitNative(const QByteArray &samples, const QJsonObject &meta)
+{
     auto format = QJsonObject{{"encoding", "rv_uq2_snr_valid"}, {"coordinate", "tof_sensor_radial"},
         {"width", 48}, {"height", 32}, {"scale_mm_per_code", .25}, {"candidate_mode", m_mode},
         {"imaging_scheme", m_scheme}, {"source_clock", "rv_board_monotonic"},
-        {"sensor_fov", meta["sensor_fov_correction"]}, {"processing_fov", RvCalibration::Fov},
-        {"calibration_release", meta["calibration_release"].toString(QLatin1String(RvCalibration::Release))}};
-    const bool sdk = frame.fromSdk();
+        {"sensor_fov", meta["sensor_fov_correction"]}, {"processing_fov", RvCalibration::Fov}};
+    const bool synced = meta["protocol"] == "SYN1";
+    const bool sdk = synced || meta["native_range_source"] == "sdk_radial_f32_and_quality";
+    if (synced) {
+        // SYN1 has a settings receipt but no legacy calibration identifier.
+        format["synchronization"] = "SYN1";
+        format["rgb_hz"] = meta["rgb_hz"];
+        format["settings"] = fields(meta, {"period_ms", "iterations", "threshold"});
+    } else {
+        format["calibration_release"] = meta["calibration_release"].toString(QLatin1String(RvCalibration::Release));
+    }
     const auto sensor = meta["tof_sensor_readback"].toObject();
-    if (m_session->native48ExtendedIntegration()
-        && (!sdk || sensor.contains("main_iterations_k"))
-        && sensor["main_iterations_k"] != RvCaptureContract::Native48ExtendedIntegrationK) {
+    const auto iterations = synced ? meta["iterations"] : sensor["main_iterations_k"];
+    if (m_session->native48ExtendedIntegration() && (!sdk || synced || !iterations.isUndefined())
+        && iterations != RvCaptureContract::Native48ExtendedIntegrationK) {
         m_job->stop(RvSessionController::tr("The sensor did not confirm 1200K main integration."));
         return;
     }
     if (!sensor.isEmpty())
         format["sensor_readback"] = sensor;
     if (sdk) {
-        format["native_range_source"] = meta["native_range_source"];
+        format["native_range_source"] = "sdk_radial_f32_and_quality";
         format["sdk_version"] = meta["sdk_version"];
         format["sdk_mode"] = meta["sdk_mode"];
     }
-    submitRv({frame.samples, format, fields(meta, {"generation", "sdk_session_epoch", "tof_warning_flags", "raw_age_ms"}),
+    auto details = synced ? fields(meta, {"source_generation", "sdk_session_epoch", "sync", "tof_reused", "tof_mount_degrees", "intermediate_dropped"})
+                          : fields(meta, {"generation", "sdk_session_epoch", "tof_warning_flags", "raw_age_ms"});
+    submitRv({samples, format, details,
               meta["tof_sequence"].toInteger(), meta["tof_timestamp_ns"].toInteger(), DepthMeasurement::nowNs()});
 }
 

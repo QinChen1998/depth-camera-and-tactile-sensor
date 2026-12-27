@@ -1,0 +1,262 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<title>EuRoC 单目惯性轨迹对照</title>
+<style>
+:root{color-scheme:light dark;--bg:#f5f7f9;--panel:#fff;--ink:#192a3b;--soft:#516478;--rule:#dce3ea;--est:#00755e;--raw:#b1530c;--ref:#365fbf;--chip:#e3f4ed}
+@media(prefers-color-scheme:dark){:root{--bg:#111920;--panel:#192531;--ink:#f0f6fb;--soft:#acc0d3;--rule:#354351;--est:#54dfbf;--raw:#ffb26d;--ref:#9ebaff;--chip:#183e37}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.55 "Segoe UI","Microsoft YaHei",sans-serif;font-variant-numeric:tabular-nums}
+main{max-width:1160px;margin:auto;padding:30px clamp(12px,3vw,36px)}
+h1,h2,p,dl,dd{margin:0}h1{font-size:clamp(20px,3.2vw,29px);letter-spacing:.02em}h2{font-size:16px}
+p,dt,small{color:var(--soft)}small{font-size:12px}header,.row,.keys{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px 17px}
+header{margin-bottom:22px}header span{letter-spacing:.13em;color:var(--est);font-weight:600;font-size:12px}
+article,section{background:var(--panel);border:1px solid var(--rule);border-radius:13px;padding:clamp(13px,2vw,22px)}
+article{margin-bottom:15px}dl{display:grid;grid-template-columns:repeat(4,1fr);gap:15px 20px}dt{font-size:13px}
+dd{font-size:clamp(20px,2vw,27px);font-weight:600;white-space:nowrap;line-height:1.45}dd i{font-style:normal;font-size:13px;font-weight:500;color:var(--soft)}
+button,select{color:inherit;background:var(--panel);font:inherit;border:1px solid var(--rule);border-radius:7px;padding:5px 10px}
+button:hover,button[aria-pressed=true]{color:var(--est);border-color:var(--est);background:var(--chip)}
+.keys{justify-content:start;margin:14px 0 5px}.keys span{display:inline-flex;align-items:center;gap:6px}
+.keys span:before{content:"";display:block;width:21px;border-top:3px solid}
+.est{color:var(--est)}.raw{color:var(--raw)}.ref{color:var(--ref)}
+.keys .ref:before{border-top-style:dotted}.keys .raw:before{border-top-style:dashed}
+.panes{display:grid;grid-template-columns:1fr 1.16fr;gap:15px;margin-bottom:15px}.panes section{min-width:0}
+svg{display:block;width:100%;height:clamp(235px,28vw,330px);overflow:visible}
+svg text{font-size:11px;fill:var(--soft)}.grid{stroke:var(--rule);stroke-width:1}
+#errors{cursor:crosshair}.run{display:flex;align-items:center;gap:12px;margin-top:8px}
+input{flex:1;min-width:0;width:100%;accent-color:var(--est);margin:0}
+#jumps{display:flex;flex-wrap:wrap;gap:7px;margin:13px 0 6px}
+#position,#delta{font-weight:600}.fine{margin-top:15px;font-size:13px}
+#variants{margin:0 0 15px}
+#variants>div{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin-top:10px}
+#variants button{text-align:left;padding:9px 12px;font-weight:600}
+#variants small{display:block;margin-top:3px;font-weight:400}
+#variants .caution{color:var(--raw);margin-top:5px}
+@media(max-width:780px){#variants>div{grid-template-columns:1fr 1fr}#variants button{padding:7px;font-size:13px}}
+@media(max-width:820px){.panes{grid-template-columns:1fr}dl{grid-template-columns:1fr 1fr}svg{height:270px}}
+@media(max-width:400px){dl{gap:14px 8px}dd{font-size:18px}small{font-size:11px}.keys{font-size:12px}main{padding:14px 10px}}
+@media(pointer:coarse){button,select,input{min-height:44px}}
+@media print{main{padding:0}body{background:none}.panes{grid-template-columns:1fr 1fr}input,button{display:none}section,article{break-inside:avoid}}
+</style>
+<main id="review">
+<header><div><span id="source">EUROC　/　CAM0 + IMU0</span><h1 id="heading">单目惯性轨迹与参考真值</h1></div>
+<p id="coverage"></p></header>
+<div id="variants" hidden>
+<p id="profile"></p><p class="caution" id="warning"></p>
+<div role="group" aria-label="选择对照方案" id="choices"></div>
+</div>
+<article><dl>
+<div><dt>绝对轨迹误差 RMSE</dt><dd class="est" id="ate"></dd><small id="prior"></small></div>
+<div><dt>1 秒相对位移 RMSE</dt><dd id="rpe"></dd><small id="pairs"></small></div>
+<div><dt>1 秒相对转角 RMSE</dt><dd id="rotation"></dd><small id="scale"></small></div>
+<div><dt>参与评分的帧数</dt><dd id="count"></dd><small id="total"></small></div>
+</dl></article>
+<div class="panes">
+<section>
+<div class="row"><h2>相机光心轨迹</h2><select aria-label="坐标平面" id="plane">
+<option value="01">XY 平面</option><option value="02">XZ 平面</option><option value="12">YZ 平面</option>
+</select></div>
+<div class="keys"><span class="ref">真值</span><span class="raw">优化前</span><span class="est">优化后</span></div>
+<svg id="route" role="img" aria-label="等比例投影的相机光心轨迹，单位为米"></svg>
+<p id="position"></p>
+</section>
+<section>
+<div class="row"><h2>逐帧位置误差</h2><small>厘米 · 三维欧氏距离</small></div>
+<div class="keys"><span class="raw">优化前</span><span class="est">优化后</span></div>
+<svg id="errors" role="img" aria-label="优化前后每一帧的位置误差，横轴为秒"></svg>
+<p id="delta"></p>
+</section>
+</div>
+<article>
+<div class="row"><h2>沿时间轴检查</h2><output id="stamp" for="time" aria-live="polite"></output></div>
+<div class="run"><button type="button" id="prev" aria-label="上一帧">−1 帧</button>
+<input type="range" min="0" step="1" id="time" aria-label="选择相机帧">
+<button type="button" id="next" aria-label="下一帧">+1 帧</button></div>
+<div id="jumps"></div><p id="evidence"></p>
+</article>
+<p class="fine">每条轨迹只用主地图中同时有真值的帧做刚体对齐，保留米制尺度。重定位可能扩大评分范围，评分帧不同的误差不宜直接比较。空缺和分段处不连线。回环残差衡量两次观测的一致性，真值误差独立计算。离线结果仅适用于本序列。</p>
+</main>
+<script id="payload" type="application/json">__TRAJECTORY_DATA__</script>
+<script>
+"use strict";
+const el=id=>document.getElementById(id);
+const report=JSON.parse(el("payload").textContent);
+const names=["X","Y","Z"], colors=["","var(--ref)","var(--est)","var(--raw)"];
+const fmt=(v,d=2)=>v==null?"—":v.toFixed(d);
+const metric=(id,v,unit)=>{const node=el(id);node.textContent=v+" ";const i=document.createElement("i");i.textContent=unit;node.append(i)};
+const request=new URLSearchParams(location.hash.slice(1));
+const frame=request.get("frame")??"";
+let observer,selected=/^\d{1,6}$/.test(frame)?Number(frame):undefined;
+function render(data){
+if(observer)observer.disconnect();
+el("jumps").replaceChildren();
+const {after,before,samples,links,gaps=[]}=data;
+metric("ate",after.ate_m?fmt(after.ate_m.rmse*100):"—","cm");
+metric("rpe",after.rpe_m?fmt(after.rpe_m.rmse*100):"—","cm");
+metric("rotation",fmt(after.rpe_deg?.rmse,3),"°");
+metric("count",after.scored_frames.toLocaleString(),"帧");
+el("prior").textContent=before.ate_m?"优化前 "+fmt(before.ate_m.rmse*100)+" cm · "+
+  before.scored_frames.toLocaleString()+" 帧":"优化前缺少参考帧";
+el("pairs").textContent=(after.rpe_pairs??0).toLocaleString()+" 对同段观测";
+el("scale").textContent="尺度偏差 "+fmt(after.scale_error_pct,3)+"%";
+el("total").textContent=after.segments+" 段轨迹 · "+(data.vertices==null?
+  after.components+" 张地图":data.vertices.toLocaleString()+" 个视觉体素");
+el("coverage").textContent="已定位 "+after.located.toLocaleString()+" / "+after.frames.toLocaleString()+" 帧 · "+fmt(100*after.coverage,1)+"%";
+const slider=el("time");
+slider.max=samples.length-1;
+let index=selected??(links.length?links.at(-1).last:Math.floor(samples.length/2));
+let errorBounds,updateMarks=[];
+const duration=Math.max(.001,samples.at(-1)[0]-samples[0][0]);
+const tickStep=(span,count)=>{
+  const raw=span/count,power=10**Math.floor(Math.log10(raw));
+  return [1,2,5,10].find(x=>x*power>=raw)*power;
+};
+function make(parent,tag,attrs,label){
+  const node=document.createElementNS("http://www.w3.org/2000/svg",tag);
+  for(const [key,value] of Object.entries(attrs))node.setAttribute(key,value);
+  if(label!=null)node.textContent=label;
+  parent.append(node);return node;
+}
+function draw(id,trajectory){
+  const svg=el(id),w=svg.clientWidth,h=svg.clientHeight;
+  if(w<80||h<80)return;
+  svg.replaceChildren();
+  const l=38,b=h-31,r=w-16,top=15,ww=r-l,hh=b-top;
+  const [ax,ay]=Array.from(el("plane").value,Number);
+  const series=trajectory?[3,1,2]:[3,2];
+  const points=(row,k)=>trajectory?[row[k][ax],row[k][ay]]:[row[0],row[k][3]];
+  let x0=Infinity,x1=-Infinity,y0=Infinity,y1=-Infinity;
+  for(const row of samples)for(const k of series)if(row[k]){
+    const [x,y]=points(row,k);
+    x0=Math.min(x0,x);x1=Math.max(x1,x);y0=Math.min(y0,y);y1=Math.max(y1,y);
+  }
+  if(!Number.isFinite(x0)){
+    make(svg,"text",{x:w/2,y:h/2,"text-anchor":"middle"},"没有可评分的位置");return;
+  }
+  if(trajectory){
+    const step=Math.max(.001,(x1-x0)/ww,(y1-y0)/hh)*1.10;
+    x0=.5*(x1+x0-step*ww);x1=x0+step*ww;
+    y0=.5*(y1+y0-step*hh);y1=y0+step*hh;
+  }else{
+    x0=samples[0][0];x1=x0+duration;y0=0;y1=Math.max(1,y1*1.12);
+    errorBounds={l,ww};
+  }
+  const X=x=>l+ww*(x-x0)/(x1-x0),Y=y=>b-hh*(y-y0)/(y1-y0);
+  function ticks(a,z,n,vertical){
+    const d=tickStep(z-a,n);
+    for(let k=Math.ceil(a/d);k*d<=z+1e-8;++k){
+      const v=k*d,pos=vertical?Y(v):X(v);
+      make(svg,"line",{x1:vertical?l:pos,x2:vertical?r:pos,y1:vertical?pos:top,y2:vertical?pos:b,class:"grid"});
+      make(svg,"text",{x:vertical?l-7:pos,y:vertical?pos+4:b+17,"text-anchor":vertical?"end":"middle"},+v.toFixed(3));
+    }
+  }
+  ticks(x0,x1,Math.max(3,Math.floor(ww/62)),false);
+  ticks(y0,y1,5,true);
+  make(svg,"text",{x:l,y:9},trajectory?names[ay]+" (m)":"cm");
+  make(svg,"text",{x:r,y:h-1,"text-anchor":"end"},trajectory?names[ax]+" (m)":"秒");
+  if(!trajectory)for(const gap of gaps){
+    make(svg,"rect",{x:X(gap.start_s),y:top,width:Math.max(1,X(Math.min(gap.end_s,x1))-X(gap.start_s)),
+         height:hh,fill:"var(--raw)",opacity:.16});
+  }
+  if(!trajectory)for(const hit of links){
+    const x=X(samples[hit.last][0]);
+    make(svg,"line",{x1:x,x2:x,y1:top,y2:b,stroke:"var(--soft)","stroke-dasharray":"2 4",opacity:.52});
+  }
+  for(const k of series){
+    let d="",last=null;
+    for(const row of samples){
+      if(!row[k]){last=null;continue}
+      const [x,y]=points(row,k);
+      const continuous=last&&row[0]-last[0]<.25&&(k===1||row[k][4]===last[k][4]);
+      d+=(continuous?"L":"M")+X(x).toFixed(2)+" "+Y(y).toFixed(2);
+      last=row;
+    }
+    make(svg,"path",{d,fill:"none",stroke:colors[k],"stroke-width":k===1?2.7:1.9,
+         "stroke-linecap":"round","stroke-dasharray":k===3?"5 4":k===1?"1 4":"none",opacity:k===2?1:.86});
+  }
+  if(!trajectory){
+    const mark=make(svg,"line",{y1:top,y2:b,stroke:"var(--ink)",opacity:.55});
+    updateMarks.push(row=>{for(const m of ["x1","x2"])mark.setAttribute(m,X(row[0]))});
+  }
+  for(const k of series){
+    const dot=make(svg,"circle",{r:4.4,fill:colors[k],stroke:"var(--panel)","stroke-width":1.3});
+    updateMarks.push(row=>{
+      dot.setAttribute("visibility",row[k]?"visible":"hidden");
+      if(row[k]){const [x,y]=points(row,k);dot.setAttribute("cx",X(x));dot.setAttribute("cy",Y(y))}
+    });
+  }
+}
+function show(i){
+  index=Math.max(0,Math.min(samples.length-1,i));slider.value=index;
+  selected=index;
+  el("prev").disabled=index===0;el("next").disabled=index===samples.length-1;
+  const row=samples[index],xy=row[2];
+  el("position").textContent=xy?"优化后  XYZ  ("+xy.slice(0,3).map(v=>fmt(v,3)).join(", ")+") m":"当前帧无可评分的位置";
+  el("stamp").textContent=fmt(row[0])+" 秒 · 第 "+(index+1)+" 帧";
+  el("delta").textContent="优化前 "+fmt(row[3]?.[3])+" cm   →   优化后 "+fmt(xy?.[3])+" cm";
+  const link=links.find(x=>x.last===index);
+  const gap=gaps.find(g=>g.first<=index&&index<g.first+g.frames);
+  for(const b of el("jumps").children)b.setAttribute("aria-pressed",Number(b.value)===index);
+  el("evidence").textContent=gap?
+    "左图模拟遮挡 "+gap.frames+" 帧，期间输出位姿 "+gap.stale+" 帧。"+
+    (gap.first_pose_after_s==null?"后续没有可用位姿。":"恢复可见后 "+fmt(gap.first_pose_after_s)+" 秒出现局部位姿。")+
+    (gap.confirmed_after_s==null?"未确认连回原地图。":"在恢复后 "+fmt(gap.confirmed_after_s)+" 秒的图像上确认连回原地图。"):
+    link?
+    fmt(samples[link.first][0])+" 秒与 "+fmt(row[0])+" 秒的图像匹配，双向最少 "+link.support+" 个内点。约束残差 "+
+    (link.before_mm==null?"跨地图合并后 ":fmt(link.before_mm,1)+" → ")+fmt(link.after_mm,1)+" mm。":
+    links.length?"时间轴虚线标记通过几何验证的回环或重定位。":"当前结果没有回环或重定位约束。";
+  for(const update of updateMarks)update(row);
+}
+function redraw(){updateMarks=[];draw("route",true);draw("errors",false);show(index)}
+const events=links.concat(gaps.map(g=>({kind:"gap",last:g.first}))).sort((a,b)=>a.last-b.last);
+for(const hit of events){
+  const b=document.createElement("button");
+  b.type="button";b.value=hit.last;
+  b.textContent=({gap:"模拟遮挡 ",loop:"回环 ",relocalization:"重定位 "}[hit.kind])+fmt(samples[hit.last][0],1)+" s";
+  b.onclick=()=>show(hit.last);el("jumps").append(b);
+}
+el("plane").onchange=redraw;
+el("prev").onclick=()=>show(index-1);el("next").onclick=()=>show(index+1);
+slider.oninput=()=>show(slider.valueAsNumber);
+el("errors").onclick=e=>{
+  if(!errorBounds)return;
+  const f=(e.clientX-el("errors").getBoundingClientRect().left-errorBounds.l)/errorBounds.ww;
+  const time=samples[0][0]+duration*f;
+  let at=0;
+  for(let i=1;i<samples.length;++i)if(Math.abs(samples[i][0]-time)<Math.abs(samples[at][0]-time))at=i;
+  show(at);
+};
+observer=new ResizeObserver(redraw);
+observer.observe(el("review"));
+redraw();
+}
+if(report.variants){
+  const grid=report.grid, agreement=report.agreement;
+  el("source").textContent="EUROC　/　CAM0 + CAM1 + IMU0";
+  document.title=el("heading").textContent="稀疏深度与单目惯性对照";
+  el("variants").hidden=false;
+  el("profile").textContent="深度来自双目估计，未使用真实 ToF。48 × 32 网格 · "+grid.nominal_hz+
+    " Hz · 中位每帧 "+grid.median_cells+" 个有效点 · 注入偏移 "+grid.delay_frames+" 帧 · 距离倍率 "+grid.depth_scale+"。";
+  if(agreement.reason==="persistent_scale_conflict"){
+    el("warning").textContent="深度与惯性尺度持续冲突，融合方案已退回单目惯性。";
+  }
+  if(grid.left_blank_s){
+    el("warning").textContent+="已对左图插入 "+grid.left_blank_s.length+" 次模拟遮挡。点击下方遮挡时刻可查恢复情况。";
+  }
+  const labels={hybrid:"视觉惯性 + 深度",vio:"单目 + IMU",gyro_depth:"图像 + 深度 + 陀螺仪",rgbd:"图像 + 深度"};
+  for(const [name,view] of Object.entries(report.variants)){
+    const button=document.createElement("button"),note=document.createElement("small"),row=view.after;
+    button.type="button";button.value=name;button.textContent=labels[name];
+    note.textContent=(row.ate_m?fmt(row.ate_m.rmse*100)+" cm":"无评分")+" · "+row.scored_frames+" 帧评分";
+    button.append(note);el("choices").append(button);
+    button.onclick=()=>{
+      for(const item of el("choices").children)item.setAttribute("aria-pressed",item===button);
+      render(view);
+    };
+  }
+  const asked=Array.from(el("choices").children).find(button=>button.value===request.get("mode"));
+  (asked||el("choices").firstElementChild).click();
+}else render(report);
+</script>
+</html>

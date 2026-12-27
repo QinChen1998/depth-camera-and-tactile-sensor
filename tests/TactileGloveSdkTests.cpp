@@ -1,8 +1,9 @@
 #include "TactileGloveSdkTests.h"
+#include "../sensors/TactileGloveDiagnostics.h"
 #include "../sensors/TactileGloveSdk.h"
 #include "../sensors/TactileGloveWidget.h"
 #include "../sensors/TactileGloveCanvas.h"
-#include "../sensors/TactilePlot.h"
+#include "../sensors/shared/TactilePlot.h"
 #include <QComboBox>
 #include <QCoreApplication>
 #include <QDoubleSpinBox>
@@ -11,6 +12,7 @@
 #include <QMimeData>
 #include <QUrl>
 #include <cmath>
+#include <cstdio>
 #include <QDir>
 #include <QEventLoop>
 #include <QJsonArray>
@@ -463,7 +465,226 @@ void checkShearReplay(TactileGloveWidget &widget, const QString &path, const QBy
     check("GLOVE_STABLE_SHEAR_FAULT_AGE_AND_TARE_CLEAR_CONFIRMATION",
           ok && scene() == tared && table->item(25,1)->text() == "0");
 }
+
+void checkFiveChannelGlove(const std::function<void(const QString &, bool)> &check, const QByteArray &fixture,
+                           const QString &report)
+{
+    CxgFrame frame{};
+    if (!decodeSdkFrame(fixture,frame)) { check("GLOVE_FIVE_DECODE_FIXTURE",false); return; }
+    frame.regions[CXG_PALM_THUMB].status = CXG_NO_REPLY;
+    frame.regions[CXG_PALM_LITTLE].status = CXG_NO_REPLY;
+    auto mapping = InstallationMap::sequentialDefault(true);
+    GloveStream stream;
+    stream.health.configure(mapping);
+    const auto packet = encodeSdkFrame(frame);
+    check("GLOVE_FIVE_13_FRESH_FINGERS_TARE_WITH_BOTH_OPTIONAL_PALMS_ABSENT",
+          packet.size()==PacketBytes && packet[4]==2 && stream.accept(packet,0) && stream.health.valid &&
+          !stream.health.lostChannels && stream.tareHand(0) && stream.palms[0].status==CXG_NO_REPLY &&
+          stream.palms[1].status==CXG_NO_REPLY && stream.regions[SdkToRegion[4]].last.seq==frame.regions[4].sample_seq);
+
+    GloveDiagnostic trace;
+    trace.offline=true;
+    trace.hand=2;
+    trace.mapping=mapping;
+    trace.elapsedMs=40;
+    trace.append(frame,0);
+    CxgUsbDiagnostics d{};
+    d.size=sizeof(d);
+    d.devices.size=sizeof(CxgDevices);
+    d.scans=1;
+    d.active_mask=d.devices.present_mask=31;
+    d.captured_us=frame.published_us;
+    for (int i=0; i<5; ++i) {
+        d.ports[i].opens=d.ports[i].attempts=1;
+        std::snprintf(d.ports[i].port,32,"COM%d",30+i);
+        std::snprintf(d.devices.ports[i],32,"COM%d",30+i);
+    }
+    trace.snapshot(d,0);
+    for (int i=0;i<GloveRegions;++i) ++frame.regions[i].sample_seq;
+    ++frame.frame_seq;
+    frame.published_us+=20000;
+    auto &a3=frame.regions[13];
+    a3.status=CXG_VALID; a3.point_count=26; a3.sample_seq=1;
+    a3.points[0]={-42,37,50000};
+    a3.points[25]={13,14,15};
+    const auto recovered=encodeSdkFrame(frame);
+    trace.append(frame,20000);
+    check("GLOVE_FIVE_A3_RECOVERY_E3_OPTIONAL_26_RAW_SLOTS_KEEP_ZERO",
+          stream.accept(recovered,20000) && stream.handTared() && stream.palms[0].points[0].z==50000 &&
+          stream.palms[0].points[25].x==13 && !stream.health.lostChannels);
+    QTemporaryDir temp;
+    GloveRecordingWriter writer;
+    GloveRecordingReader reader;
+    RecordingContext context;
+    context.mapping=mapping; context.rightHand=true; context.source="usb";
+    QString error;
+    bool ok=temp.isValid() && writer.start(temp.path(),context,error) &&
+        writer.append(packet,frame.frame_seq-1,frame.published_us-20000,error) &&
+        writer.append(recovered,frame.frame_seq,frame.published_us,error) &&
+        !writer.append(fixture,frame.frame_seq+1,frame.published_us+20000,error);
+    error.clear();
+    const auto name=writer.finish(error);
+    CxgFrame back{};
+    check("GLOVE_RECORDING_V2_PALMS_ROUND_TRIP_AND_REJECT_MIXED_WIRING",
+          ok && reader.open(name,error) && reader.context() && reader.context()->rightHand && reader.frames()==2 &&
+          reader.readNative(0,back) && back.regions[13].status==CXG_NO_REPLY &&
+          reader.readNative(1,back) && back.regions[13].points[0].x==-42 && back.regions[14].status==CXG_NO_REPLY);
+    reader.close();
+    QElapsedTimer clock;
+    clock.start();
+    GloveReader worker(clock,nullptr,name);
+    auto tap=std::make_shared<GloveDiagnostic>();
+    tap->offline=true;
+    worker.beginTrace(tap);
+    worker.start();
+    const bool ended=worker.wait(3000);
+    auto captured=worker.endTrace();
+    const auto live=worker.takePending();
+    check("GLOVE_DIAGNOSTIC_PASSIVE_TAP_PRESERVES_EVERY_READER_SAMPLE",
+          ended && captured && captured->frames.size()==2 && live.size()==2 &&
+          live.back().frame.regions[13].points[0].x==-42 && captured->frames.back().frame.frame_seq==live.back().frame.frame_seq);
+    ++frame.frame_seq; frame.published_us+=20000;
+    for (int i=0;i<GloveRegions;++i) ++frame.regions[i].sample_seq;
+    trace.append(frame,40000);
+    d.captured_us=frame.published_us;
+    for (int i=0;i<GloveRegions;++i) d.slaves[i].valid=2;
+    d.slaves[13].valid=1; d.slaves[14].no_reply=1;
+    d.slaves[4].crc=1; d.slaves[4].bad_bytes=3; d.slaves[4].last_bad[0]=3;
+    trace.snapshot(d,40000);
+    QString summary;
+    const auto files=trace.files(summary);
+    const auto doc=QJsonDocument::fromJson(files["report.json"]).object();
+    const auto positions=doc["positions"].toArray();
+    const auto stats=doc["usb_history"].toArray().last().toObject()["slaves"].toArray();
+    check("GLOVE_DIAGNOSTIC_USB_FIVE_LABELS_ERROR_EVIDENCE_RAW_CLOCKS",
+          positions.size()==15 && positions[4].toObject()["station"]=="B3" && positions[7].toObject()["station"]=="C3" &&
+          positions[10].toObject()["station"]=="D3" && positions[13].toObject()["optional"].toBool() &&
+          positions[14].toObject()["station"]=="E3" && doc["fresh_fingers_at_last_frame"].toInt()==13 &&
+          doc["fresh_palms_at_last_frame"].toInt()==1 && doc["publication_hz"].toDouble()==50 &&
+          stats.size()==15 && stats[4].toObject()["bad_crc"].toInt()==1 &&
+          stats[4].toObject()["last_bad_hex"]=="030000" && doc["serial_inventory_skipped"].toBool() &&
+          !doc.contains("wch_at_export") && !doc.contains("wch_drivers") && files["timeline.csv"].count('\n')==46 &&
+          files["raw_xyz.csv"].count('\n')==41 && files["raw_xyz.csv"].contains("A3,13,1,-42,37,50000,") &&
+          files["capture.tglv"]==packet+recovered+encodeSdkFrame(frame));
+    check("GLOVE_DIAGNOSTIC_CRC_BETWEEN_GOOD_FRAMES_FLAGS_B3_ONLY",
+          doc["finger_alerts"].toArray()==QJsonArray{QStringLiteral("B3")} &&
+          positions[4].toObject()["transaction_error_in_window"].toBool() && summary.contains("B3") &&
+          !summary.contains("E3") && files["report.txt"].contains("期间有异常，末帧有效"));
+    GloveDiagnostic window;
+    window.offline=true;
+    for (int n=0;n<=28;++n) {
+        if (n==28) ++d.slaves[7].no_reply;
+        window.snapshot(d,n*20000);
+    }
+    const auto tail=QJsonDocument::fromJson(window.files(summary)["report.json"]).object();
+    check("GLOVE_DIAGNOSTIC_SAVE_HAS_FINAL_COUNTERS_EXCLUDES_EARLIER_CRC_AND_MISSING_PALMS",
+          window.snapshots.size()==3 && window.snapshots[1].at==500000 && window.snapshots[2].at==560000 &&
+          tail["finger_alerts"].toArray()==QJsonArray{QStringLiteral("C3")});
+    check("GLOVE_DIAGNOSTIC_PAIRED_RECORDING_PRESERVES_RIGHT_HAND",
+          writeFile(temp.filePath("session.json"),files["session.json"]) &&
+          writeFile(temp.filePath("capture.tglv"),files["capture.tglv"]) &&
+          reader.open(temp.filePath("capture.tglv"),error) && reader.context() && reader.context()->rightHand &&
+          reader.frames()==3 && reader.readNative(2,back) && back.regions[13].points[0].z==50000);
+    reader.close();
+    const auto zip=report+".glove-diagnostic-fixture.zip";
+    check("GLOVE_DIAGNOSTIC_ARCHIVE_AND_WRITE_FAILURE",
+          trace.write(zip,summary).isEmpty() && QFileInfo(zip).size()>3*PacketBytes &&
+          !trace.write(temp.filePath("missing/invalid.zip"),summary).isEmpty());
+    const auto v2file=report+".glove-five.tglv";
+    check("GLOVE_V2_BARE_REPLAY_DIAGNOSTIC_PAYLOAD",
+          writeFile(v2file,files["capture.tglv"]) && reader.open(v2file,error) && reader.frames()==3 && reader.readNative(2,back));
+    frame.regions[4].status=CXG_PORT_LOST;
+    ++frame.frame_seq; frame.published_us+=20000;
+    check("GLOVE_FIVE_B3_LOST_MARKS_B_NOT_LEGACY_D",
+          stream.accept(frame,60000) && stream.health.lostChannels==2 && stream.fresh(SdkToRegion[7],60000));
+    GloveDiagnostic recoveredAlert;
+    recoveredAlert.offline=true;
+    recoveredAlert.append(frame,0);
+    frame.regions[4].status=CXG_VALID;
+    ++frame.frame_seq; frame.published_us+=20000;
+    recoveredAlert.append(frame,20000);
+    const auto brief=recoveredAlert.files(summary);
+    const auto briefDoc=QJsonDocument::fromJson(brief["report.json"]).object();
+    check("GLOVE_DIAGNOSTIC_PORT_LOSS_RECOVERY_REPORTED_WITHOUT_STATS",
+          briefDoc["finger_alerts"].toArray()==QJsonArray{QStringLiteral("B3")} &&
+          briefDoc["fresh_fingers_at_last_frame"].toInt()==13 && summary.contains("B3") &&
+          brief["report.txt"].contains("0/0/1") && brief["report.txt"].contains("期间有异常，末帧有效"));
+    CxgFrame v1{};
+    const bool oldDecoded = decodeSdkFrame(fixture,v1);
+    v1.published_us = frame.published_us + 20000;
+    v1.frame_seq = frame.frame_seq + 1;
+    check("GLOVE_UDP_WIRING_SWITCH_RESETS_TARE_HEALTH_AND_PALMS",
+          oldDecoded && stream.accept(v1,80000) && stream.restarts==1 && !stream.handTared() &&
+          stream.palms[0].status==CXG_RESERVED && !stream.health.lostChannels);
+    GloveDiagnostic old;
+    old.legacy=true; old.offline=true;
+    if (decodeSdkFrame(fixture,back)) old.append(back,0);
+    const auto legacy=QJsonDocument::fromJson(old.files(summary)["report.json"]).object()["positions"].toArray();
+    check("GLOVE_DIAGNOSTIC_LEGACY_SEVEN_LABELS",
+          legacy.size()==13 && legacy[4].toObject()["station"]=="D2" && legacy[7].toObject()["station"]=="D1" &&
+          legacy[10].toObject()["station"]=="F1" && legacy[12].toObject()["station"]=="G2");
+}
 } // namespace
+
+// Use the SDK's timed file reader on the same signal, recording and diagnostic path as USB.
+// A deliberately long input leaves the owner alive after the automatic eight-second stop.
+struct GloveDiagnosticTestAccess {
+    static bool concurrent(const QString &report, const QByteArray &fixture) {
+        if (qEnvironmentVariable("RV_TEST_OFFLINE_ONLY") != "1") return false;
+        CxgFrame frame{};
+        QTemporaryDir temp;
+        if (!temp.isValid() || !decodeSdkFrame(fixture,frame)) return false;
+        const auto input=temp.filePath("five.tglv");
+        QByteArray bytes;
+        frame.regions[13].status=frame.regions[14].status=CXG_NO_REPLY;
+        for (int n=0; n<750; ++n) {
+            ++frame.frame_seq;
+            frame.published_us+=20000;
+            for (int i=0; i<GloveRegions; ++i) {
+                auto &region=frame.regions[i];
+                region.status = (i==4 && n>=75 && n<100) ? CXG_BAD_REPLY : CXG_VALID;
+                if (region.status==CXG_VALID) {
+                    ++region.sample_seq;
+                    region.points[0].z=quint16(n+i);
+                }
+            }
+            bytes += encodeSdkFrame(frame);
+        }
+        if (!writeFile(input,bytes)) return false;
+        TactileGloveWidget w;
+        w.m_device->setCurrentIndex(w.m_device->findData(int(TactileGloveWidget::Source::Sdk)));
+        w.m_inputError.clear();
+        w.m_usbRequested=true;
+        auto *reader=new GloveReader(w.m_clock,&w,input);
+        w.attachCaptureReader(reader);
+        if (!settleUntil([&]{return w.m_stream.packets>=2;},3000) || !w.m_stream.canTareHand(w.streamNow()))
+            return false;
+        const auto path=report+".glove-diagnostic-stream.zip";
+        if (!w.startRecording(temp.path()) || !w.startDiagnostics(path) ||
+            w.m_tracedReader!=reader || w.m_probe || w.m_wiring->isEnabled() || w.m_usbRate->isEnabled())
+            return false;
+        if (!settleUntil([&]{return w.m_diagnosticSaved;},12500) || w.m_reader!=reader ||
+            !w.m_writer.active() || w.m_writer.frames()<385 || w.m_stream.gaps || w.m_tracedReader ||
+            !w.m_diagnosticFolder->isVisibleTo(w.m_diagnosticFolder->parentWidget()) ||
+            !w.startDiagnostics(report+".glove-diagnostic-short.zip"))
+            return false;
+        const auto before=w.m_writer.frames();
+        if (!settleUntil([&]{return w.m_writer.frames()>before+3;})) return false;
+        w.m_diagnose->click();
+        if (!settleUntil([&]{return w.m_diagnosticSaved;},3000) || !w.m_writer.active() || w.m_probe)
+            return false;
+        w.stopInput();
+        w.publish();
+        if (!settleUntil([&]{return w.m_reader==nullptr;}) || !w.m_diagnose->isEnabled() ||
+            !w.m_wiring->isEnabled() || !w.m_usbRate->isEnabled()) return false;
+        GloveRecordingReader recorded;
+        QString error;
+        return QFileInfo(path).size()>1000000 && recorded.open(w.m_recordingPath,error) &&
+               recorded.context() && !recorded.context()->missingPublishedFrames &&
+               recorded.frames()>before && recorded.readNative(0,frame) && frame.regions[13].status==CXG_NO_REPLY;
+    }
+};
+
 void checkTactileGloveSdk(const std::function<void(const QString &, bool)> &check, const QString &report)
 {
     QFile file(":/tactile-glove-data/measured-snapshot.tglv");
@@ -476,6 +697,10 @@ void checkTactileGloveSdk(const std::function<void(const QString &, bool)> &chec
     if (!opened || records.size() != 16 || !decodeGloveFrame(bytes, decoded))
         return;
     checkGloveRecordings(check, bytes);
+    checkFiveChannelGlove(check,bytes,report);
+    if (qEnvironmentVariable("RV_TEST_OFFLINE_ONLY")=="1")
+        check("GLOVE_DIAGNOSTIC_8S_ACTIVE_READER_AND_EARLY_STOP_KEEP_CONTIGUOUS_RECORDING",
+              GloveDiagnosticTestAccess::concurrent(report,bytes));
     checkShearWindow(check);
     const std::array<int, 13> byAnatomy{1, 0, 4, 3, 2, 7, 6, 5, 10, 9, 8, 12, 11};
     bool same = decoded.seq == 1998 && decoded.publishedUs == 283283894316ULL;
@@ -1009,6 +1234,50 @@ void checkTactileGloveSdk(const std::function<void(const QString &, bool)> &chec
     check("GLOVE_UI_USB_NATIVE_DEFAULT_WITH_EXPLICIT_UDP_COMPATIBILITY",
           transport && transport->count() == 2 && transport->currentIndex() == 0 &&
           transport->currentText().startsWith("USB"));
+    auto *wiring=w.findChild<QComboBox *>("gloveUsbWiring");
+    auto *hz=w.findChild<QSpinBox *>("gloveUsbRate");
+    auto *diag=w.findChild<QPushButton *>("gloveDiagnostics");
+    auto *msg=w.findChild<QLabel *>("gloveDiagnosticMessage");
+    auto *strict=w.findChild<QPushButton *>("gloveStrictUsb");
+    const auto *timer=w.findChild<QTimer *>("gloveFrameTimer");
+    check("GLOVE_UI_SIMULATION_50_HZ_AND_DEFAULT_USB_FIVE_50",
+          timer && timer->interval()==20 && wiring && wiring->count()==2 && wiring->currentData().toUInt()==0 &&
+          hz && hz->minimum()==1 && hz->maximum()==50 && hz->value()==50 && diag && diag->isHidden() && strict);
+    if (wiring && hz && diag && msg && strict) {
+        sources->setCurrentIndex(sdkIndex);
+        hz->setValue(100);
+        const bool clamped=hz->value()==50 && !diag->isHidden() && !wiring->parentWidget()->isHidden();
+        hz->setValue(25);
+        wiring->setCurrentIndex(1);
+        check("GLOVE_UI_LEGACY_25_HZ_AND_HARD_CAP",clamped && hz->value()==25 &&
+              wiring->currentData().toUInt()==CXG_USB_LEGACY_7 && strict->isEnabled());
+        wiring->setCurrentIndex(0);
+        hz->setValue(50);
+        if (qEnvironmentVariable("RV_TEST_OFFLINE_ONLY")=="1") {
+            QTranslator diagChinese;
+            const bool zh=diagChinese.load(QStringLiteral(":/i18n/hand_zh_CN.qm")) &&
+                          QCoreApplication::installTranslator(&diagChinese);
+            // LanguageChange is posted to top-level windows. Wait before comparing
+            // translated button captions or capturing the next connection error.
+            settle(30);
+            disconnect->click();
+            button->click();
+            const auto archive=report+".glove-offline.zip";
+            const bool start=w.startDiagnostics(archive);
+            const bool okDiag=start && !w.startDiagnostics(archive) && settleUntil([&]{return diag->isEnabled() && !msg->text().isEmpty();},5000);
+            check("GLOVE_UI_OFFLINE_DIAG_GENERATES_REPORT_WITHOUT_USB",okDiag && QFileInfo(archive).size()>300 &&
+                  !w.startDiagnostics(report+".fake"));
+            if (auto *connection=w.findChild<QPushButton *>("gloveConnectionSettings")) connection->setChecked(true);
+            settle(40);
+            check("GLOVE_UI_DIAGNOSTIC_CHINESE_FIVE_RATE_AND_BUTTON",
+                  zh && wiring->currentText()==QStringLiteral("五路（A–E）") &&
+                  diag->text()==QStringLiteral("诊断 USB 连接…") && msg->text().contains(QStringLiteral("离线模式")) &&
+                  w.grab().save(report+".glove-usb-diagnostics.png"));
+            QCoreApplication::removeTranslator(&diagChinese);
+            settle(30);
+        }
+        sources->setCurrentIndex(simulationIndex);
+    }
     transport->setCurrentIndex(1);
     QUdpSocket holder, sender;
     ok = holder.bind(QHostAddress::LocalHost, 0, QUdpSocket::DontShareAddress);
@@ -1017,6 +1286,8 @@ void checkTactileGloveSdk(const std::function<void(const QString &, bool)> &chec
     sources->setCurrentIndex(sdkIndex);
     ok &= button->toolTip().contains(QString::number(testPort)) && port->isEnabled() &&
           button->isEnabled() && !disconnect->isEnabled();
+    check("GLOVE_UI_UDP_HIDES_USB_DIAGNOSTIC_AND_RATE",diag && diag->isHidden() &&
+          hz && hz->parentWidget()->isHidden() && wiring && wiring->parentWidget()->isHidden());
     holder.close();
     button->click();
     ok &= !button->isEnabled() && disconnect->isEnabled() && button->toolTip().isEmpty();
@@ -1139,4 +1410,16 @@ void checkTactileGloveSdk(const std::function<void(const QString &, bool)> &chec
         if (displayPreferences.value(it.key()) != it.value())
             displayPreferences.setValue(it.key(), it.value());
     }
+}
+
+int runGloveSdkTests(const QString &path)
+{
+    QFile report(path);
+    if (!report.open(QIODevice::WriteOnly | QIODevice::Text)) return 3;
+    bool passed = true;
+    checkTactileGloveSdk([&](const QString &label, bool ok) {
+        passed &= ok;
+        report.write(label.toUtf8() + (ok ? " PASS\n" : " FAIL\n"));
+    }, path);
+    return passed ? 0 : 1;
 }

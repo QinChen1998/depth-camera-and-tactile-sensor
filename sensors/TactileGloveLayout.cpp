@@ -1,4 +1,8 @@
 #include "TactileGloveLayout.h"
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <qt_windows.h>
 #include <algorithm>
 #include <cmath>
 #include <limits>
@@ -6,47 +10,48 @@
 
 namespace tactileGlove {
 namespace {
-PointWeights single(int id)
-{
-    return {{id}, {1}};
-}
 float cross(QVector2D a, QVector2D b)
 {
     return a.x() * b.y() - a.y() * b.x();
 }
 
-PatchLayout makeLayout(QVector<int> rows, float rowSpan = 1.f)
+// Use the pinned SDK's physical sites and standard interpolation weights.
+// Faces and the perimeter below only support continuous heatmap rendering.
+PatchLayout makeLayout(const QJsonObject &region)
 {
     PatchLayout result;
-    result.rows = rows;
-    const int width = *std::max_element(rows.begin(), rows.end());
     QVector<int> start;
-    for (int r = 0; r < rows.size(); ++r) {
-        start.append(result.sites.size());
-        const float y = (1.f - rowSpan) * .5f + rowSpan * (1.f - float(r) / (rows.size() - 1));
-        for (int c = 0; c < rows[r]; ++c) {
-            const float x = rows[r] == 2 ? .25f + .5f * c : (c + .5f * (width - rows[r])) / (width - 1);
-            result.sites.append({{x, y}, single(result.sites.size())});
-        }
+    for (const auto &width : region["row_widths"].toArray()) {
+        start.append(result.nativeCount);
+        result.rows.append(width.toInt());
+        result.nativeCount += width.toInt();
     }
-    result.nativeCount = result.sites.size();
+    const auto &rows = result.rows;
+    if (rows.size() < 2 || result.nativeCount != region["physical_count"].toInt() ||
+        result.nativeCount < 1 || result.nativeCount > WireSlots) qFatal("Invalid glove SDK geometry");
+    for (const auto &value : region["points"].toArray()) {
+        const auto point = value.toObject();
+        const auto uv = point["uv"].toArray();
+        const auto taps = point["sources"].toArray();
+        if (uv.size() != 2 || taps.isEmpty() || taps.size() > 4 ||
+            point["point_id"].toString() != result.label(result.sites.size())) qFatal("Invalid glove SDK site");
+        PointWeights weights;
+        for (int j = 0; j < taps.size(); ++j) {
+            const auto tap = taps[j].toObject();
+            const int id = tap["physical_point"].toInt() - 1;
+            if (id < 0 || id >= result.nativeCount) qFatal("Invalid glove SDK source");
+            weights.nodes[j] = id;
+            weights.weights[j] = float(tap["weight"].toDouble());
+        }
+        result.sites.append({{float(uv[0].toDouble()), float(uv[1].toDouble())}, weights});
+    }
+    if (result.sites.size() < result.nativeCount || result.sites.size() != region["standard_count"].toInt())
+        qFatal("Incomplete glove SDK geometry");
     for (int i = 1; i < result.nativeCount; ++i)
         if ((result.sites[i].uv - QVector2D(.5f, .5f)).lengthSquared() <
             (result.sites[result.referencePoint].uv - QVector2D(.5f, .5f)).lengthSquared())
             result.referencePoint = i;
-    if (rows.size() == 2) {
-        const float top = result.sites.front().uv.y(), bottom = result.sites[rows.front()].uv.y();
-        for (int row = 0; row < 4; ++row) {
-            for (int col = 0; col < 7; ++col) {
-                if ((row == 0 || row == 3) && col % 2 == 0) continue; // Existing physical point.
-                const QVector2D uv(col / 6.f, top + (bottom - top) * (row / 3.f));
-                PointWeights weights;
-                result.weightsAt(uv, weights);
-                result.sites.append({uv, weights});
-            }
-        }
-        return result;
-    }
+    if (rows.size() == 2) return result;
     for (int r = 0; r + 1 < rows.size(); ++r) {
         result.firstFace.append(result.faces.size());
         int a = start[r], b = start[r + 1];
@@ -73,47 +78,16 @@ PatchLayout makeLayout(QVector<int> rows, float rowSpan = 1.f)
         }
     }
     result.firstFace.append(result.faces.size());
-    const bool thumbTip = width == 5;
     std::map<std::pair<int,int>,int> edges;
-    for (const auto &face : result.faces) {
-        for (int k = 0; k < face.size; ++k) {
-            const int a = face.nodes[k], b = face.nodes[(k + 1) % face.size];
-            if (++edges[std::minmax(a,b)] != 1 || thumbTip) continue;
-            const int intervals = std::min(a,b) == 0 && std::max(a,b) == 1 ? 3 : 2;
-            for (int step = 1; step < intervals; ++step) {
-                const float t = float(step) / intervals;
-                result.sites.append({(1-t)*result.sites[a].uv + t*result.sites[b].uv, {{a, b}, {1-t, t}}});
-            }
-        }
-        if (!thumbTip && face.size == 4) {
-            QVector2D center;
-            for (int id : face.nodes)
-                center += result.sites[id].uv * .25f;
-            result.sites.append({center, {face.nodes, {.25f, .25f, .25f, .25f}}});
-        }
-    }
+    for (const auto &face : result.faces)
+        for (int k = 0; k < face.size; ++k)
+            ++edges[std::minmax(face.nodes[k], face.nodes[(k + 1) % face.size])];
     for (const auto &[ids, count] : edges) {
         if (count!=1) continue;
         const auto [a,b]=ids;
         const auto startPoint=result.sites[a].uv;
         const auto direction=result.sites[b].uv-startPoint;
         result.perimeter.append({a,b,startPoint,direction,1.f/direction.lengthSquared()});
-    }
-    if (thumbTip) {
-        result.sites.append({.5f * (result.sites[0].uv + result.sites[1].uv), {{0,1}, {.5f,.5f}}});
-        // The thumb already has five close physical columns across a narrower pad.
-        // Stagger one row in each gap without doubling the columns on each physical row.
-        for (int r = 0; r + 1 < rows.size(); ++r) {
-            const auto left = .5f * (result.sites[start[r]].uv + result.sites[start[r+1]].uv);
-            const auto right = .5f * (result.sites[start[r] + rows[r] - 1].uv +
-                                      result.sites[start[r+1] + rows[r+1] - 1].uv);
-            const int count = std::max(rows[r], rows[r+1]) - 1;
-            for (int col = 0; col < count; ++col) {
-                const auto uv = left + (right-left) * ((col+.5f)/count);
-                PointWeights w;
-                if (result.weightsAt(uv, w)) result.sites.append({uv, w});
-            }
-        }
     }
     return result;
 }
@@ -195,18 +169,23 @@ QString PatchLayout::label(int i) const
 
 const PatchLayout &patchLayout(int region)
 {
-    static const auto small = makeLayout({4, 4}, .6f), thumb = makeLayout({2, 4, 5, 5, 5, 5}),
-                      tip = makeLayout({2, 4, 4, 4, 4});
-    switch (region) {
-    case 1:
-        return thumb;
-    case 4:
-    case 7:
-    case 10:
-    case 12:
-        return tip;
-    default:
-        return small;
-    }
+    static const auto layouts = [] {
+        const auto module = GetModuleHandleW(nullptr);
+        const auto resource = FindResourceW(module, MAKEINTRESOURCEW(101), MAKEINTRESOURCEW(10)); // RT_RCDATA
+        const auto bytes = resource ? LoadResource(module, resource) : nullptr;
+        if (!bytes) qFatal("Missing glove SDK layout");
+        const auto data = QByteArray::fromRawData(static_cast<const char *>(LockResource(bytes)),
+                                                 SizeofResource(module, resource));
+        const auto patches = QJsonDocument::fromJson(data).object()["regions"].toArray();
+        if (patches.size() != CXG_REGION_COUNT) qFatal("Invalid glove SDK region count");
+        std::array<PatchLayout, CXG_REGION_COUNT> result;
+        for (int pos = 0; pos < patches.size(); ++pos) {
+            const auto patch = patches[pos].toObject();
+            if (patch["position_id"].toInt(-1) != pos) qFatal("Invalid glove SDK region index");
+            result[SdkToRegion[pos]] = makeLayout(patch);
+        }
+        return result;
+    }();
+    return layouts.at(region);
 }
 } // namespace tactileGlove

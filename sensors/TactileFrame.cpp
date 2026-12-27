@@ -22,12 +22,6 @@ const Layout &sensorLayout(int type)
     }();
     return layouts.at(type);
 }
-static bool finite(const Force &v) { return std::isfinite(v.x)&&std::isfinite(v.y)&&std::isfinite(v.z); }
-bool sameForce(const Force &a, const Force &b)
-{
-    const auto near=[](double x,double y) { return std::abs(x-y)<=1e-9*(1+std::max(std::abs(x),std::abs(y))); };
-    return finite(a)&&finite(b)&&near(a.x,b.x)&&near(a.y,b.y)&&near(a.z,b.z);
-}
 bool validateFrame(const Frame &f, QString *error)
 {
     const auto fail=[&](const char *s) { if(error) *error=QString::fromLatin1(s); return false; };
@@ -51,7 +45,7 @@ bool validateFrame(const Frame &f, QString *error)
             Force points;
             for(int p=0;p<sensorLayout(i).points.size();++p) {
                 const auto &point=module.points[p];
-                if(!point.valid || point.id!=sensorLayout(i).points[p].pointId || !finite(point.force) || point.force.z<0)
+                if(!point.valid || point.id!=sensorLayout(i).points[p].pointId || !finiteForce(point.force) || point.force.z<0)
                     return fail("Invalid point identity/force/state");
                 if(point.force.x<-32768||point.force.x>32767||point.force.y<-32768||point.force.y>32767||point.force.z>65535
                     || std::trunc(point.force.x)!=point.force.x||std::trunc(point.force.y)!=point.force.y||std::trunc(point.force.z)!=point.force.z)return fail("Invalid raw word domain");

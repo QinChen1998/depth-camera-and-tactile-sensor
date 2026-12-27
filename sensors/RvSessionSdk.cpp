@@ -12,6 +12,7 @@
 namespace {
 QString orientationKey(const RvDeviceProfile &device)
 {
+    if (device.serial.isEmpty()) return "depth/sdkProductRotation/" + device.id;
     return "depth/sdkUsbInputRotation/" + device.serial;
 }
 
@@ -89,7 +90,7 @@ void RvSessionController::initializeDepthSdk()
         }
     }
     m_sdk = new DepthSdkClient(m_deviceStorePath, this);
-    if (const auto mode = RvDtofCandidates::sdkMode(m_dtofMode)) m_sdk->setMode(mode);
+    if (const auto mode = RvDtofCandidates::sdkMode(m_dtofMode)) m_sdk->setMode(mode, hostHdAssist());
     connect(m_sdk, &DepthSdkClient::deviceChanged, this, &RvSessionController::loadSdkDevice);
     connect(m_sdk, &DepthSdkClient::stateChanged, this, &RvSessionController::updateSdkState);
     connect(m_sdk, &DepthSdkClient::depthFrameReady, this, &RvSessionController::acceptSdkDepth);
@@ -111,20 +112,30 @@ void RvSessionController::loadSdkDevice()
 {
     if (!usesDepthSdk() || m_destroying) return;
     try {
-        // The SDK's opaque registration ID is not a local profile key. Bind
-        // per-camera settings by serial once the SDK has identified the camera.
-        const RvDeviceStore store(m_deviceStorePath);
         RvDeviceProfile active;
-        if (const auto info = m_sdk->sessionDeviceInfo(); info && info->profile_ready) {
-            const auto serial = QString::fromUtf8(info->serial_utf8);
-            for (const auto &profile : store.profiles()) {
-                if (profile.serial == serial) {
-                    active = profile;
-                    break;
+        const auto &product=m_sdk->selectedProduct();
+        if (product.id.isEmpty()) {
+            // The SDK registration ID is opaque. Match the identified CX2
+            // camera by USB serial, never by an unrelated active profile.
+            const RvDeviceStore store(m_deviceStorePath);
+            if (const auto info = m_sdk->sessionDeviceInfo(); info && info->profile_ready) {
+                const auto serial = QString::fromUtf8(info->serial_utf8);
+                for (const auto &profile : store.profiles()) {
+                    if (!serial.isEmpty() && profile.serial == serial) {
+                        active = profile;
+                        break;
+                    }
                 }
+            } else if (!store.activeId().isEmpty()) {
+                active = store.active();
             }
-        } else if (!store.activeId().isEmpty()) {
-            active = store.active();
+        } else {
+            // Presentation only. Never inherit a legacy device's connection
+            // details, mount overrides or inference settings for a CX3 camera.
+            active.id="cx3-"+product.id;
+            active.name=product.label();
+            active.legacyCoordinator=false;
+            active.inputRotation=0;
         }
         if (!active.id.isEmpty()) {
             const int fallback = effectiveHostInputRotation(active);
@@ -217,12 +228,20 @@ void RvSessionController::acceptSdkDepth(const QByteArray &depth, QJsonObject me
         || metadata["sensor_mode"] != RvDtofCandidates::nativeSensorMode(m_dtofMode)
         || metadata["dtof_fov_correction"] != RvCalibration::Fov || depth.size() != grid.width() * grid.height() * 4
         || !acceptSdkIdentity(generation, quint64(metadata["generation"].toInteger()))) return;
-    const auto boot = metadata["boot_id"].toString();
-    // The public frame identity is (device, epoch, capture generation). Only
-    // the local fusion workers additionally require a board boot receipt.
-    if ((hostHdAssist() && boot.isEmpty()) || (!m_sdkBoot.isEmpty() && boot != m_sdkBoot)) return;
-    m_sdkBoot = boot;
-    m_dtofReceipt["boot_id"] = boot;
+    if (metadata["protocol"]=="SYN1") {
+        const auto *motion=m_sdk->motion();
+        const auto &packet=motion->depth();
+        if (hostHdAssist() || !m_sdk->activeSyncHz() || packet.syncRgbHz!=m_sdk->activeSyncHz()
+            || packet.sessionEpoch!=m_sdkEpoch || packet.generation!=generation || packet.radial!=depth
+            || packet.sync!=metadata["sync"].toObject() || !packet.pairedWith(motion->pairedVideo())) return;
+        setProperty("rvRawTofSequence", metadata["tof_sequence"].toVariant());
+    } else {
+        const auto boot = metadata["boot_id"].toString();
+        // Only the local host fusion path requires a board boot receipt.
+        if ((hostHdAssist() && boot.isEmpty()) || (!m_sdkBoot.isEmpty() && boot != m_sdkBoot)) return;
+        m_sdkBoot = boot;
+        m_dtofReceipt["boot_id"] = boot;
+    }
     const auto epoch = m_presentationEpoch;
     if (native.isValid()) {
         if (hostHdAssist() && native.metadata["tof_warning_flags"] == 0) {

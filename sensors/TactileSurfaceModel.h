@@ -31,3 +31,14 @@ const TactileSurfaceModel &tactileSurfaceModel(int type);
 int tactileDisplayPointCount(int type,int gridSize);
 tactile::Force sampleTactileDisplayPoint(const QVector<tactile::Force> &raw,int type,int gridSize,int point);
 tactile::Force sampleTactileDisplayPoint(const QVector<tactile::Point> &raw,int type,int gridSize,int point);
+
+// Physical points first. An empty result means the SDK rejected the input.
+struct TactileDisplay {
+    QVector<tactile::Force> values;
+    tactile::Force resultant;
+};
+TactileDisplay tactileDisplay(const tactile::Frame &frame, int gridSize,
+                              const tactile::Frame *baseline, double threshold);
+tactile::Force tactileHistoryPoint(const QVector<tactile::Force> &raw, const CxtFrame *sdk,
+                                   int type, int gridSize, int point,
+                                   const tactile::Frame *baseline, double threshold);

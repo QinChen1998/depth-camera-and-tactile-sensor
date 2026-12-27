@@ -64,9 +64,8 @@ QVariantMap TactileSceneAdapter::arrow(const tactile::Force &force,double scale,
 void TactileSceneAdapter::setGridSize(int size) {
     if(size>=2&&size<=4&&size!=m_gridSize){m_gridSize=size;emit optionsChanged();}
 }
-void TactileSceneAdapter::rebuildPoints(const tactile::Finger *finger,int selectedModule) {
+void TactileSceneAdapter::rebuildPoints(const QVector<tactile::Force> &values) {
     QVariantList points;
-    Q_UNUSED(selectedModule);
     const auto &surface=tactileSurfaceModel(m_type);
     const int rawCount=tactile::sensorLayout(m_type).points.size();
     points.reserve(rawCount+(surface.valid&&m_gridSize>2?surface.interpolation[m_gridSize-3].size():0));
@@ -84,34 +83,30 @@ void TactileSceneAdapter::rebuildPoints(const tactile::Finger *finger,int select
         points.append(point);
     };
     for(int index=0;index<rawCount;++index) {
-        const auto force=finger?finger->modules[0].points[index].force:tactile::Force{};
+        const auto force=values.value(index);
         auto p=pressureArrow(force,PointScale.unitsPerCount*m_arrowGain,PointScale.maximum,m_reverseZArrows);
         p["components"]=QVariantList{componentArrow(force.x,0,m_arrowGain),componentArrow(force.y,1,m_arrowGain),componentArrow(force.z,2,m_arrowGain,m_reverseZArrows)};
         const auto label=QString("P%1").arg(index+1);
         p["position"]=QVariant::fromValue(pointPosition(index,m_type));p["radius"]=tactileGlyphs::MeasuredRadius;p["color"]=forceColor(force.z);
         p["label"]=label;p["id"]=tactile::sensorLayout().fingerIds[m_type]+"/"+label;p["interpolated"]=false;
-        p["selected"]=finger!=nullptr;appendPoint(p);
+        p["selected"]=!values.isEmpty();appendPoint(p);
     }
     if(surface.valid&&m_gridSize>2) {
         int index=0;
         for(const auto &sample:surface.interpolation[m_gridSize-3]) {
-            tactile::Force force;
-            if(finger)for(int j=0;j<sample.sources.size();++j) {
-                const auto &raw=finger->modules[0].points[sample.sources[j]].force;
-                force.x+=raw.x*sample.weights[j];force.y+=raw.y*sample.weights[j];force.z+=raw.z*sample.weights[j];
-            }
+            const auto force=values.value(rawCount+index);
             auto p=pressureArrow(force,PointScale.unitsPerCount*m_arrowGain,PointScale.maximum,m_reverseZArrows);
             p["components"]=QVariantList{componentArrow(force.x,0,m_arrowGain),componentArrow(force.y,1,m_arrowGain),componentArrow(force.z,2,m_arrowGain,m_reverseZArrows)};
             const auto label=QString("I%1").arg(++index);
             p["position"]=QVariant::fromValue(sample.position);p["radius"]=tactileGlyphs::InterpolatedRadius;p["color"]=forceColor(force.z);
             p["label"]=label;p["id"]=tactile::sensorLayout().fingerIds[m_type]+"/"+label;p["interpolated"]=true;
-            p["selected"]=finger!=nullptr;appendPoint(p);
+            p["selected"]=!values.isEmpty();appendPoint(p);
         }
     }
     m_points=std::move(points);
 }
 void TactileSceneAdapter::invalidate(bool typeChanged) {
-    m_valid=false;rebuildPoints(nullptr,-1);
+    m_valid=false;rebuildPoints({});
     m_resultant=pressureArrow({},ResultantScale.unitsPerCount,ResultantScale.maximum);m_resultant["position"]=QVariant::fromValue(QVector3D());
     if(typeChanged)emit surfaceChanged();
     emit frameChanged();
@@ -120,20 +115,11 @@ void TactileSceneAdapter::publish(const tactile::Frame &frame,int finger,bool mo
     const bool typeChanged=finger>=0&&finger<3&&m_type!=finger;
     if(typeChanged)m_type=finger;
     if(!tactile::validateFrame(frame)||finger<0||finger>=3||!frame.fingers[finger].valid||module!=0||!tactileSurfaceModel(m_type).valid){invalidate(typeChanged);return;}
-    auto f=frame.fingers[finger];
-    const bool relative=baseline&&tactile::validateFrame(*baseline)&&tactile::matchingBaseline(frame,*baseline)&&baseline->fingers[finger].valid;
-    if(relative||noiseThreshold>0) {
-        f.resultant={};f.modules[0].resultant={};
-        for(int p=0;p<f.modules[0].points.size();++p) {
-            auto &force=f.modules[0].points[p].force;
-            if(relative)force=tactile::relativeForce(force,baseline->fingers[finger].modules[0].points[p].force);
-            force=tactile::zeroSmallComponents(force,noiseThreshold);
-            f.modules[0].resultant+=force;
-        }
-        f.resultant=f.modules[0].resultant;
-    }
-    rebuildPoints(&f,moduleMode?module:-1);
-    m_resultant=pressureArrow(moduleMode?f.modules[module].resultant:f.resultant,ResultantScale.unitsPerCount*m_arrowGain,ResultantScale.maximum,m_reverseZArrows);
+    Q_UNUSED(moduleMode)
+    const auto display=tactileDisplay(frame,m_gridSize,baseline,noiseThreshold);
+    if (display.values.size()!=tactileDisplayPointCount(finger,m_gridSize)) { invalidate(typeChanged); return; }
+    rebuildPoints(display.values);
+    m_resultant=pressureArrow(display.resultant,ResultantScale.unitsPerCount*m_arrowGain,ResultantScale.maximum,m_reverseZArrows);
     m_resultant["position"]=QVariant::fromValue(tactileSurfaceModel(m_type).resultantPosition+m_resultant["offset"].value<QVector3D>()*.0001f);m_valid=true;
     if(typeChanged)emit surfaceChanged();
     emit frameChanged();

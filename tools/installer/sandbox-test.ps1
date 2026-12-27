@@ -27,7 +27,17 @@ $checks.edition=$Edition
 $checks.environment=if($native){'Windows host'}else{'Windows Sandbox'}
 $checks.scope=if($native){'isolated-install-offline-tests-uninstall'}elseif($SmokeOnly){'install-start-close-uninstall'}else{'full-offline-and-lifecycle'}
 function Progress([string]$message){
-    ([DateTime]::UtcNow.ToString('o')+' '+$message) | Add-Content -LiteralPath "$logs\progress.txt" -Encoding UTF8
+    # The host may be reading the mapped results while the guest appends.
+    $entry=[DateTime]::UtcNow.ToString('o')+' '+$message+[Environment]::NewLine
+    for($attempt=0; ;$attempt++){
+        try {
+            [IO.File]::AppendAllText("$logs\progress.txt",$entry,[Text.Encoding]::UTF8)
+            return
+        } catch [IO.IOException] {
+            if($attempt -ge 49){throw}
+            Start-Sleep -Milliseconds 100
+        }
+    }
 }
 function Check([string]$name,[bool]$ok){
     $checks[$name]=$ok
@@ -43,8 +53,56 @@ function Run([string]$program,[string]$arguments,[int]$timeout=150){
     }
     return $p.ExitCode
 }
+function Wait-UninstallCleanup {
+    # Inno's launcher returns before its temporary copy removes unins000.*
+    # and _unins-done.tmp. Never start the next install during this interval.
+    $watch=[Diagnostics.Stopwatch]::StartNew()
+    do {
+        try {
+            $gone=!(Test-Path -LiteralPath $app) -or
+                @(Get-ChildItem -LiteralPath $app -File -Recurse -Force -ErrorAction Stop).Count -eq 0
+            if($gone -and !(Test-Path -LiteralPath $shortcut) -and
+                @($uninstallKeys | Where-Object {Test-Path -LiteralPath $_}).Count -eq 0){
+                Progress "Uninstall cleanup complete after $($watch.ElapsedMilliseconds) ms"
+                return $true
+            }
+        } catch {
+            # A directory may disappear between Test-Path and enumeration.
+        }
+        Start-Sleep -Milliseconds 150
+    } while($watch.ElapsedMilliseconds -lt 30000)
+    return $false
+}
 function InstallerArguments([string]$logName){
-    return '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /LOG="{0}"' -f (Join-Path $logs "$logName.log")
+    return '/SP- /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /LOG="{0}"' -f (Join-Path $logs "$logName.log")
+}
+function Check-Selection([string]$stage,[int]$mask){
+    $variant=$expected.variants.PSObject.Properties["$mask"].Value
+    if(!$variant){throw "Missing expected variant $mask"}
+    $report=Join-Path $logs "$stage-edition.json"
+    Check "$stage-start" ((Run $exe ('--edition-info "{0}"' -f $report) 30) -eq 0)
+    $selected=Get-Content -LiteralPath $report -Raw -Encoding UTF8 | ConvertFrom-Json
+    $fields=@($variant.PSObject.Properties.Name | Where-Object {$_ -ne 'files'} | Sort-Object)
+    $same=(($selected.PSObject.Properties.Name | Sort-Object) -join ',') -ceq ($fields -join ',')
+    foreach($field in $fields){
+        if(($selected.$field -join ',') -cne ($variant.$field -join ',')){$same=$false}
+    }
+    Check "$stage-selection" ($same -and $selected.module_mask -eq $mask -and $selected.edition -ceq $Edition)
+    $files=@(Get-ChildItem -LiteralPath $app -File -Recurse -Force | Where-Object {
+        $_.FullName -notin (Join-Path $app 'unins000.exe'),(Join-Path $app 'unins000.dat')
+    })
+    $matched=$files.Count -eq @($variant.files.PSObject.Properties).Count
+    foreach($file in $files){
+        $relative=$file.FullName.Substring($app.Length+1).Replace('\','/')
+        if((Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash -ne $variant.files.$relative){
+            Progress "Unexpected file or hash at $stage $relative"
+            $matched=$false
+        }
+    }
+    Check "$stage-exact-files" $matched
+    Check "$stage-registration" (@($uninstallKeys | Where-Object { Test-Path -LiteralPath $_ }).Count -eq 1)
+    Check "$stage-shortcut" ((Test-Path -LiteralPath $shortcut) -and
+        (New-Object -ComObject WScript.Shell).CreateShortcut($shortcut).TargetPath -eq $exe)
 }
 try {
     $setups=@(Get-ChildItem -LiteralPath $source -Filter "触想工作台-$label-v*-x64.exe" -File)
@@ -60,6 +118,8 @@ try {
     Check 'install_exit_0' ((Run $setup $installArgs 300) -eq 0)
     Check 'desktop_installed' (Test-Path -LiteralPath $exe)
     $expected=Get-Content -LiteralPath (Join-Path $source 'desktop-imaging.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+    $full=if($customer){3}else{7}
+    Check-Selection 'initial' $full
     Check 'compiled_edition_report' ((Run $exe ('--edition-info "{0}"' -f (Join-Path $logs 'edition.json')) 30) -eq 0)
     $info=Get-Content -LiteralPath "$logs\edition.json" -Raw -Encoding UTF8 | ConvertFrom-Json
     Check 'compiled_edition_matches_installer' ($info.edition -ceq $Edition -and $expected.edition -ceq $Edition -and
@@ -90,11 +150,15 @@ try {
             $_.Name -match '^(README|AGENTS)(\..*)?$|^(PackModelCopy|DctsDepthPro2Worker)\.exe$|^(DctsDepthPro2Runtime|nvinfer.*|cudart64_.*)\.dll$|model_key_material'
     })
     Check 'no_plaintext_models_or_development_files' ($forbidden.Count -eq 0)
-    Check 'no_bundled_inference_models' (@(Get-ChildItem -LiteralPath $app -Directory | Where-Object {
+    Check 'no_bundled_inference_models' (@(Get-ChildItem -LiteralPath $app -Directory -Recurse | Where-Object {
         $_.Name -match '^(UniDepthRuntime.*|DepthPro2Runtime|host-assist)$'
     }).Count -eq 0)
-    Check 'sdk_3_1_2_abi_3' ($info.sdk_version -ceq '3.1.2' -and $info.sdk_abi -eq 3)
-    foreach($file in 'CxwlDepthSdk.dll','CxwlDepthUsb.dll','CxwlDepthUsbConfig.exe','cxwl-depth-sdk/sdk-manifest.json'){
+    Check 'sdk_3_4_0_abi_3' ($info.sdk_version -ceq '3.4.0' -and $info.sdk_abi -eq 3)
+    Check 'tactile_sdk_1_1_1_abi_1' ($info.tactile_sdk_version -ceq '1.1.1' -and $info.tactile_sdk_abi -eq 1)
+    if(!$customer){Check 'glove_sdk_2_4_0_abi_2' ($info.glove_sdk_version -ceq '2.4.0' -and $info.glove_sdk_abi -eq 2)}
+    Check 'installed_sdk_runtime' (Test-Path (Join-Path $app 'CxwlDepthSdk.dll'))
+    foreach($file in 'CxwlDepthSdk.dll','CxwlDepthUsb.dll','CxwlDepthUsbConfig.exe','cxwl-depth-sdk/sdk-manifest.json',
+                     'cxwl-depth-sdk/usb/sdk-manifest.json','cxwl-depth-sdk/usb/LICENSE'){
         Check "installed_sha256_$file" ((Get-FileHash -LiteralPath (Join-Path $app $file) -Algorithm SHA256).Hash -eq $expected.files.$file)
     }
     Check 'installed_sdk_decoder' (Test-Path (Join-Path $app 'cxwl-depth-sdk/avformat-61.dll'))
@@ -102,9 +166,11 @@ try {
     Check 'usb_direct_without_legacy_runtime' ($retired.Count -eq 0 -and
         -not (Get-ChildItem -LiteralPath $app -Recurse -File | Where-Object {$_.Name -in 'RvControlWorker.exe','adb.exe','libssh2.dll'}))
     if(-not $SmokeOnly){
-        foreach($flag in 'port-ui-smoke-test','tactile-serial-test','tactile-visualization-test','tactile-3d-test',
-            'tactile-render-test','rv-assist-recovery-test','rv-tuner-test','rv-usb-enrollment-test'){
-            $exitCode=Run $exe ('--{0} "{1}"' -f $flag,(Join-Path $logs "$flag.txt")) 240
+        $flags=@('workspace-modules-test','port-ui-smoke-test','tactile-serial-test','tactile-visualization-test','tactile-3d-test',
+            'tactile-render-test','rv-assist-recovery-test','rv-tuner-test','rv-usb-enrollment-test')
+        if(!$customer){$flags+='glove-sdk-test'}
+        foreach($flag in $flags){
+            $exitCode=Run $exe ('--{0} "{1}"' -f $flag,(Join-Path $logs "$flag.txt")) 420
             $report=Get-Content -LiteralPath "$logs\$flag.txt" -Raw
             $assertions=@($report -split "`r?`n" | Where-Object {$_ -notmatch '^RESULT ' -and $_ -match '(?:^PASS\b|\bPASS$)'})
             Check $flag ($exitCode -eq 0 -and $assertions.Count -gt 0 -and $report -notmatch '\bFAIL\b')
@@ -158,21 +224,56 @@ try {
         } finally {
             if(-not $process.HasExited){$process.Kill()}
         }
-        if(-not $SmokeOnly){
-            Check 'reinstall_exit_0' ((Run $setup (InstallerArguments 'reinstall') 300) -eq 0)
-            Check 'reinstall_preserves_preferences' (Test-Path -LiteralPath $prefs)
+    }
+    if(-not $SmokeOnly){
+        $changes=[ordered]@{reduce=@(2,'/COMPONENTS=magnetic_tactile'); remember=@(2,'')}
+        if(!$customer){$changes['glove']=@(4,'/TYPE=custom /COMPONENTS=tactile_glove')}
+        $changes['camera']=@(1,'/COMPONENTS=depth_camera')
+        $changes['reinstall']=@($full,'/TYPE=full')
+        foreach($stage in $changes.Keys){
+            $arguments=(InstallerArguments $stage) + ' ' + $changes[$stage][1]
+            Check "$stage-exit" ((Run $setup $arguments 300) -eq 0)
+            Check-Selection $stage $changes[$stage][0]
+            if(!$native){Check "$stage-preserves-preferences" (Test-Path -LiteralPath $prefs)}
         }
     }
     $uninstall=Join-Path $app 'unins000.exe'
     Check 'uninstall_exit_0' ((Run $uninstall (InstallerArguments 'uninstall') 300) -eq 0)
+    Check 'uninstall-cleanup' (Wait-UninstallCleanup)
     Check 'uninstalled_executable_removed' (-not (Test-Path -LiteralPath $exe))
+    Check 'uninstalled_payload_removed' (@(Get-ChildItem -LiteralPath $app -File -Recurse -Force -ErrorAction SilentlyContinue).Count -eq 0)
     Check 'desktop_shortcut_removed' (-not (Test-Path -LiteralPath $shortcut))
     Check 'uninstall_registration_removed' (@($uninstallKeys | Where-Object {Test-Path -LiteralPath $_}).Count -eq 0)
     if(-not $native){Check 'user_preferences_preserved' (Test-Path -LiteralPath $prefs)}
+    # Exercise the last pre-inventory installer only in a clean, disposable guest.
+    $legacy=Join-Path $source 'legacy.exe'
+    if(!$native -and (Test-Path -LiteralPath $legacy)){
+        Check 'legacy-setup-sha256' ((Get-Content -LiteralPath "$legacy.sha256" -First 1) -eq (Get-FileHash -LiteralPath $legacy).Hash)
+        Check 'legacy-installed' ((Run $legacy ((InstallerArguments 'legacy-install') + (' /DIR="{0}"' -f $app)) 300) -eq 0)
+        Check 'legacy-without-inventory' ((Test-Path -LiteralPath $exe) -and !(Test-Path -LiteralPath (Join-Path $app 'workbench-modules.ini')))
+        if(!$customer){
+            $scriptPath=Join-Path $app 'TouchGloveRuntime\capture.py'
+            $original=[IO.File]::ReadAllBytes($scriptPath)
+            [IO.File]::AppendAllText($scriptPath,'# local change')
+            $editedHash=(Get-FileHash -LiteralPath $scriptPath).Hash
+            $attempt=(InstallerArguments 'legacy-protect') + ' /COMPONENTS=magnetic_tactile'
+            Check 'legacy-refuse-changed-script' ((Run $setup $attempt 300) -ne 0)
+            Check 'legacy-preserve-changed-script' ((Get-FileHash -LiteralPath $scriptPath).Hash -eq $editedHash)
+            [IO.File]::WriteAllBytes($scriptPath,$original)
+        }
+        Check 'legacy-upgrade' ((Run $setup ((InstallerArguments 'legacy-upgrade') + ' /COMPONENTS=magnetic_tactile') 300) -eq 0)
+        Check-Selection 'legacy-upgraded' 2
+        Check 'legacy-uninstall' ((Run $uninstall (InstallerArguments 'legacy-uninstall') 300) -eq 0)
+        Check 'legacy-uninstall-cleanup' (Wait-UninstallCleanup)
+        Check 'legacy-uninstall-clean' (!(Test-Path -LiteralPath $exe) -and !(Test-Path -LiteralPath $shortcut) -and
+            @(Get-ChildItem -LiteralPath $app -Recurse -File -Force -ErrorAction SilentlyContinue).Count -eq 0 -and
+            @($uninstallKeys | Where-Object {Test-Path -LiteralPath $_}).Count -eq 0 -and (Test-Path -LiteralPath $prefs))
+    }
     $checks.passed=(@($checks.Values | Where-Object {$_ -eq $false}).Count -eq 0)
 } catch {
     $checks.passed=$false
     $checks.error=$_.Exception.Message
+    $checks.line=$_.InvocationInfo.ScriptLineNumber
 } finally {
     # Even a failed assertion must leave the disposable VM uninstalled and
     # preserve evidence. Never turn a failed run into a pass after cleanup.
@@ -180,6 +281,7 @@ try {
     if($installAttempted -and $checks.passed -ne $true -and (Test-Path -LiteralPath $cleanupUninstaller)){
         try {
             $checks.failure_cleanup_uninstall_exit=Run $cleanupUninstaller (InstallerArguments 'failure-cleanup') 300
+            if($checks.failure_cleanup_uninstall_exit -eq 0){$checks.failure_cleanup_finished=Wait-UninstallCleanup}
             $checks.failure_cleanup_removed_executable=-not (Test-Path -LiteralPath $exe)
         } catch {$checks.failure_cleanup_error=$_.Exception.Message}
     }

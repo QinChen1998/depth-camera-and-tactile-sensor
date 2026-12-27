@@ -4,7 +4,7 @@
 
 ## 构建与离线专项
 
-主工程部署 Qt Widgets、CXWL SDK 3.1.2、USB 1.0.0 和视频插件。主机推理依赖独立的 `DepthPro2Runtime/` 运行包。构建命令见 [README](../README.md#开发)。
+主工程部署 Qt Widgets、与选择匹配的三套 SDK 和对应插件。主机推理依赖独立的 `DepthPro2Runtime/` 运行包。构建命令见 [README](../README.md#开发)。
 
 ```powershell
 $qt = 'E:/Qt/6.11.1/msvc2022_64'
@@ -13,22 +13,44 @@ python -B tools/run_offline_tests.py --configuration Release --qt-root $qt --out
 python -B tools/run_offline_tests.py --configuration Debug --qt-root $qt --output "$run/Debug"
 ```
 
-运行器默认执行八组，`--flags` 可以选择下表中的子集。用 `--executable` 检查同一程序的隔离构建，`--local-runtime` 让测试进程使用 EXE 目录部署的 Qt。
+运行器默认执行八组。`--flags` 可以选择下表中的子集，也可以追加模块专项。用 `--executable` 检查隔离构建，`--local-runtime` 让测试进程使用 EXE 目录部署的 Qt。正常版含手套时可运行以下命令，客户版只保留 `workspace-modules-test`。
 
-运行正常版 `port-ui-smoke-test` 前可将 `$env:CXWL_GLOVE_TEST_DIR` 设为含 `SDK/Mapping` 和 `Example/Data` 的 SDK 2.x 根目录。额外对照左右两份标准点表的 1004 个坐标、编号和权重，以及 `live.tglv`（1116 帧）与 `holdout.tglv`（741 帧）中的原始槽和 SDK 样本推进结果。未设置时仍会运行项目内置的采集、回放和故障测试。合成按压序列输出在报告旁的 `.glove-press.tglv`，共 241 帧，食指指尖 P9 在第 151 帧达到 2400 counts。截图包括全手、定位和窄窗口，合成数据只用于核查显示和交互。全部专项均禁用硬件。Debug 的 `port-ui-smoke-test` 和 `tactile-visualization-test` 含未优化的软件渲染、动画和重连等待，单组上限 240 秒。其余各组和全部 Release 测试上限 150 秒。旧 UDP 发送器的独立模拟端口回归可执行 `python -B tests/test_touchglove_capture.py tools/touchglove/capture.py`。
+```powershell
+python -B tools/run_offline_tests.py --configuration Release --qt-root $qt --output "$run/modules" --flags workspace-modules-test glove-sdk-test
+```
+
+完整构建的 [工作台模块专项](../tests/WorkspaceModuleTests.cpp) 逐个创建正常版七种、客户版三种非空组合。检查面板顺序和标题、菜单、相机会话、手套关联、布局预设和自动恢复、退出和资源释放。每种组合保留一张默认布局截图。安装构建仅验证所选设备的可用组合和缺失模块的拒绝路径。正常版还检查基础版与 IMU 相机切换时的菜单、录制、自动调平及离线 SYN1 配对。安装增减和卸载见 [按模块安装](MODULAR_INSTALLATION.md)。运行命令和[源码依赖检查](../tests/test_workspace_dependencies.py)见[工作台模块维护](WORKSPACE_MODULES.md#回归检查)。
+
+运行正常版 `port-ui-smoke-test` 前可将 `$env:CXWL_GLOVE_TEST_DIR` 设为含 `SDK/Mapping` 和 `Example/Data` 的 SDK 2.4.0 根目录。额外对照左右两份标准点表的 1004 个坐标、编号和权重，以及 `live.tglv`（1116 帧）、`holdout.tglv`（741 帧）、`five-demo.tglv`（250 帧）和 `five-recovery.tglv`（100 帧）中的原始槽和 SDK 样本推进结果。未设置时仍会运行项目内置的采集、回放和故障测试。合成按压序列输出在报告旁的 `.glove-press.tglv`，共 241 帧，食指指尖 P9 在第 151 帧达到 2400 counts。截图包括全手、定位和窄窗口，合成数据只用于核查显示和交互。全部专项均禁用硬件。Debug 的 `port-ui-smoke-test` 和 `tactile-visualization-test` 含未优化的软件渲染、动画和重连等待，单组上限 240 秒。其余各组和全部 Release 测试上限 150 秒。设置 `DCTS_GLOVE_SDK_DIR` 后，SDK UDP 发送器的回环回归可执行 `python -B tests/test_touchglove_capture.py tools/touchglove/capture.py`。
 
 客户版先用 `tools/build_desktop.ps1 -Edition Customer` 构建，再将 `--executable` 指向 `x64/Customer/<配置>/触想工作台.exe`。客户版界面专项检查两个 48×32 档位、旧配置回落、主机推理及诊断入口的禁用、米制深度保存和设备管理。
 
+正常版界面专项另测 IMU 姿态、暂停及缺口定位、RGB / ToF / IMU 各自超时、异常中止、损坏索引及跨会话拒绝。客户版验证 IMU 操作和自动调平入口未开放。运行正常版时，若已备有成对的录制和分析目录，可参考 [IMU 与 RGB-D 交接](MOTION_RGBD.md) 设置额外的回放检查。首次构建缺少深度 SDK 时见 [换机后的离线复测](../SDK_SYNC_CHECKLIST.md#换机后的离线复测)。
+
+正常版可在上述录制上追加 [SLAM 离线专项](SLAM_OFFLINE.md#离线复测)。`CXWL_MOTION_SLAM_DIR` 指向完整四方案结果目录，`CXWL_MOTION_SLAM_WORKER_PYTHON` 可选填解释器绝对路径以实测启动、取消与重新分析。`CXWL_MOTION_SLAM_CASES_DIR` 可选填 `check_slam.py --stress` 的输出目录，复核黑屏、换场景、时钟异常等文件能否由桌面程序直接加载。
+
+`CXWL_MOTION_SLAM_RECOVERY_DIR` 接受 `check_recovery.py` 的输出，覆盖白屏、遮挡和丢失后重定位。`CXWL_MOTION_SLAM_TURNS_DIR` 接受 `check_turns.py --factor 6 --blur` 的输出，验证高速旋转下的陀螺仪辅助回放。界面检查也会从「跳到关键时刻」选择事件并核对实际暂停帧。
+
+`CXWL_MOTION_SLAM_TIMING_DIR` 可配合快转目录使用。按[故意错配的对照步骤](SLAM_OFFLINE.md#离线复测)在快转录制上注入 +33 ms，传入开启时差复核后的结果父目录。验证加载后的修正提示、单目轨迹和截图。启用 Python 子进程测试时另检查正常模拟不被误调、切换录制清空选项。
+
+已有 EuRoC ASL 录制时，运行[单目基准与分段启动](SLAM_OFFLINE.md#euroc-单目对照)，分别开启和关闭真值读取，核对轨迹摘要。另用 [check_stereo.py](SLAM_OFFLINE.md#双目估算深度对照) 进行同序列四方案对比、深度错帧和尺度偏差测试。此项使用双目视差估算的稀疏深度，不能代替 ToF 实物验收。上述工具均只读本地数据。
+
+Python 录制读取器另有无设备单元测试。使用已安装 NumPy 与 OpenCV 的解释器运行 `python -B -m unittest discover -s tests -p test_motion_recording.py -v`。识别与轨迹的完整 31 项验证还需要合成录制、分析结果、三份模型和三张测试图。
+
+用 `python -B tests/test_motion_camera_mesh.py -v` 单独核对 MicroRGBD 四个闭合实体、窗口与前盖边界、装配中心和单位。此项只读内置 PLY，无需原始 STEP。正常版的 `port-ui-smoke-test` 还直接绘制正面、接口面与背面，检查光窗、安装孔、遮挡和旋转复位。检查 `motion-pose-zh.png`、`motion-replay-zh.png` 和 `motion-compact-zh.png` 可以对照模拟、文件回放及小窗口。客户版检查不包含这些显示网格。
+
 | 标志 | 覆盖范围 |
 |---|---|
-| `port-ui-smoke-test` | 核对正常版手套 ABI 2 的 338 槽快照、原生 SDK 录制会话、录制元数据和 CSV、回放跳转、峰值选点、2.1 通道与测点健康告警、13 区异步历史、回绕、无电、断流、端口占用／重连、绑定手别、安装映射及独立离线入口。三维专项检查每手 162 个 P 点、8 点贴片的 4×7 插值、18 点指尖顶排 4 点、26 点拇指尖标准插值 46 点，以及左右手各间隙的点距和边界。另检查热图在指尖的连续性、曲面覆盖、恢复和箭头。还覆盖模块入口、设置、B 策略、深度与点云等既有 UI 检查。 |
+| `port-ui-smoke-test` | 核对正常版手套 ABI 2 的 338 槽快照、原生 SDK 录制会话、录制元数据和 CSV、回放跳转、峰值选点、2.4.0 通道与测点健康告警、13 区异步历史、回绕、无电、断流、端口占用／重连、绑定手别、安装映射及独立离线入口。三维专项检查每手 162 个 P 点、8 点贴片的 4×7 插值、18 点指尖顶排 4 点、26 点拇指尖标准插值 46 点，以及左右手各间隙的点距和边界。另检查热图在指尖的连续性、曲面覆盖、恢复和箭头。还覆盖模块入口、设置、B 策略、深度与点云等既有 UI 检查。 |
 | `rv-tuner-test` | 调参协议、互斥、异步停止、板端模式、Native16 分片、8×8 和 16×16 原生 ToF 的设置映射、米制帧与停止释放 |
 | `tactile-serial-test` | 串口协议、型号、零点、失败与恢复 |
 | `tactile-visualization-test` | 触觉显示、面板可见性、选择、曲线和断开 |
 | `tactile-3d-test` | Qt Widgets 三维显示和生命周期 |
 | `tactile-render-test` | 三维渲染、交互、显示刷新和关闭 |
-| `rv-assist-recovery-test` | SDK 六档深度、行跨度、缺测与质量图、同帧 XYZ 和身份校验、480×640/F6 Native48 米制几何、配对边界、有效测点、尺度连续性及旧 H 诊断回放 |
-| `rv-usb-enrollment-test` | SDK 3.1.2（ABI v3）、USB 1.0.0（ABI v1）、六档能力、空设备库、直连档案和离线 USB 禁用 |
+| `rv-assist-recovery-test` | SDK 六档行跨度、缺测与质量图、同帧 XYZ 和身份校验、480×640/F6 Native48 米制几何、配对边界、有效测点、尺度连续性及旧 H 诊断回放 |
+| `rv-usb-enrollment-test` | SDK 3.4.0（ABI v3）、USB 1.0.0（ABI v1）、六档能力、空设备库、直连档案、整机号候选过滤、身份冲突与离线扫描和连接禁用 |
+
+界面专项使用合成请求核对 USB 网卡确认绑定、默认取消、停止撤销及离线拒绝写入，另测原生 XYZ 场景坐标和缺失清屏。实际网卡配置、UAC、设备切换及测量精度须单独实测。
 
 运行器清理继承的 RV、DCTS、Python 和 Qt 覆盖，并设置 `RV_TEST_OFFLINE_ONLY=1`。历史调参测试使用离线夹具，SDK 加载测试禁止打开硬件，串口使用测试输入。通过需要退出码为 0、有独立 PASS 断言且无 FAIL。`BYPASS` 和 `RESULT PASS` 汇总行不计作断言。历史板端安装和回滚测试使用临时文件系统。在 Windows 上运行其 shell 夹具需要 Git Bash。
 
@@ -54,6 +76,36 @@ Get-Content -LiteralPath $report
 `--rv-depth-diagnostic-replay <单帧诊断目录> <报告.json>` 读取已保存的诊断并离线重放。用带引号的绝对路径传入诊断目录和报告。融合专项 `rv-assist-recovery-test` 使用合成平面验证同帧投影、有效点、尺度连续性及诊断格式。
 
 对同一 `--rv-assist-path-test` 分别设置 `DCTS_TEST_UNIDEPTH=G` 和 `DCTS_TEST_UNIDEPTH=B`，可用本地 UniDepth TensorRT-RTX 运行包验证实际模型输出。G 核对一笔测量在首帧参加配对后被丢弃，B 核对同一测量可按身份复用。
+
+## 磁触觉 F 款连接与软件置零
+
+离线 `tactile-visualization-test` 模拟 1 秒轮询下置零后的首帧 CRC 失败，检查诊断计数、丢弃坏帧及同一会话中零点不变，下一次轮询恢复有效数据。
+
+实机专项单独运行 `--tactile-visualization-test <报告路径> --tactile-auto-zero-live`。在进程环境中指定 `DCTS_TACTILE_LIVE_PORT` 和 `DCTS_TACTILE_LIVE_SERIAL`，程序核对 FTDI 适配器和序列号，离线模式拒绝打开串口。只连接一台 F 款，使用 921600 波特率和 ID 1，传感器保持静止。专项只读设备，使用临时设置，报告与截图保留在本机。
+
+10、100、1000 毫秒档分别检查下一次回包间隔和下一帧有效数据。首个回包 CRC 错误时仍须在有限时间内收到有效帧，超时、协议错误、重连或零点改变均不能通过。60000 毫秒档仅检查置零后 200 毫秒内没有提前发出新请求。
+
+## 磁触觉 F 款参数断电保存
+
+2026-12-27 在单设备总线上，用工作台 1.2.2 的 [`sdkConfigure`](../sensors/TactileSdk.cpp) 和磁触觉 SDK 1.1.1 实测一台 F 款。每次同时修改 ID 和波特率，收到两项读回结果和 `0x465D` 保存应答后关闭会话。断电重启后禁用公共地址回退，分别用新旧 ID 和波特率的四种组合直连。
+
+| 断电前的操作 | 重启后唯一能连接的组合 | 两次独立连接的配置读回 | 50 次测量中有效帧 / CRC 错帧 |
+| --- | --- | --- | --- |
+| 写入临时参数 | ID 2，115200 | 7 次均为临时值 | 12 / 38 |
+| 恢复原参数 | ID 1，921600 | 7 次均为原值 | 38 / 12 |
+
+第一次重启后首次连接超时，随后只读复核成功，未重复写入。两次断电后均验证了配置和有效测量帧。短时采样无法确定 CRC 错帧的成因。本次仅验证 F 款两项参数同时写入，未覆盖单项写入、存储 ID 为 0 的设备或 G、S 款。
+
+## IMU 与 RGB-D 专项
+
+使用正常版开发构建。客户版和安装构建拒绝以下两个测试参数。每次提供一个新建的空目录，报告文件名须以 `.json` 结尾。实机测试和截图可包含现场图像，请保存在本地忽略目录。
+
+- 离线回放使用 `--motion-replay-test <目录>/report.json`。设置 `RV_TEST_OFFLINE_ONLY=1` 和 `DCTS_MOTION_CAPTURE` 指向 `session.json`。可选 `DCTS_MOTION_ANALYSIS`、`DCTS_MOTION_SLAM` 分别指向同一录制生成的 `analysis.json`、`slam.json`，用于检查定位跳转、测量、图层显示和结果绑定。
+- 实机测试需先确认相机已空闲。使用 `--motion-live-validation <目录>/report.json`，要求在独立进程中关闭离线限制并显式提供 `DCTS_LIVE_ENABLE=1`、`DCTS_LIVE_SERIAL`、`DCTS_ALLOW_SAVED_TOF_SWITCH=1`。只使用已登记设备，测试在临时配置内运行。可用 `DCTS_MOTION_LIVE_REGISTRY` 指定设备库。测试不会为未登记设备执行配对，也不启动手套或触觉串口。
+- `DCTS_MOTION_LIVE_TASK` 选择 `profile` 自动检查基础版或 IMU 版的当前能力和收流、`sync15` / `sync30` 核对 SYN1 配对和 48×32 测量数据、`probe` 短连接、`survey` 能力和切档、`record` JPEG 三流、`rgb8` 无损三流或 `stability` 静置 IMU。`DCTS_MOTION_LIVE_SECONDS` 为录制时长。`profile`、`sync15` 和 `sync30` 仅输出检查报告，未达到指定同步档位时同步专项不会通过。请为 RGB8 显式指定时长。JPEG 支持 2 至 120 秒，RGB8 支持 2 至 8 秒，静置检查最长 3600 秒。无损录制约需 269 MB/s 的写入速度。静置检查只保存 IMU 样本和状态。
+- 设备断开后，可用 `python -B tools/motion_lab/check_stationary.py <目录>/report.json --output <目录>/stationary.json` 复核功能检查和 IMU 原始计数、量程、时间界限、丢样、饱和、静置噪声和姿态变化。该脚本需要 NumPy 和 OpenCV，只读本地文件。两秒短片仅能检查数据完整性，不能产出合格的静置噪声估计。芯片坐标的稳定性数据不代表相机轴向精度。
+- 先看 `report.json` 的 `still_continuity` 和 `still_attitude`，分别检查传输和每个批次结束时的静置姿态。再看 `stationary.json` 的 `imu.time_flags`、`usable_spans`、`longest_usable_span` 和 `pose`。任何无效计时都会使整段严格连续性检查失败。最长连续区间的统计仅用于排查，不能代替全段结果。`isolated_ticks` 统计经相邻有效时间确认的单次计数异常，仍计入 `invalid_times`。
+- `still_delivery` 记录实机长测首次失败原因、主机最大轮询间隔、IMU 相邻回调到达时间差以及轮询时各流数据的最大年龄。上述时间使用主机单调时钟，不能用于比较曝光时刻或判断板端是否丢样。
 
 ## 实机专项
 
@@ -90,7 +142,7 @@ Get-Content -LiteralPath $report
 
 正常版设置 `DCTS_LIVE_UNIDEPTH=1` 可逐档验证 G/B 的实际推理、配对和停采。该环境变量也可用于 `--imaging-switch-validation` 和 `--point-cloud-live-validation`，将 G/B 纳入与 Depth Pro 2-S、48×32 板端档的切换验证。
 
-测量采集专项默认依次录制 RV1103 普通档 30 秒和 Gemini 335 60 秒。可用 `DCTS_MEASUREMENT_LIVE_SOURCE=rv1103` 或 `gemini335` 单选设备。Gemini 335 使用已安装的 Orbbec SDK v2。设置 `DCTS_MEASUREMENT_LIVE_1200K=1` 验证 RV1103 普通 1200K，设置为 `high_accuracy` 验证高精度 1200K。两档均核对 SDK 版本、模式、网格、帧序号及时间戳，按采集代次和会话逐帧比对保存的距离码、SNR 和有效位。SDK 提供主积分回读时须为 1200K，未提供时报告 `integration_read_back=false`，此时只能确认请求的档位。录制文件位于报告旁的独立目录。
+原生切档、点云、测量和 USB 登记专项在隔离设置中使用独立流。SYN1 同步由运动专项单独核对。测量采集专项默认依次录制 RV1103 普通档 30 秒和 Gemini 335 60 秒。可用 `DCTS_MEASUREMENT_LIVE_SOURCE=rv1103` 或 `gemini335` 单选设备。Gemini 335 使用已安装的 Orbbec SDK v2。设置 `DCTS_MEASUREMENT_LIVE_1200K=1` 验证 RV1103 普通 1200K，设置为 `high_accuracy` 验证高精度 1200K。两档均核对 SDK 版本、模式、网格、帧序号及时间戳，按采集代次和会话逐帧比对保存的距离码、SNR 和有效位。SDK 提供主积分回读时须为 1200K，未提供时报告 `integration_read_back=false`，此时只能确认请求的档位。录制文件位于报告旁的独立目录。
 
 ### 历史 ADB 温升验证入口
 

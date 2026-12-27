@@ -6,7 +6,10 @@
 #include "RvCaptureCalibration.h"
 #include "RvDepthDiagnostic.h"
 #include "RvSessionController.h"
+#include "DepthSdkClient.h"
+#include "motion/MotionGeometry.h"
 #include "SceneInstanceBuffer.h"
+#include <QCheckBox>
 #include <QComboBox>
 #include <QDoubleSpinBox>
 #include <QEvent>
@@ -214,6 +217,31 @@ RvPointCloudWidget::RvPointCloudWidget(RvSessionController *session, QWidget *pa
     m_reset->setObjectName("rvPointCloudReset");
     auto *toolbar = new QHBoxLayout;
     toolbar->addWidget(m_status, 1);
+    if (!AppEdition::Customer && m_session->depthSdk()) {
+        m_autoLevel = new QCheckBox(this);
+        m_autoLevel->setObjectName("rvPointCloudAutoLevel");
+        m_autoLevel->setChecked(QSettings().value("motion/levelPointCloud", false).toBool());
+        toolbar->addWidget(m_autoLevel);
+        auto *sdk = m_session->depthSdk();
+        m_autoLevel->setVisible(sdk->motionToolsAvailable());
+        m_autoLevel->setEnabled(sdk->motionToolsAvailable());
+        connect(sdk, &DepthSdkClient::motionAvailabilityChanged, this, [this](bool available) {
+            m_autoLevel->setVisible(available);
+            m_autoLevel->setEnabled(available);
+            updateStatus();
+        });
+        connect(m_autoLevel, &QCheckBox::toggled, this, [this](bool on) {
+            QSettings().setValue("motion/levelPointCloud",on);
+            updateStatus();
+        });
+        connect(m_session->depthSdk()->motion(), &Motion::Session::updated, this, [this] {
+            if (m_autoLevel->isEnabled() && m_autoLevel->isChecked() && m_renderingActive && !m_pause->isChecked()) {
+                const bool matched=m_levelMatched;
+                applyLevel();
+                if (matched!=m_levelMatched) updateStatus();
+            }
+        });
+    }
     toolbar->addWidget(m_pause);
     toolbar->addWidget(m_displayMode);
     toolbar->addWidget(m_reset);
@@ -239,6 +267,7 @@ RvPointCloudWidget::RvPointCloudWidget(RvSessionController *session, QWidget *pa
     connect(&m_expiry, &QTimer::timeout, this, &RvPointCloudWidget::clearTofFrame);
     connect(m_pause, &QPushButton::toggled, this, &RvPointCloudWidget::setPaused);
     connect(m_displayMode, &QComboBox::currentIndexChanged, this, &RvPointCloudWidget::changeDisplayMode);
+    connect(m_session, &RvSessionController::depthFrameReady, this, &RvPointCloudWidget::acceptSynchronizedDepth);
     connect(m_session, &RvSessionController::tofFrameReady, this, &RvPointCloudWidget::acceptTofFrame);
     connect(m_session, &RvSessionController::assistDepthSnapshotReady, this, &RvPointCloudWidget::acceptAssistedDepth);
     connect(m_session, &RvSessionController::assistDepthStreamCleared, this, &RvPointCloudWidget::clearAssistedDepth);
@@ -416,6 +445,23 @@ void RvPointCloudWidget::setPaused(bool paused)
     }
 }
 
+void RvPointCloudWidget::acceptSynchronizedDepth(const QByteArray &depth, const QJsonObject &metadata)
+{
+    if (metadata["protocol"]!="SYN1" || m_pause->isChecked() || !capturesNative48(*m_session)
+        || !m_session->depthSdk()) return;
+    const auto *motion=m_session->depthSdk()->motion();
+    const auto &packet=motion->depth();
+    const auto ageNs=Motion::Packet::nowNs()-packet.arrivalNs;
+    if (ageNs<0 || ageNs>=RvCaptureContract::FreshMs*1000000LL || packet.grid!=QSize(Columns,Rows)
+        || packet.generation!=metadata["source_generation"].toString() || packet.radial!=depth
+        || packet.sync!=metadata["sync"].toObject() || !packet.pairedWith(motion->pairedVideo())) return;
+    m_latestTof={};
+    m_syncDepth=packet;
+    m_syncOptical=motion->info().referenceProjectionAllowed() && Motion::CameraModel::reference().valid;
+    m_expiry.start(std::max(1,RvCaptureContract::FreshMs-int((ageNs+999999)/1000000)));
+    presentLatest();
+}
+
 void RvPointCloudWidget::acceptTofFrame(const RvTofFrame &frame)
 {
     if (m_pause->isChecked())
@@ -440,6 +486,7 @@ void RvPointCloudWidget::acceptTofFrame(const RvTofFrame &frame)
                                         metadata["generation"].toString(), RvCalibration::Fov, true))
         return;
 
+    m_syncDepth = {};
     m_latestTof = frame;
     m_expiry.start(std::max(1, RvCaptureContract::FreshMs - int(std::ceil(age))));
     presentLatest();
@@ -467,6 +514,11 @@ void RvPointCloudWidget::acceptAssistedDepth(const QByteArray &depth, const QJso
     const bool current = fit["dtof_corrected"] == true;
     const bool held = fit["fusion_mode"] == "held_scale" && fit["scale_reference_frame_id"].toInteger() > 0;
     m_latestDepth = current || held || RvCameraView::isBenefit(model) ? depth : QByteArray{};
+    const auto rgbNs=metadata["rgb_timestamp_ns"].toInteger();
+    const auto uncertainty=metadata["pair_clock_uncertainty_ms"].toDouble(-1);
+    const bool paired=current && metadata["dtof_present"].toBool() && rgbNs>0 && uncertainty>=0
+        && uncertainty<=RvTofFrame::PairClockUncertaintyMs && metadata["pair_clock_source"]==RvTofFrame::SdkPairClock;
+    m_latestDepthTime=paired ? FrameTime{metadata["source_generation"].toString(),quint64(rgbNs)} : FrameTime{};
     m_latestMonocularDepth = RvDepthDiagnostic::monocularDepth(diagnostic, metadata);
     if (displayedDepth().isEmpty()) {
         // Invalidate any conversion still running for the previous frame.
@@ -486,6 +538,7 @@ void RvPointCloudWidget::clearFrames()
 {
     m_expiry.stop();
     m_latestTof = {};
+    m_syncDepth = {};
     m_instances->setEntries({});
     publishMesh({});
     clearAssistedDepth();
@@ -493,6 +546,8 @@ void RvPointCloudWidget::clearFrames()
 
 void RvPointCloudWidget::clearAssistedDepth()
 {
+    m_latestDepthTime={};
+    if (capturesAssistedDepth(*m_session)) m_displayTime={};
     ++m_depthEpoch;
     if (m_depthConverting)
         m_depthConversion.cancel();
@@ -509,7 +564,9 @@ void RvPointCloudWidget::clearAssistedDepth()
 
 void RvPointCloudWidget::clearTofFrame()
 {
+    if (capturesNative48(*m_session)) m_displayTime={};
     m_latestTof = {};
+    m_syncDepth = {};
     m_instances->setEntries({});
     if (capturesNative48(*m_session))
         publishMesh({});
@@ -537,13 +594,29 @@ void RvPointCloudWidget::changeDisplayMode()
 
 RvPointCloudWidget::NativeFrame RvPointCloudWidget::projectTofFrame(bool mesh) const
 {
-    const auto *calibration = m_latestTof.fromSdk() ? nullptr : &RvAssistFusion::calibrationForFov(RvCalibration::Fov);
+    const auto *calibration = (m_syncDepth.syncRgbHz || m_latestTof.fromSdk()) ? nullptr : &RvAssistFusion::calibrationForFov(RvCalibration::Fov);
     NativeFrame projected;
-    if (calibration && !calibration->valid) return projected;
+    if (calibration && !calibration->valid)
+        return projected;
     projected.points.reserve(Columns * Rows);
     std::array<quint32, Columns * Rows> grid;
     grid.fill(MissingVertex);
     for (int index = 0; index < Columns * Rows; ++index) {
+        if (m_syncDepth.syncRgbHz) {
+            if (m_syncDepth.mask[index]!=1) continue;
+            CxwlDepthPoint p{};
+            float range=0;
+            std::memcpy(&p,m_syncDepth.xyz.constData()+12*index,12);
+            std::memcpy(&range,m_syncDepth.radial.constData()+4*index,4);
+            QVector3D xyz(p.x_m,p.y_m,p.z_m);
+            if (!(range>0 && p.z_m>0 && std::abs(xyz.length()-range)<.002f)) continue;
+            // No 90-degree extrinsic or camera levelling for an unknown/0° mount.
+            if (m_syncOptical) xyz=Motion::CameraModel::reference().toCamera(xyz);
+            if (xyz.z()<=0) continue;
+            grid[index]=quint32(projected.points.size());
+            projected.points.append(nativePoint(QVector3D(xyz.x(),-xyz.y(),-xyz.z())*MillimetresPerMetre));
+            continue;
+        }
         if (!m_latestTof.valid(index) || !m_latestTof.rangeUq2(index))
             continue;
         QVector3D position;
@@ -592,6 +665,10 @@ void RvPointCloudWidget::colorNativeFrame(NativeFrame &frame) const
 
 void RvPointCloudWidget::presentNativeFrame()
 {
+    m_displayTime={m_latestTof.metadata["generation"].toString(),
+                   quint64(m_latestTof.metadata["tof_timestamp_ns"].toInteger())};
+    if (m_syncDepth.syncRgbHz)
+        m_displayTime=m_syncOptical ? FrameTime{m_syncDepth.generation,m_syncDepth.sourceNs} : FrameTime{};
     const bool mesh = m_displayMode->currentIndex() == Mesh;
     const auto frame = m_expiry.remainingTime() > 0 ? projectTofFrame(mesh) : NativeFrame{};
     if (!mesh) {
@@ -640,6 +717,7 @@ void RvPointCloudWidget::startDepthConversion()
     m_depthDirty = false;
     m_depthConverting = true;
     m_conversionEpoch = m_depthEpoch;
+    m_conversionTime = m_latestDepthTime;
     m_conversionStep = m_resolution ? m_resolution->currentData().toInt() : 1;
     const auto camera = RvCameraView::outputProfile(m_session->assistHostModel());
     const double minimum = m_depthColorMinimum;
@@ -661,6 +739,7 @@ void RvPointCloudWidget::finishDepthConversion()
             publishMesh(projected.mesh);
             m_displayedStep = m_conversionStep;
             m_hasDepthFrame = true;
+            m_displayTime=m_conversionTime;
             updateStatus();
         }
     }
@@ -758,6 +837,26 @@ void RvPointCloudWidget::projectDepth(QPromise<DepthProjection> &work, const QBy
     work.addResult(std::move(projected));
 }
 
+void RvPointCloudWidget::applyLevel()
+{
+    if (!m_autoLevel) return;
+    auto q=m_autoLevel->isChecked() && m_session->depthSdk()->motionToolsAvailable()
+        ? m_session->depthSdk()->motion()->levelAt(m_displayTime.generation,m_displayTime.ns) : std::nullopt;
+    if (q && capturesNative48(*m_session) && m_latestTof.fromSdk()) {
+        // Independent SDK clouds stay in the sensor frame. Convert only
+        // the display rotation for camera-based levelling on a known mount.
+        const auto &camera = Motion::CameraModel::reference();
+        if (!camera.valid || !m_session->depthSdk()->motion()->info().referenceProjectionAllowed()) {
+            q.reset();
+        } else {
+            const QQuaternion toScene(0, 1, 0, 0);
+            *q = (*q * toScene * QQuaternion::fromRotationMatrix(camera.rotation) * toScene.conjugated()).normalized();
+        }
+    }
+    m_levelMatched=q.has_value();
+    m_view->setLevelRotation(q.value_or(QQuaternion()));
+}
+
 void RvPointCloudWidget::updateStatus()
 {
     const bool paused = m_pause->isChecked();
@@ -791,7 +890,7 @@ void RvPointCloudWidget::updateStatus()
             : tr("%1×%2 %3 · %4 / %5 points").arg(size.width()).arg(size.height()).arg(label)
                 .arg(pointCount).arg(size.width() * size.height());
     } else if (ready && tofAvailable) {
-        if (!m_latestTof.fromSdk() && !RvAssistFusion::calibrationForFov(RvCalibration::Fov).valid)
+        if (!m_syncDepth.syncRgbHz && !m_latestTof.fromSdk() && !RvAssistFusion::calibrationForFov(RvCalibration::Fov).valid)
             text = tr("F6 point cloud calibration unavailable");
         else if (showingMesh)
             text = tr("48×32 ToF · %1 triangles").arg(triangleCount);
@@ -807,6 +906,12 @@ void RvPointCloudWidget::updateStatus()
         text = tr("Waiting for a fresh assisted depth frame...");
     } else {
         text = tr("Waiting for a fresh 48×32 ToF frame...");
+    }
+    applyLevel();
+    if (m_autoLevel && m_autoLevel->isEnabled() && m_autoLevel->isChecked() && ready) {
+        if (m_levelMatched) text+=tr(" · Leveled");
+        else if (!m_session->depthSdk()->motion()->info().calibrated) text+=tr(" · Calibrate IMU first");
+        else text+=tr(" · No matching pose");
     }
     if (text != m_status->text())
         m_status->setText(text);
@@ -835,6 +940,10 @@ void RvPointCloudWidget::retranslate()
     m_colorMode->setAccessibleName(tr("Point cloud color mode"));
     m_colorMode->setItemData(DynamicColor, tr("Equalize depths from 0.10 to 10.00 m in each frame. Colors can vary across frames."), Qt::ToolTipRole);
     m_reset->setText(tr("Reset view"));
+    if (m_autoLevel) {
+        m_autoLevel->setText(tr("Auto-level"));
+        m_autoLevel->setToolTip(tr("Use calibrated gravity for this frame. Original coordinates and saved depth are unchanged."));
+    }
     m_diameterLabel->setText(tr("Point diameter"));
     m_rangeLabel->setText(tr("Z color range"));
     m_rangeSeparator->setText(QStringLiteral("–"));

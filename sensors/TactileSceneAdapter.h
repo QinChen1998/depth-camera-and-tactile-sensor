@@ -1,6 +1,6 @@
 #pragma once
 #include "TactileFrame.h"
-#include "TactileGlyphs.h"
+#include "shared/TactileGlyphs.h"
 #include <cmath>
 #include <QObject>
 #include <QVariantList>
@@ -94,7 +94,7 @@ signals:
     void themeChanged();
     void optionsChanged();
 private:
-    void rebuildPoints(const tactile::Finger *finger,int selectedModule);
+    void rebuildPoints(const QVector<tactile::Force> &values);
     int m_gridSize=2;
     int m_type=0;
     QVariantList m_points;

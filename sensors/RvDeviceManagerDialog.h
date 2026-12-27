@@ -33,6 +33,7 @@ private:
     void refresh(const QString &id);
     void syncControls();
     void initializeLabels();
+    void connectProduct();
     void selectDevice();
     void removeDevice();
     void checkBoardFiles();
@@ -45,6 +46,8 @@ private:
     DepthSdkClient *const m_session;
     QListWidget *const m_devices;
     QPushButton *const m_usb;
+    QPushButton *const m_product;
+    QLabel *const m_currentProduct;
     QPushButton *const m_select;
     QPushButton *const m_remove;
     QPushButton *const m_maintain;
