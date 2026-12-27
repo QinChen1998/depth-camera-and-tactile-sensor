@@ -148,10 +148,20 @@ void DepthCameraModule::addActions(QMenu &file, QMenu &view, QMenu &settings)
         m_recordAction = file.addAction(QString());
         m_recordAction->setObjectName("motionRecordingAction");
         connect(m_recordAction, &QAction::triggered, this, [this] { showMotion(2); });
-        file.addSeparator();
+        auto *separator = file.addSeparator();
         m_motionAction = view.addAction(QString());
         m_motionAction->setObjectName("motionDisplayAction");
         connect(m_motionAction, &QAction::triggered, this, [this] { showMotion(0); });
+        auto *sdk = m_session->depthSdk();
+        auto update = [this, separator](bool available) {
+            for (auto *action : {m_motionAction, m_recordAction, separator}) {
+                action->setVisible(available);
+                action->setEnabled(available);
+            }
+            if (!available && m_motionWindow) m_motionWindow->detachCamera();
+        };
+        connect(sdk, &DepthSdkClient::motionAvailabilityChanged, this, update);
+        update(sdk->motionToolsAvailable());
     }
     m_deviceAction = settings.addAction(QString());
     m_deviceAction->setObjectName("rvDeviceManagerAction");
@@ -222,7 +232,7 @@ void DepthCameraModule::offerUsbSetup(const QJsonObject &status)
 
 void DepthCameraModule::showMotion(int page)
 {
-    if (AppEdition::Customer || m_closing) return;
+    if (m_closing || !m_session->depthSdk()->motionToolsAvailable()) return;
     if (!m_motionWindow) m_motionWindow = new Motion::Window(m_session, &m_window, m_contacts);
     m_motionWindow->showPage(page);
 }

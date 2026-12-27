@@ -2,6 +2,7 @@
 
 #include "PointCloudColorScale.h"
 #include "RvTofFrame.h"
+#include "motion/MotionData.h"
 #include "RvPointCloudCanvas.h"
 #include <QFutureWatcher>
 #include <QPromise>
@@ -42,6 +43,7 @@ private:
         MeshData mesh;
     };
 
+    void acceptSynchronizedDepth(const QByteArray &depth, const QJsonObject &metadata);
     void acceptTofFrame(const RvTofFrame &frame);
     void acceptAssistedDepth(const QByteArray &depth, const QJsonObject &metadata, const QImage &camera,
                              const RvTofFrame &tof, const QByteArray &diagnostic);
@@ -98,6 +100,8 @@ private:
     QPushButton *const m_applyRange;
     QTimer m_expiry;
     RvTofFrame m_latestTof;
+    Motion::Packet m_syncDepth;
+    bool m_syncOptical=false;
     QByteArray m_latestDepth, m_latestMonocularDepth;
     QFutureWatcher<DepthProjection> m_depthConversion;
     int m_conversionStep = 1, m_displayedStep = 1;

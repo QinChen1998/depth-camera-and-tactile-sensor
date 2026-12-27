@@ -40,6 +40,7 @@ public:
     bool loadInstallationMap(const QString &path);
     void playRecording(const QString &path);
     bool startRecording(const QString &directory);
+    bool startDiagnostics(const QString &file);
     void finishCapture(const QString &reason = {});
 
 protected:
@@ -59,7 +60,17 @@ private:
     void stopInput();
     void changeSource(bool listen);
     void activateInput();
+    friend struct GloveDiagnosticTestAccess;
     void startCapture();
+    void attachCaptureReader(tactileGlove::GloveReader *reader);
+    void createDiagnosticControls(QVBoxLayout *layout);
+    void translateDiagnostics();
+    void chooseDiagnostics();
+    void startDiagnosticProbe(const std::shared_ptr<tactileGlove::GloveDiagnostic> &trace);
+    void readerFinishedDiagnostics(tactileGlove::GloveReader *reader);
+    void finishDiagnostics();
+    void saveDiagnostics(std::shared_ptr<tactileGlove::GloveDiagnostic> trace);
+    void stopDiagnostics();
     void drainUsb();
     bool listening() const;
     void createRecordingControls(QVBoxLayout *layout);
@@ -118,6 +129,8 @@ private:
     QWidget *m_connectionActions;
     QLabel *m_connectionMessage;
     QSpinBox *m_port, *m_alignmentWindow;
+    QComboBox *m_wiring;
+    QSpinBox *m_usbRate;
     QComboBox *m_device, *m_preset, *m_mode, *m_density;
     QComboBox *m_shearDirection;
     QSpinBox *m_jumpLimit, *m_noiseThreshold, *m_shearThreshold;
@@ -145,6 +158,14 @@ private:
     QUdpSocket m_socket;
     tactileGlove::GloveReader *m_reader = nullptr;
     QTimer m_captureRetry;
+    QPushButton *m_diagnose, *m_diagnosticFolder;
+    QLabel *m_diagnosticMessage;
+    QTimer m_diagnosticTimer;
+    QFutureWatcher<QPair<bool, QString>> m_diagnosticExport;
+    tactileGlove::GloveReader *m_tracedReader = nullptr, *m_probe = nullptr;
+    QString m_diagnosticFile;
+    qint64 m_diagnosticStart = 0;
+    bool m_finishingDiagnostic = false, m_diagnosticSaved = false;
     QString m_captureStatus;
     bool m_manageCapture = false, m_autoListen = false, m_stoppingCapture = false;
     bool m_usbRequested = false, m_offlineOnly = false;

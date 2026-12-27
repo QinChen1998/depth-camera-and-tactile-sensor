@@ -1269,6 +1269,7 @@ Projected camera-Z %8 m</source>
   </context>
   <context>
     <name>RvSessionController</name>
+    <message><source>Stop synchronized capture before selecting host-assisted depth.</source><translation>请先停止同步采集，再选择上位机辅助推理。</translation></message>
     <message><source>Unavailable in this edition.</source><translation>此版本不可用。</translation></message>
     <message><source>Benefit needs the local GPU runtime and weights on drive F.</source><translation>Benefit 需要 F 盘的本机 GPU 运行环境和权重。</translation></message>
     <message><source>Waiting for Benefit depth...</source><translation>等待 Benefit 深度图…</translation></message>
@@ -1929,8 +1930,12 @@ Projected camera-Z %8 m</source>
       <translation>复制全部原始数据</translation>
     </message>
     <message>
-      <source>Off accepts CRC-mismatched data for diagnosis. Length, ID and function checks remain active; range warnings do not alter raw values.</source>
-      <translation>关闭后允许接收 CRC 不匹配的数据用于诊断，仍检查长度、从站地址和功能码；越界提示不会更改原始值。</translation>
+      <source>The SDK always verifies the CRC. Corrupt replies are counted and discarded.</source>
+      <translation>SDK 始终校验 CRC。校验失败的回包会计入错误统计并丢弃。</translation>
+    </message>
+    <message>
+      <source>Zero failed. Wait for a valid reading and try again.</source>
+      <translation>置零失败，请等待读数有效后重试。</translation>
     </message>
     <message>
       <source>Connection settings</source>
@@ -2195,8 +2200,8 @@ Projected camera-Z %8 m</source>
       <translation>各测点原始值 / delta · counts（保持）</translation>
     </message>
     <message>
-      <source>Use the latest CRC-valid values, or the previous values held in the table after a CRC error. Without valid data, the zero point stays unchanged.</source>
-      <translation>使用最新 CRC 校验通过的数据；CRC 失败时使用列表保持的上一帧。尚无有效数据时，零点保持不变。</translation>
+      <source>Use the latest valid SDK reading as the software zero. Invalid or out-of-range readings cannot be used.</source>
+      <translation>使用 SDK 最近一次有效读数设置软件零点。无效或超量程的读数无法置零。</translation>
     </message>
     <message>
       <source>Held: %1</source>
@@ -2340,6 +2345,11 @@ After reconnecting power, click 'Connect selected module' using the new values.<
 </context>
   <context>
     <name>RvDeviceManagerDialog</name>
+    <message><source>Connect by product S/N</source><translation>按整机 S/N 连接</translation></message>
+    <message><source>Camera</source><translation>相机</translation></message>
+    <message><source>Checking connected cameras…</source><translation>正在核验已连接的相机…</translation></message>
+    <message><source>Could not scan cameras. Check the USB connection and try again.</source><translation>无法枚举相机，请检查 USB 连接后重试。</translation></message>
+    <message><source>No verified, idle camera with a product S/N was found. Use Connect via USB for cameras that require registration.</source><translation>未找到已核验且空闲的整机 S/N 相机。需要登记的设备请使用“USB 一键连接”。</translation></message>
     <message><source>2026-11-09 calibration / F=6 (automatic)</source><translation>2026-11-09 标定 / F=6（自动应用）</translation></message>
     <message>
       <source>Read automatically when connecting</source>
@@ -3902,6 +3912,7 @@ SSH 指纹：%2
   </context>
 <context>
     <name>DepthSdkClient</name>
+    <message><source>Synchronized capture failed. Check the 66 ms period. The next start will use independent streams.</source><translation>同步采集失败。请检查测距周期是否为 66 毫秒。下次启动将使用独立流。</translation></message>
     <message><source>Starting capture...</source><translation>正在开始采集…</translation></message>
     <message><source>Stopping capture...</source><translation>正在停止采集…</translation></message>
     <message><source>Capture stopped</source><translation>采集已停止</translation></message>
@@ -3918,6 +3929,32 @@ SSH 指纹：%2
 </context>
   <context>
     <name>TactileGloveWidget</name>
+    <message><source>Open folder</source><translation>打开所在文件夹</translation></message>
+    <message><source>Finger connection issues during the check: %1.</source><translation>期间出现通信异常的指部从站为 %1。</translation></message>
+    <message><source>Offline. No USB access.</source><translation>离线模式，未访问串口。</translation></message>
+    <message><source>No frames. See report.txt.</source><translation>未收到状态帧，请查看 report.txt。</translation></message>
+    <message><source>Last frame: %1/13 finger sensors.</source><translation>末帧指部有效 %1/13。</translation></message>
+    <message><source>Last frame: %1/13 finger sensors, %2/2 optional palm sensors.</source><translation>末帧指部有效 %1/13，掌部可选 %2/2。</translation></message>
+    <message><source>Save an 8 s USB report with port details and raw sensor data locally. No upload.</source><translation>采集 8 秒，在本地保存端口信息和传感器原始读数，不会自动上传。</translation></message>
+    <message><source>Saving diagnostics…</source><translation>正在保存诊断包…</translation></message>
+    <message><source>Save now (%1 s left)</source><translation>提前保存（剩余 %1 秒）</translation></message>
+    <message><source>Diagnose USB connection…</source><translation>诊断 USB 连接…</translation></message>
+    <message><source>Save local USB diagnostics including raw sensor readings</source><translation>保存 USB 诊断包（含传感器原始读数）</translation></message>
+    <message><source>Diagnostic archive (*.zip)</source><translation>诊断压缩包 (*.zip)</translation></message>
+    <message><source>Checking the current USB session. Recording continues.</source><translation>正在检查当前连接，不中断采集和录制。</translation></message>
+    <message><source>Checking each USB channel. Temporary ports close automatically.</source><translation>正在逐路探测，结束后自动释放临时连接。</translation></message>
+    <message><source>Cannot save USB report. %1</source><translation>无法保存诊断包。%1</translation></message>
+    <message><source>Diagnostics saved locally. %1
+%2</source><translation>诊断包已保存在本地。%1
+%2</translation></message>
+    <message><source>USB wiring</source><translation>USB 接线</translation></message>
+    <message><source>Five channels (A–E)</source><translation>五路（A–E）</translation></message>
+    <message><source>Legacy seven (A–G)</source><translation>旧七路（A–G）</translation></message>
+    <message><source>Sample rate</source><translation>采样率</translation></message>
+    <message><source>Select the wiring before connecting. A3 and E3 are optional palm sensors on five-channel boards.</source><translation>请按实物接线选择。五路板的 A3 和 E3 为可选掌部传感器。</translation></message>
+    <message><source>Target per sensor and per frame, 1–50 Hz. Readings expire after 300 ms even at low rates.</source><translation>每个传感器的轮询和整手发布目标为 1–50 Hz。低频采样时读数仍在 300 毫秒后过期。</translation></message>
+    <message><source>Not detected</source><translation>未接入</translation></message>
+    <message><source>Optional palm · A3 %1 · E3 %2</source><translation>掌部（可选） · A3 %1 · E3 %2</translation></message>
     <message><source>Connect sensor</source><translation>连接传感器</translation></message>
     <message><source>Disconnect sensor</source><translation>断开传感器</translation></message>
     <message>
@@ -4147,7 +4184,7 @@ SSH 指纹：%2
     <message><source>Choose a CSV file name.</source><translation>请选择以 .csv 结尾的文件名。</translation></message>
     <message><source>Choose a recording folder</source><translation>选择录制保存目录</translation></message>
     <message><source>Close recording</source><translation>关闭回放</translation></message>
-    <message><source>Connecting to USB channels A–G…</source><translation>正在连接 USB 通道 A–G…</translation></message>
+    <message><source>Connecting to USB %1 at %2 Hz…</source><translation>正在连接 USB %1，目标 %2 Hz…</translation></message>
     <message><source>Connection</source><translation>连接方式</translation></message>
     <message><source>Could not finish the recording. Partial data kept at %1</source><translation>未能完成录制，部分原始数据保存在 %1</translation></message>
     <message><source>Could not start recording: %1</source><translation>无法开始录制：%1</translation></message>
@@ -4194,7 +4231,7 @@ SSH 指纹：%2
     <message><source>Highlighted points · %1</source><translation>高亮测点 · %1</translation></message>
     <message><source>Offline channels: %1</source><translation>离线通道：%1</translation></message>
     <message><source>P%1 · %2</source><translation>P%1 · %2</translation></message>
-    <message><source>Require all seven USB channels</source><translation>要求七路 USB 全部在线</translation></message>
+    <message><source>Require all selected USB channels</source><translation>要求所选 USB 通道全部在线</translation></message>
     <message><source>Saturated</source><translation>量程饱和</translation></message>
     <message><source>Sudden change</source><translation>读数突变</translation></message>
     <message><source>USB %1 offline · reconnecting these channels</source><translation>USB 通道 %1 离线，正在自动重连</translation></message>
@@ -4266,6 +4303,9 @@ SSH 指纹：%2
   </context>
   <context>
     <name>Motion::SpatialView</name>
+    <message><source>Waiting for a matched 48 × 32 ToF and RGB group.</source><translation>正在等待配对的 48 × 32 ToF 和 RGB 图像。</translation></message>
+    <message><source>%1 / 1536 cells · %2 · SYN1 span %3 ms · %4</source><translation>%1 / 1536 个测点 · %2 · SYN1 跨度 %3 ms · %4</translation></message>
+    <message><source>Pick two dots to freeze and measure. RGB uses the SDK reference projection and SYN1 group.</source><translation>点击第一点冻结画面，点击第二点测距。RGB 叠加采用 SDK 参考投影和 SYN1 同组数据。</translation></message>
     <message>
         <source>Unknown ToF mount. Confirm the hardware orientation before projecting onto RGB.</source>
         <translation>尚未确认 ToF 安装角度，请先核对硬件方向再叠加到 RGB 图像。</translation>
@@ -4298,6 +4338,15 @@ SSH 指纹：%2
   </context>
   <context>
     <name>Motion::Window</name>
+    <message><source>Independent streams</source><translation>独立流</translation></message>
+    <message><source>Sync · RGB 15 Hz</source><translation>三路同步 · RGB 15 Hz</translation></message>
+    <message><source>Sync · RGB 30 Hz</source><translation>三路同步 · RGB 30 Hz</translation></message>
+    <message><source>Applies at the next start of native depth. Sync requires a 66 ms ranging period and compatible camera firmware.</source><translation>下次启动原生深度采集时生效。三路同步需要相机固件支持，测距周期须为 66 毫秒。</translation></message>
+    <message><source> · Waiting for sync lock…</source><translation> · 等待同步锁定…</translation></message>
+    <message><source> · Sync %1 Hz · span %2 ms · bound %3 ms · warning %4</source><translation> · 同步 %1 Hz · 跨度 %2 ms · 上界 %3 ms · 告警 %4</translation></message>
+    <message><source> · Sync unavailable. Using independent streams.</source><translation> · 当前同步模式不可用，已使用独立流。</translation></message>
+    <message><source> · Host-assisted depth uses independent streams.</source><translation> · 上位机辅助推理使用独立流。</translation></message>
+    <message><source>SYN1 uses board timestamps. Only explicitly paired RGB frames share a ToF frame and IMU sample.</source><translation>SYN1 采用板端时间戳。只有已配对的 RGB 帧才有对应的 ToF 帧和 IMU 样本。</translation></message>
     <message><source>Visual-inertial SLAM</source><translation>视觉惯性 SLAM</translation></message>
     <message><source>Analysis lab</source><translation>离线分析（实验）</translation></message>
     <message><source>Previous ToF</source><translation>上一帧 ToF</translation></message>
@@ -4315,7 +4364,7 @@ SSH 指纹：%2
     <message><source>Playback complete.</source><translation>回放结束。</translation></message>
     <message><source>Start shared imaging to receive the sensor streams.</source><translation>请启动共享成像以接收传感器数据。</translation></message>
     <message><source>Checking IMU support for this camera and mode…</source><translation>正在检查当前相机和档位是否支持 IMU…</translation></message>
-    <message><source>IMU is off. Stop imaging to enable it.</source><translation>IMU 已关闭。停止成像后可开启。</translation></message>
+    <message><source>IMU is off. Enable it and restart imaging.</source><translation>IMU 已关闭。勾选启用后，请重新启动成像。</translation></message>
     <message><source>This mode or camera service does not provide IMU. RGB and ToF remain available.</source><translation>当前档位或相机服务不提供 IMU，仍可使用 RGB 和 ToF。</translation></message>
     <message><source>IMU unavailable. Check the camera service or restart imaging with IMU off.</source><translation>IMU 不可用。请检查相机服务，或关闭 IMU 后重新启动成像。</translation></message>
     <message><source>Waiting for IMU samples…</source><translation>等待 IMU 样本…</translation></message>
@@ -4332,7 +4381,7 @@ SSH 指纹：%2
     <message><source>Orientation and level</source><translation>姿态与水平仪</translation></message>
     <message><source>Spatial measurements</source><translation>空间测量</translation></message>
     <message><source>Three-stream recording</source><translation>三路录制</translation></message>
-    <message><source>Enable IMU on start</source><translation>启动时启用 IMU</translation></message>
+    <message><source>Enable IMU on next start</source><translation>下次启动成像时启用 IMU</translation></message>
     <message><source>Offline demo</source><translation>离线演示</translation></message>
     <message><source>Open recording…</source><translation>打开录制…</translation></message>
     <message><source>Zero yaw</source><translation>偏航归零</translation></message>

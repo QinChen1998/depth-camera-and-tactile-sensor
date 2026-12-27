@@ -229,6 +229,7 @@ void SpatialView::describe() {
             ?tr("This 0° ToF mount needs a matching RGB calibration. The reference is for 90°.")
             :!m_session->info().referenceProjectionAllowed()
             ?tr("Unknown ToF mount. Confirm the hardware orientation before projecting onto RGB.")
+            :m_session->info().syncRgbHz?tr("Waiting for a matched 48 × 32 ToF and RGB group.")
             :tr("Requires 48 × 32 ToF and RGB within 120 ms of host arrival."));
         m_measurement->setText(tr("The reference projection requires verification on each camera."));
         m_target->clear();
@@ -236,10 +237,15 @@ void SpatialView::describe() {
     }
     const auto plane=m_plane.valid()?tr("Plane %1 cells · RMS %2 mm").arg(m_plane.inliers).arg(1000.*m_plane.rms,0,'f',1)
                                       :tr("No support plane");
-    m_quality->setText(tr("%1 / 1536 cells · %2 · arrival difference %3 ms · %4")
+    if (m_depth.syncRgbHz)
+        m_quality->setText(tr("%1 / 1536 cells · %2 · SYN1 span %3 ms · %4")
+            .arg(m_buffer->count()).arg(plane).arg(m_depth.sync["span_ns"].toDouble()/1.e6,0,'f',2).arg(level));
+    else m_quality->setText(tr("%1 / 1536 cells · %2 · arrival difference %3 ms · %4")
         .arg(m_buffer->count()).arg(plane).arg(std::abs(m_depth.arrivalNs-m_video.arrivalNs)/1.e6,0,'f',1).arg(level));
     if (m_selected.isEmpty())
-        m_measurement->setText(tr("Pick two dots to freeze and measure. RGB uses the SDK reference projection and host arrival times."));
+        m_measurement->setText(m_depth.syncRgbHz
+            ?tr("Pick two dots to freeze and measure. RGB uses the SDK reference projection and SYN1 group.")
+            :tr("Pick two dots to freeze and measure. RGB uses the SDK reference projection and host arrival times."));
     else {
         const auto &p=m_points[m_selected.back()];
         float range=0;

@@ -12,6 +12,7 @@ public:
     ~TactileGloveModule() override;
     QList<Panel> panels() const override;
     void retranslate() override;
+    static bool appendEditionInfo(QJsonObject &info);
     static int runStandalone(QApplication &app, bool offline, const QStringList &arguments);
     static std::unique_ptr<ContactTimeline> createContactReader();
 

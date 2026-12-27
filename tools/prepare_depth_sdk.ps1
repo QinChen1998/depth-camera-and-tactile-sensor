@@ -17,21 +17,25 @@ if ($prepareLocalCopy) {
     if (!(Test-Path -LiteralPath (Join-Path $inputRoot 'sdk-manifest.json') -PathType Leaf)) {
         throw "Set DCTS_DEPTH_SDK_DIR to the unpacked Windows $package package."
     }
-    if ((Split-Path $SdkRoot -Leaf) -ne $package) {
+    if ((Split-Path $SdkRoot -Leaf) -notin "$package-Base-Windows-x64","$package-IMU-Windows-x64") {
         throw "A local SDK preparation root must end in $package."
     }
 }
 $inputManifest = Join-Path $inputRoot 'sdk-manifest.json'
 $manifestHash = (Get-FileHash -LiteralPath $inputManifest -Algorithm SHA256).Hash
-if ($manifestHash -ne $pin.ManifestSha256) {
+if ($manifestHash -notin $pin.Manifests.Values) {
     throw "The unpacked Windows depth SDK manifest does not match $package."
 }
 
 $manifest = Get-Content -LiteralPath $inputManifest -Raw -Encoding UTF8 | ConvertFrom-Json
+$streams = if ($manifest.edition -ceq 'Base') { 'RGB,ToF' } else { 'RGB,ToF,IMU' }
+if ($prepareLocalCopy -and (Split-Path $SdkRoot -Leaf) -cne "$package-$($manifest.edition)-Windows-x64") {
+    throw "Use a matching local SDK cache directory for $($manifest.edition)."
+}
 if ($manifest.sdk_version -cne $pin.Version -or $manifest.abi_version -ne $pin.Abi -or
-    $manifest.edition -cne $pin.Edition -or $manifest.platform -cne 'windows-x64' -or
-    $manifest.exported_functions -ne $pin.Exports -or ($manifest.streams -join ',') -cne 'RGB,ToF,IMU') {
-    throw "Expected the Windows x64 IMU package $package, ABI v$($pin.Abi)."
+    $manifestHash -ne $pin.Manifests[$manifest.edition] -or $manifest.platform -cne 'windows-x64' -or
+    $manifest.exported_functions -ne $pin.Exports -or ($manifest.streams -join ',') -cne $streams) {
+    throw "Expected the Windows x64 Base or IMU package $package, ABI v$($pin.Abi)."
 }
 $ffmpegFiles = $pin.Decoders
 $appFiles = @('CxwlDepthSdk.dll') + $ffmpegFiles

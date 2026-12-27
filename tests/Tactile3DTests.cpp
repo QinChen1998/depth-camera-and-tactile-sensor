@@ -63,8 +63,7 @@ bool rawPointPicking(TactileVisualizationWidget &widget,QTextStream &out,bool ex
             if(!found)return false;
         }
         clickPoint(*view,probe);
-        const auto raw=frame.fingers[widget.selectedFinger()].modules[0].points[i].force;
-        const auto expected=widget.curveForce(raw,i);
+        const tactile::Force expected{point["fx"].toDouble(),point["fy"].toDouble(),point["fz"].toDouble()};
         bool okay=view->inspectedPoint()==i&&widget.selectedPoint()==i&&table->currentRow()==i
             &&table->selectionModel()->isRowSelected(i,QModelIndex())
             &&tactile::sameForce(widget.chartForce(),expected)&&tactile::sameForce(widget.selectedForce(),resultant)

@@ -11,6 +11,7 @@ using namespace tactileGlove;
 
 TactileGloveWidget::~TactileGloveWidget()
 {
+    stopDiagnostics();
     m_export.cancel();
     m_export.waitForFinished();
     if (m_reader) {
@@ -52,23 +53,32 @@ void TactileGloveWidget::closeLivePanel()
 
 void TactileGloveWidget::startCapture()
 {
-    if (!m_usbRequested || m_reader || m_offlineOnly || qEnvironmentVariable("RV_TEST_OFFLINE_ONLY") == "1")
+    if (!m_usbRequested || m_reader || m_probe || m_offlineOnly || qEnvironmentVariable("RV_TEST_OFFLINE_ONLY") == "1")
         return;
-    m_captureStatus = tr("Connecting to USB channels A–G…");
+    m_captureStatus = tr("Connecting to USB %1 at %2 Hz…").arg(m_wiring->currentIndex() ? "A–G" : "A–E").arg(m_usbRate->value());
+    attachCaptureReader(new GloveReader(m_clock, this, {}, m_strictUsb->isChecked(),
+                                         m_wiring->currentData().toUInt(), m_usbRate->value()));
+}
+
+void TactileGloveWidget::attachCaptureReader(GloveReader *reader)
+{
     m_stream.health.configure(m_mapping);
-    auto *reader = new GloveReader(m_clock, this, {}, m_strictUsb->isChecked());
     m_reader = reader;
     connect(reader, &GloveReader::framesReady, this, &TactileGloveWidget::drainUsb, Qt::QueuedConnection);
     connect(reader, &QThread::finished, this, [this, reader] {
         reader->deleteLater();
         if (m_reader != reader) return;
         if (!m_stoppingCapture) drainUsb();
+        if (m_tracedReader == reader) readerFinishedDiagnostics(reader);
         m_reader = nullptr;
         const bool stopped = m_stoppingCapture;
         m_stoppingCapture = false;
-        if (!m_usbRequested) return;
+        if (!m_usbRequested) {
+            inputControls(); // Re-enable diagnostics once the previous reader has released its ports.
+            return;
+        }
         if (stopped) {
-            // A quick reconnect waits until all seven old handles have actually been released.
+            // A quick reconnect waits until all old handles have actually been released.
             startCapture();
             return;
         }
@@ -92,7 +102,7 @@ void TactileGloveWidget::startCapture()
             m_captureStatus = tr("Glove SDK error: %1").arg(detail);
             break;
         }
-        m_captureRetry.start(3000);
+        if (!m_probe) m_captureRetry.start(3000);
         publish();
     }, Qt::QueuedConnection);
     reader->start();

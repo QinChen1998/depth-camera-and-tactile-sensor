@@ -1,1 +1,6 @@
 1 ICON "assets\\cx.ico"
+
+#ifdef DCTS_GLOVE_MAPS
+// The two pinned hands have identical P/I geometry. Slot and axis maps are hand-specific.
+101 RCDATA "left-standard.json"
+#endif

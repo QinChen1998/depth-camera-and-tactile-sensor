@@ -1,6 +1,35 @@
-# Windows SDK 同步及接口整理
+# 工作台 Windows x64 SDK 依赖
 
-## Windows SDK 3.3.0 IMU
+工作台按编译的设备模块选择 SDK。环境变量指向含 `sdk-manifest.json` 的解包根目录。没有设置环境变量时，从 `x64/sdk-dependencies/` 下的对应缓存读取。设置路径和构建命令见 [README](README.md#开发)。
+
+| 模块 | 版本与 ABI | 环境变量 | 缓存目录 |
+| --- | --- | --- | --- |
+| 触觉手套，仅正常版 | 2.4.0，ABI 2 | `DCTS_GLOVE_SDK_DIR` | `Cxwl-Touch-Glove-SDK-v2.4.0-windows-x64` |
+| 磁触觉传感器 | 1.1.1，ABI 1 | `DCTS_TACTILE_SDK_DIR` | `Cxwl-Tactile-Sensor-SDK-v1.1.1-windows-x64` |
+| 深度相机 | 3.4.0，ABI 3 | `DCTS_DEPTH_SDK_DIR` | `CXWL-Depth-SDK-3.4.0-Base-Windows-x64` 或 `CXWL-Depth-SDK-3.4.0-IMU-Windows-x64` |
+
+## 触觉设备
+
+[固定清单](tools/touch_sdk.psd1) 和 [准备脚本](tools/prepare_touch_sdk.ps1) 验证各自的 SDK 版本、ABI、清单和所用文件，部署运行库及第三方声明。可用 `--edition-info` 检查当前程序的模块、SDK 版本和 ABI。更换 SDK 时同时核实下列边界。
+
+- 手套通过 SDK 枚举、USB 采集、TGLV 解码、样本跟踪及健康检查。SDK 的安装点表和标准插值表决定区域点位与权重。工作台保留手别绑定、表面渲染、显示置零和 UDP 来源管理。A3、E3 掌部可在原始快照和诊断中查看，当前 SDK 没有对应的手形安装点，三维界面不推算其位置。离线工具使用同版本 Python 包。
+- 磁触觉通过 SDK 独占串口，识别 F、G、S 型，执行 CRC、采集、置零、配置及显示点计算。Qt 仅辅助识别串口设备信息。配置使用 SDK 支持的十进制 18013 寄存器和 1 至 127 的目标 ID。旧设备若只接受 0x466F，或存储的 ID 仍为 0 且要单改波特率，需要先解决 SDK 支持或设备 ID 问题。诊断只能显示 SDK 提供的最近一次收发。
+
+## 深度相机 3.4.0
+
+[固定清单](tools/depth_sdk.psd1) 与 [准备脚本](tools/prepare_depth_sdk.ps1) 分别校验基础版和 IMU 适配版的清单、流声明、ABI、59 个导出函数的数量和使用文件的摘要。两包提供相同的 C 头文件、导入库和运行库。两份缓存均存在时，正常版优先使用 IMU 包，客户版优先使用基础包。已连接设备在当前档位上报告的能力决定是否开放正常版 IMU 操作。详见 [相机与三流录制](docs/MOTION_RGBD.md)。
+
+| 校验对象 | SHA-256 |
+| --- | --- |
+| `CXWL-Depth-SDK-3.4.0-Base-Windows-x64.zip` | `97f04704cfe74a2bfd4728d04e418bc95fd514c1717cf65a7a9822fec559b122` |
+| `CXWL-Depth-SDK-3.4.0-IMU-Windows-x64.zip` | `58ee5f116d5ba4a87e97b4913d3dc0ea9f8807d2b19ed9de8629c427f210b857` |
+| 两包的 `SDK/bin/CxwlDepthSdk.dll` | `b1a0d57beca7faa5ba8776e72ca7ad740c57a22c422c4a55a080503b687cc228` |
+
+参考外参 `assets/camera/tof_to_rgb_sdk330.json` 与 3.4.0 的 `Example/cpp/RgbdOverlay/parameters/tof_to_rgb.json` 相同，仅适用于对应的 90° 装配。更换 SDK 时核对 [离线专项与实机验证](docs/TESTING.md) 和 [按模块安装](docs/MODULAR_INSTALLATION.md)，分别记录硬件能力、档位、时间连续性以及安装增减结果。
+
+## 历史交接记录 · Windows SDK 3.3.0 IMU
+
+以下仅供旧版本复现。
 
 正常版和客户版共用[官方 v3.3.0](https://github.com/QinChen1998/Cxwl-Depth-Camera-SDK/releases/tag/v3.3.0) 的 Windows x64 IMU 包和 ABI v3。仅正常版启用 IMU 工具。编译使用 `SDK/include` 和 `SDK/lib`，部署使用清单中列出的 DLL、解码器、网络与 TLS 插件和许可。安装载荷核对应用程序目录与 `cxwl-depth-sdk` 目录中的两份解码器。
 
@@ -17,7 +46,7 @@
 
 ## 历史交接记录 · Windows SDK 3.2.0
 
-以下保留旧分支的依赖来源和复现命令，仅用于追溯。在现行工程使用上方的 3.3.0 清单。
+以下保留旧分支的依赖来源和复现命令，仅用于追溯。在现行工程使用上方的 3.4.0 清单。
 
 
 当时正常版和客户版共用 SDK 3.2.0（ABI v3）。本次未取得官方 3.2.0 Windows 发布包，当前采用 [SDK 源码](https://github.com/QinChen1998/Cxwl-Depth-Camera-SDK) 提交 `830100b7cecfd22178670b5d3604a7906019b6a6` 的本地构建。清单标记为 `workbench-source-build`。普通版开放 IMU 菜单，客户版保留原有入口和采集配置。

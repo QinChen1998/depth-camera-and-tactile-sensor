@@ -15,6 +15,13 @@ def associate(rec, video):
     """
     t, origin, info = clock(rec, video, {}, reference="tof")
     nearest, errors = [None]*len(video), np.full(len(video), np.inf)
+    if getattr(rec, "sync_hz", 0):
+        by_color = {rec.sync_colors[e.seq].seq: e for e in rec.events["tof"]}
+        matched = [by_color.get(v.seq) for v in video]
+        used = [abs(e.source_ns-v.source_ns)/1.e6 for v, e in zip(video, matched) if e is not None]
+        info.update(pairs=len(used), association_limit_ms=5.,
+                    pair_p95_ms=float(np.percentile(used, 95)) if used else None)
+        return matched, info
     if "reason" in info:
         info.update(pairs=0, association_limit_ms=25., pair_p95_ms=None)
         return nearest, info

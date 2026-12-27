@@ -87,12 +87,19 @@ bool GloveStream::accept(const CxgFrame &snapshot, qint64 now)
     const auto frame = mapFrame(snapshot);
     if (arrivalUs >= 0) {
         const quint32 step = frame.seq - frameSeq; // Unsigned arithmetic includes natural wrap.
-        const bool restart = frame.publishedUs > publishedUs && frame.seq <= frameSeq &&
-                             (step >= 0x80000000u || (!step && !frame.seq)) && (frame.seq < 1024 || !available(now));
+        const bool changedWiring = (palms[0].status == CXG_RESERVED) !=
+                                   (snapshot.regions[CXG_PALM_THUMB].status == CXG_RESERVED);
+        const bool restart = (changedWiring && (frame.publishedUs > publishedUs || !available(now))) ||
+                             (frame.publishedUs > publishedUs && frame.seq <= frameSeq &&
+                              (step >= 0x80000000u || (!step && !frame.seq)) && (frame.seq < 1024 || !available(now)));
+        if (changedWiring && !restart) { ++unordered; return false; }
         if (restart) {
             regions = {};
+            palms = {};
+            palmUpdateUs = {};
             m_handTared = false;
             health.reset();
+            m_samples.reset();
             ++restarts;
         } else {
             if (step == 0 && frame.publishedUs == publishedUs) {
@@ -109,40 +116,51 @@ bool GloveStream::accept(const CxgFrame &snapshot, qint64 now)
         expire(now);
     }
     health.observe(snapshot);
+    for (size_t i = 0; i < palms.size(); ++i) {
+        const auto &next = snapshot.regions[i ? CXG_PALM_LITTLE : CXG_PALM_THUMB];
+        if (!packets || next.sample_seq != palms[i].sample_seq || palms[i].status != CXG_VALID)
+            palmUpdateUs[i] = frame.publishedUs;
+        palms[i] = next;
+    }
     ++packets;
     frameSeq = frame.seq;
     publishedUs = frame.publishedUs;
     arrivalUs = now;
-    for (int i = 0; i < GloveRegions; ++i) {
+    for (int pos = 0; pos < GloveRegions; ++pos) {
+        const int i = SdkToRegion[pos];
         auto &state = regions[i];
         const auto &v = frame.positions[i];
         const auto &last = state.last;
         const quint32 step = v.seq - last.seq;
-        // Compare only valid samples, as in SDK 2 SampleTracker. A fault can carry
-        // cached bytes or an unseen sequence, but must never advance the valid cursor.
-        const bool valid = v.status == CXG_VALID && v.count == WireSlots;
+        // The SDK tracks valid observations. Discard the proposed cursor on a
+        // reordered or inconsistent UDP packet (outside SampleTracker's scope).
+        using cxwl::glove::SampleUpdate;
+        auto proposed = m_samples;
+        const auto update = proposed.observe(snapshot.regions[pos]);
+        const bool valid = update != SampleUpdate::unavailable;
         const bool changedWithoutAdvance = valid && last.count && !step &&
             !std::equal(v.raw.begin(), v.raw.end(), last.raw.begin(), [](const auto &a, const auto &b) {
                 return a.x == b.x && a.y == b.y && a.z == b.z;
             });
         state.orderingError = valid && last.count && (step >= 0x80000000u || changedWithoutAdvance);
+        if (!state.orderingError) m_samples = proposed;
         if (!valid || state.orderingError) {
             if (state.orderingError) ++state.rejected;
             state.last.status = v.status;
             state.currentValid = false;
             state.breakNext = true;
             if (!m_handTared && !state.recordedZero) state.zero.reset();
-        } else if (last.count && !step) {
+        } else if (update == SampleUpdate::held) {
             ++state.reused;
             state.last.status = v.status;
         } else {
             const auto interval = publishedUs - state.lastUpdateUs;
-            if (!last.count) {
+            if (update == SampleUpdate::first) {
                 state.firstUs = publishedUs;
             } else {
                 state.advances += step;
                 state.skipped += step - 1;
-                if (step == 1 && interval && state.currentValid) {
+                if (update == SampleUpdate::next && interval && state.currentValid) {
                     state.intervalsUs.push_back(interval);
                     if (state.intervalsUs.size() > 1024) state.intervalsUs.pop_front();
                 }

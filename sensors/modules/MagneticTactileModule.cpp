@@ -10,7 +10,18 @@
 #include <cstddef>
 #endif
 
+#include <CxwlTactile.h>
+#include <QJsonObject>
+
 namespace Workbench {
+bool MagneticTactileModule::appendEditionInfo(QJsonObject &info)
+{
+    if (!tactile::sdkCompatible()) return false;
+    info["tactile_sdk_version"] = QString::fromLatin1(Cxt_Version());
+    info["tactile_sdk_abi"] = int(Cxt_AbiVersion());
+    return true;
+}
+
 MagneticTactileModule::MagneticTactileModule(QMainWindow &window)
     : WorkspaceModule(window)
     , m_dock(new TactileDockWidget(&window))

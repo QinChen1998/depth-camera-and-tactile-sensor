@@ -255,16 +255,17 @@ void TactileGloveWidget::updateRecordingControls()
     m_captureRecord->setVisible(source() == Source::Sdk && !playback && !m_offlineOnly);
     m_openRecording->setVisible(!recording);
     m_captureExport->setVisible(!recording && !m_recordingPath.isEmpty());
-    m_device->setEnabled(!recording);
-    m_transport->setEnabled(!recording);
+    const bool configurable = !recording && !m_tracedReader;
+    m_device->setEnabled(configurable);
+    m_transport->setEnabled(configurable);
     m_captureRecord->setText(recording ? tr("Stop recording") : tr("Record"));
     m_openRecording->setText(tr("Open recording…"));
     m_captureExport->setText(tr("Export CSV…"));
     m_captureRecord->setEnabled(recording ||
         (live && !playback && m_binding->currentIndex() && m_stream.available(streamNow()) && !m_mapping.version.isEmpty()));
-    m_openRecording->setEnabled(!recording);
+    m_openRecording->setEnabled(configurable);
     m_captureExport->setEnabled(!recording && !m_export.isRunning() && !m_recordingPath.isEmpty());
-    m_binding->setEnabled(!recording && (!playback || !m_replay.context()));
+    m_binding->setEnabled(configurable && (!playback || !m_replay.context()));
     if (recording) {
         m_tare->setEnabled(false);
         m_tareHand->setEnabled(false);

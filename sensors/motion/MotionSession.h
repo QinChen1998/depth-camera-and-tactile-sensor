@@ -20,6 +20,8 @@ public:
     void setStatus(const CxwlDepthMotionStatus &status);
     void setDeviceCapabilities(const CxwlDepthDeviceCapabilities &caps);
     const CxwlDepthDeviceCapabilities &deviceCapabilities() const { return m_deviceCaps; }
+    void clearDeviceCapabilities();
+    bool hasImu(uint32_t mode) const;
     void clearCapture(const QString &fault={});
     bool push(Packet p);
     const Pose &pose() const { return m_attitude.latest(); }

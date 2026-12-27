@@ -35,6 +35,8 @@ private:
     void startRecording();
     void finishRecording();
     void acceptNative(const RvTofFrame &frame);
+    void acceptSynchronized(const QByteArray &depth, const QJsonObject &metadata);
+    void submitNative(const QByteArray &samples, const QJsonObject &metadata);
     void acceptAssist(const QByteArray &depth, const QJsonObject &metadata);
     void submitRv(DepthMeasurement::Frame frame);
     void checkRvSession();

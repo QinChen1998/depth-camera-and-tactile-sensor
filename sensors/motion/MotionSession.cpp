@@ -10,6 +10,12 @@ constexpr qint64 ImageLifetimeNs=500000000;
 bool recent(qint64 now, qint64 arrival, qint64 lifetime) {
     return arrival>0 && now>=arrival && now-arrival<lifetime;
 }
+bool supportsImu(const CxwlDepthDeviceCapabilities &c, uint32_t mode) {
+    // Both SDK distributions use the same runtime. Check the current sources
+    // and intersect the two mode masks before offering any live IMU tools.
+    return c.size>=sizeof(c) && c.rgb_count && c.tof_count && c.imu_count==1
+        && mode>=1 && mode<=6 && (c.depth_modes & c.imu_modes & (1u<<(mode-1)));
+}
 QString settingName(const QString &id) {
     return "motion/chipToOptical/" + QString::fromLatin1(
         QCryptographicHash::hash(id.toUtf8(), QCryptographicHash::Sha256).toHex());
@@ -68,13 +74,25 @@ void Session::clearCalibration() {
 void Session::zeroHeading() { if (!m_recorder.open()) { m_attitude.zeroHeading(); m_dirty=true; } }
 
 void Session::setDeviceCapabilities(const CxwlDepthDeviceCapabilities &caps) {
-    if (m_source!=Source::Camera || caps.size<sizeof(caps)) return;
+    if (m_source!=Source::Camera) return;
+    if (caps.size<sizeof(caps)) { clearDeviceCapabilities(); return; }
+    if (hasImu(m_info.mode) && !supportsImu(caps,m_info.mode)) clearCapture();
     // A late capability reply can invalidate even an already frozen RGB overlay.
     // Rebuild presentation only. The actual raw capture remains valid.
     if (m_info.tofMount!=caps.tof_mount_degrees) ++m_serial;
     m_deviceCaps=caps;
     m_info.tofMount=caps.tof_mount_degrees;
     m_dirty=true;
+}
+
+void Session::clearDeviceCapabilities() {
+    // A lost status snapshot can precede the SDK's stream-cleared event.
+    // Invalidate frozen views and interrupt the recording before the UI hides.
+    if (m_deviceCaps.size) clearCapture();
+}
+
+bool Session::hasImu(uint32_t mode) const {
+    return supportsImu(m_deviceCaps,mode);
 }
 
 void Session::setStatus(const CxwlDepthMotionStatus &status) {
@@ -101,7 +119,7 @@ void Session::clearCapture(const QString &fault) {
     m_deviceCaps={};
     m_info.tofMount=CXWL_TOF_MOUNT_UNKNOWN;
     m_info.generation.clear();
-    m_info.epoch=0; m_info.mode=0;
+    m_info.epoch=0; m_info.mode=0; m_info.syncRgbHz=0;
     if (m_link==Link::Receiving) setLink(Link::Starting);
 }
 
@@ -116,7 +134,7 @@ bool Session::push(Packet p) {
             if (p.sessionEpoch<=m_info.epoch) return false;
             clearCapture();
         }
-        m_info.generation=p.generation; m_info.epoch=p.sessionEpoch; m_info.mode=p.mode;
+        m_info.generation=p.generation; m_info.epoch=p.sessionEpoch; m_info.mode=p.mode; m_info.syncRgbHz=p.syncRgbHz;
     }
     if (p.stream==Stream::Imu) {
         if (p.sequence<=m_lastSample || p.sourceNs<=m_latestFifo) return false;
@@ -134,7 +152,10 @@ bool Session::push(Packet p) {
         advanceTime(p.arrivalNs);
         last=p;
         if (p.stream==Stream::Tof) m_pairedVideo={};
-        if (m_video.sequence && m_depth.sequence) {
+        if (p.syncRgbHz) {
+            // An intermediate color must never replace the group's matched image.
+            if (m_depth.pairedWith(m_video)) m_pairedVideo=m_video;
+        } else if (m_video.sequence && m_depth.sequence) {
             const auto delta=std::abs(m_video.arrivalNs-m_depth.arrivalNs);
             if (delta<=120000000 && (!m_pairedVideo.sequence || delta<std::abs(m_pairedVideo.arrivalNs-m_depth.arrivalNs)))
                 m_pairedVideo=m_video;
@@ -173,7 +194,9 @@ bool Session::imuFresh() const {
     return recent(clockNs(),m_imuArrival,ImuLifetimeNs);
 }
 bool Session::tripleReady() const {
-    return m_source!=Source::Playback && imuFresh() && imagesFresh();
+    return m_source!=Source::Playback && imuFresh() && imagesFresh()
+        && (m_source!=Source::Camera || hasImu(m_info.mode))
+        && (!m_info.syncRgbHz || m_depth.pairedWith(m_pairedVideo));
 }
 bool Session::imagesFresh() const {
     const auto now=clockNs();

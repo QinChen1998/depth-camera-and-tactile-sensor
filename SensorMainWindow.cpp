@@ -1,9 +1,13 @@
 #include "SensorMainWindow.h"
 #include "LanguageManager.h"
 #include "RenderingSettings.h"
+#if DCTS_HAS_CAMERA
 #include "sensors/modules/DepthCameraModule.h"
+#endif
+#if DCTS_HAS_MAGNETIC
 #include "sensors/modules/MagneticTactileModule.h"
-#ifndef DCTS_CUSTOMER_BUILD
+#endif
+#if DCTS_HAS_GLOVE
 #include "sensors/modules/TactileGloveModule.h"
 #endif
 
@@ -22,7 +26,9 @@ using namespace Workbench;
 
 bool SensorMainWindow::nativeEvent(const QByteArray &eventType, void *message, qintptr *result)
 {
+#if DCTS_HAS_MAGNETIC
     if (m_magnetic && !m_closing) m_magnetic->handlePortEvent(eventType, message);
+#endif
     return QMainWindow::nativeEvent(eventType, message, result);
 }
 
@@ -39,22 +45,28 @@ std::unique_ptr<SensorMainWindow> SensorMainWindow::createForModules(LanguageMan
 
 void SensorMainWindow::createModules(Devices devices)
 {
+#if DCTS_HAS_MAGNETIC
     if (devices.testFlag(Device::MagneticTactile)) {
         auto magnetic = std::make_unique<MagneticTactileModule>(*this);
         m_magnetic = magnetic.get();
         m_modules.push_back(std::move(magnetic));
     }
+#endif
     // Keep keyboard focus order (magnetic, camera, glove) independent of
     // the View menu order (magnetic, glove, camera).
+#if DCTS_HAS_CAMERA
     std::unique_ptr<DepthCameraModule> camera;
     if (devices.testFlag(Device::DepthCamera)) {
         camera = std::make_unique<DepthCameraModule>(*this, contactFactoryFor(devices));
         m_camera = camera.get();
     }
-#ifndef DCTS_CUSTOMER_BUILD
+#endif
+#if DCTS_HAS_GLOVE
     if (devices.testFlag(Device::TactileGlove)) m_modules.push_back(std::make_unique<TactileGloveModule>(*this));
 #endif
+#if DCTS_HAS_CAMERA
     if (camera) m_modules.push_back(std::move(camera));
+#endif
     for (const auto &module : m_modules)
         m_panels.append(module->panels());
     for (const auto &panel : m_panels)
@@ -72,7 +84,7 @@ SensorMainWindow::SensorMainWindow(LanguageManager *language, Devices devices, Q
     center->setMaximumSize(0, 0);
     setCentralWidget(center);
     // Existing installations keep using workspace/{geometry,state,presets}.
-    if (devices != availableDevices()) m_workspace += QStringLiteral("modules/%1/").arg(devices.toInt());
+    if (devices.toInt() != DCTS_EDITION_MASK) m_workspace += QStringLiteral("modules/%1/").arg(devices.toInt());
     createModules(devices);
 
     m_file = menuBar()->addMenu(QString());
@@ -178,22 +190,38 @@ void SensorMainWindow::showAbout()
 
 RvSessionController *SensorMainWindow::session() const
 {
+#if DCTS_HAS_CAMERA
     return m_camera ? m_camera->session() : nullptr;
+#else
+    return nullptr;
+#endif
 }
 
 DepthMapWidget *SensorMainWindow::depth() const
 {
+#if DCTS_HAS_CAMERA
     return m_camera ? m_camera->depth() : nullptr;
+#else
+    return nullptr;
+#endif
 }
 
 TactileDockWidget *SensorMainWindow::tactile() const
 {
+#if DCTS_HAS_MAGNETIC
     return m_magnetic ? m_magnetic->dock() : nullptr;
+#else
+    return nullptr;
+#endif
 }
 
 void SensorMainWindow::offerUsbSetup(const QJsonObject &status)
 {
+#if DCTS_HAS_CAMERA
     if (m_camera && !m_closing) m_camera->offerUsbSetup(status);
+#else
+    Q_UNUSED(status)
+#endif
 }
 
 void SensorMainWindow::startDevices()

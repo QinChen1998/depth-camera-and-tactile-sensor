@@ -11,14 +11,25 @@ class QMainWindow;
 class QMenu;
 
 namespace Workbench {
+#ifdef DCTS_CUSTOMER_BUILD
+#define DCTS_EDITION_MASK 3
+#else
+#define DCTS_EDITION_MASK 7
+#endif
+#ifndef DCTS_MODULE_MASK
+#define DCTS_MODULE_MASK DCTS_EDITION_MASK
+#endif
+#define DCTS_HAS_CAMERA (DCTS_MODULE_MASK & 1)
+#define DCTS_HAS_MAGNETIC (DCTS_MODULE_MASK & 2)
+#define DCTS_HAS_GLOVE (DCTS_MODULE_MASK & 4)
+static_assert(DCTS_MODULE_MASK > 0 && (DCTS_MODULE_MASK & ~DCTS_EDITION_MASK) == 0);
 enum class Device { DepthCamera = 1, MagneticTactile = 2, TactileGlove = 4 };
 Q_DECLARE_FLAGS(Devices, Device)
 Q_DECLARE_OPERATORS_FOR_FLAGS(Devices)
 
 constexpr Devices availableDevices()
 {
-    constexpr auto standard = Device::DepthCamera | Device::MagneticTactile;
-    return AppEdition::Customer ? standard : standard | Device::TactileGlove;
+    return Devices::fromInt(DCTS_MODULE_MASK);
 }
 
 constexpr bool supports(Devices devices)

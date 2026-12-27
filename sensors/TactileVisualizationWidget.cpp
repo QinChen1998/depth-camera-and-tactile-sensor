@@ -38,7 +38,6 @@
 #include <QVariantAnimation>
 #include <QEnterEvent>
 #include <functional>
-#include <QSerialPortInfo>
 #include <QSpinBox>
 #include <QAbstractSpinBox>
 #include <QDoubleSpinBox>
@@ -87,7 +86,8 @@ protected:
         const qint64 end=samples.empty()?0:samples.back().timeNs;
         const int finger=m_owner->selectedFinger(), point=m_owner->selectedPoint();
         const auto rawCount=tactile::sensorLayout(finger).points.size();
-        const auto baseline=m_owner->displayBaselineForce(point);
+        const auto *baseline=m_owner->hasDisplayBaseline()?&m_owner->m_tareFrame:nullptr;
+        const int grid=m_owner->m_density->currentData().toInt();
         const double noise=m_owner->noiseDisplayThreshold();
         QVector<TactilePlotSample> plot;
         plot.reserve(qsizetype(samples.size()));
@@ -95,8 +95,7 @@ protected:
             if(m_owner->awaitingDisplayZero())break;
             const auto &raw=sample.pointForces[finger];
             if(raw.size()!=rawCount){plot.append(TactilePlotSample{});continue;}
-            const auto f=tactile::zeroSmallComponents(
-                tactile::relativeForce(m_owner->displayPointForce(raw,point),baseline),noise);
+            const auto f=tactileHistoryPoint(raw,sample.sdk.get(),finger,grid,point,baseline,noise);
             plot.append({sample.timeNs,f,sample.startsSegment,sample.bridgeFromPrevious});
         }
         paintTactileCurve(*this,plot,end,tactile::TactileHistory::WindowNs);
@@ -418,7 +417,7 @@ void TactileVisualizationWidget::receiveSerialSample(const tactile::SerialSample
             disconnectSerial();return;
         }
         m_serialSample=received;
-        if(!received.portOpen||received.verifyCrc!=m_crc->isChecked()||m_suspended) {
+        if(!received.portOpen||!received.verifyCrc||m_suspended) {
             m_liveFrame={};m_heldTableFrame={};clearHardwareDisplay();m_serialHistory.breakSegment();return;
         }
         if(received.accepted&&tactile::validateFrame(received.frame)) {
@@ -449,6 +448,16 @@ void TactileVisualizationWidget::refresh()
     tactile::SerialSample received;
     if(m_serial.takeLatest(received)) {
         receiveSerialSample(received);liveChanged=true;
+    }
+    tactile::Frame baseline;
+    QString zeroError;
+    if (m_serial.takeZeroResult(baseline, zeroError)) {
+        if (!zeroError.isEmpty()) setDeviceConfigStatus(tr("Zero failed. Wait for a valid reading and try again."));
+        else if (baseline.sessionId == m_serial.sessionId() && baseline.generation == m_serial.generation()
+                 && baseline.rangeOk && tactile::validateFrame(baseline)) {
+            m_autoZeroResult = {};
+            applyDisplayZero(baseline);
+        }
     }
     QElapsedTimer now;now.start();
     bool expired=false;
@@ -492,8 +501,9 @@ tactile::Force TactileVisualizationWidget::selectedForce() const
 tactile::Force TactileVisualizationWidget::chartForce() const
 {
     const auto view=visualFrame();
-    return view.valid?curveForce(sampleTactileDisplayPoint(view.fingers[m_finger].modules[0].points,
-        m_finger,m_density->currentData().toInt(),selectedPoint()),selectedPoint()):tactile::Force{};
+    if (!view.valid) return {};
+    return tactileDisplay(view, m_density->currentData().toInt(), hasDisplayBaseline()?&m_tareFrame:nullptr,
+                          noiseDisplayThreshold()).values.value(selectedPoint());
 }
 int TactileVisualizationWidget::displayPointCount() const {
     return tactileDisplayPointCount(m_finger,m_density->currentData().toInt());
@@ -511,7 +521,7 @@ tactile::Frame TactileVisualizationWidget::tableFrame() const
 {
     if(m_finger!=m_hardwareType)return {};
     if(m_liveFrame.valid)return m_liveFrame;
-    if(m_crc->isChecked()&&m_serialSample.portOpen&&!m_suspended
+    if(m_serialSample.portOpen&&!m_suspended
         &&m_serialSample.error==QStringLiteral("CRC mismatch"))return m_heldTableFrame;
     return {};
 }
@@ -537,6 +547,7 @@ tactile::Frame TactileVisualizationWidget::hardwareDisplayFrame(bool interpolate
     if(!interpolate||!m_arrowTransition.isValid()||!tactile::matchingBaseline(display,m_arrowFrom))return display;
     const double amount=std::clamp(double(m_arrowTransition.elapsed())/ArrowTransitionMs,0.0,1.0);
     if(amount>=1)return display;
+    display.sdk.reset(); // Temporal transition, no longer an unmodified SDK sample.
     // These rounded display-only vectors never enter raw tables, history or the rejection gate.
     for(int f=0;f<display.fingers.size();++f) {
         auto &finger=display.fingers[f];if(!finger.valid)continue;
@@ -559,15 +570,6 @@ bool TactileVisualizationWidget::hasDisplayBaseline() const
     const auto &reference=m_heldTableFrame.valid?m_heldTableFrame:m_displayFilter.last;
     return tactile::matchingBaseline(reference,m_tareFrame)&&m_tareFrame.fingers[m_finger].valid;
 }
-tactile::Force TactileVisualizationWidget::curveForce(const tactile::Force &raw,int point) const
-{
-    return tactile::zeroSmallComponents(tactile::relativeForce(raw,displayBaselineForce(point)),noiseDisplayThreshold());
-}
-tactile::Force TactileVisualizationWidget::displayBaselineForce(int point) const
-{
-    return hasDisplayBaseline()?sampleTactileDisplayPoint(m_tareFrame.fingers[m_finger].modules[0].points,
-        m_finger,m_density->currentData().toInt(),point):tactile::Force{};
-}
 double TactileVisualizationWidget::noiseDisplayThreshold() const
 {
     return m_finger==m_hardwareType&&m_noiseEnabled->isChecked()?m_noiseThreshold->value():0;
@@ -575,10 +577,17 @@ double TactileVisualizationWidget::noiseDisplayThreshold() const
 void TactileVisualizationWidget::setDisplayZero()
 {
     if(m_waitingForFirstHardwareFrame)return;
-    auto baseline=tableFrame();
-    if(m_finger==m_hardwareType&&!baseline.crcOk)baseline=m_heldTableFrame;
-    if(!tactile::validateFrame(baseline)||(m_finger==m_hardwareType&&!baseline.crcOk))return;
-    m_autoZeroResult={};applyDisplayZero(baseline);
+    if (m_serial.isRunning()) {
+        m_serial.requestZero();
+        return;
+    }
+    // A disconnected production view has no data. Offline rendering tests
+    // inject snapshots without a device session and use a local display zero.
+    if (qEnvironmentVariable("RV_TEST_OFFLINE_ONLY") != "1") return;
+    const auto baseline = tableFrame();
+    if (!baseline.crcOk || !baseline.rangeOk || !tactile::validateFrame(baseline)) return;
+    m_autoZeroResult = {};
+    applyDisplayZero(baseline);
 }
 void TactileVisualizationWidget::applyDisplayZero(const tactile::Frame &baseline)
 {
@@ -591,7 +600,6 @@ void TactileVisualizationWidget::applyDisplayZero(const tactile::Frame &baseline
 }
 void TactileVisualizationWidget::updateValues()
 {
-    m_readingsBaseline.clear();
     updateDisplayPointOptions();
     selectFrame();updateSerialStatus();
     m_adapter->publish(arrowFrame(),m_finger,false,0,&m_tareFrame,noiseDisplayThreshold());
@@ -627,26 +635,18 @@ void TactileVisualizationWidget::updateReadings()
             if(col==0)m_pointTable->item(row,col)->setText(QString("P%1").arg(row+1));
         }
     }
-    const bool tared=tactile::matchingBaseline(displayed,m_tareFrame)&&m_tareFrame.fingers[m_finger].valid;
     const int grid=m_density->currentData().toInt();
-    if(tared&&m_readingsBaseline.isEmpty()) {
-        m_readingsBaseline.reserve(rows);
-        for(int row=0;row<rows;++row)m_readingsBaseline.append(
-            sampleTactileDisplayPoint(m_tareFrame.fingers[m_finger].modules[0].points,m_finger,grid,row));
-    }
+    const auto readout=tactile::matchingBaseline(displayed,m_tareFrame)
+        ?tactileDisplay(displayed,grid,&m_tareFrame,noiseDisplayThreshold()):TactileDisplay{};
+    const bool tared=readout.values.size()==rows;
     const auto measuredCount=tactile::sensorLayout(m_finger).points.size();
     const auto measuredTip=tr("Measured point"), interpolatedTip=tr("Interpolated output point");
     const bool rangeWarning=displayed.sourceMode=="Serial"&&displayed.valid&&(!displayed.crcOk||!displayed.rangeOk||(!tableHeld&&!m_displayFilter.reason.isEmpty()));
     const QBrush background=rangeWarning?QBrush(QColor("#ffd58a")):QBrush();
     const QBrush foreground=rangeWarning?QBrush(QColor("#302000")):QBrush();
-    const double noise=noiseDisplayThreshold();
     for(int row=0;row<rows;++row) {
         m_pointTable->item(row,0)->setToolTip(row<measuredCount?measuredTip:interpolatedTip);
-        tactile::Force difference;
-        if(tared) {
-            const auto force=sampleTactileDisplayPoint(displayed.fingers[m_finger].modules[0].points,m_finger,grid,row);
-            difference=tactile::zeroSmallComponents(tactile::relativeForce(force,m_readingsBaseline[row]),noise);
-        }
+        const auto difference=readout.values.value(row);
         const double deltas[]={difference.x,difference.y,difference.z};
         for(int axis=0;axis<3;++axis) {
             const QString delta=tared?QString::number(deltas[axis],'f',0):QString("--");
@@ -745,13 +745,13 @@ void TactileVisualizationWidget::retranslate()
     tactileSettingCaption(m_noiseThreshold,tr("Noise threshold"),tr("counts"));
     const auto noiseHelp=tr("Hardware display: X/Y components at or below this absolute threshold become zero in the model, chart and list. Z always passes through, whether suppression is on or off. Tare is subtracted first. Default: 150 counts.");
     m_noiseEnabled->setToolTip(noiseHelp);m_noiseThreshold->setToolTip(noiseHelp);
-    m_tareButton->setToolTip(tr("Use the latest CRC-valid values, or the previous values held in the table after a CRC error. Without valid data, the zero point stays unchanged."));
+    m_tareButton->setToolTip(tr("Use the latest valid SDK reading as the software zero. Invalid or out-of-range readings cannot be used."));
     m_tableLabel->setText(tr("Zero-point delta per output · counts"));
     m_pointTable->setHorizontalHeaderLabels({tr("Point"),QStringLiteral("X"),QStringLiteral("Y"),QStringLiteral("Z")});
     const QFontMetrics cellMetrics(m_pointTable->font()),headerMetrics(m_pointTable->horizontalHeader()->font());
     m_pointTable->setColumnWidth(0,qMax(cellMetrics.horizontalAdvance("P136"),headerMetrics.horizontalAdvance(tr("Point")))+18);
     m_pointTable->setToolTip(tr("Only the difference from the zero baseline is shown. X/Y follow the noise threshold; Z is never noise-suppressed. -- means no valid zero baseline or data. Added points use surface interpolation."));
-    m_crc->setToolTip(tr("Off accepts CRC-mismatched data for diagnosis. Length, ID and function checks remain active; range warnings do not alter raw values."));
+    m_crc->setToolTip(tr("The SDK always verifies the CRC. Corrupt replies are counted and discarded."));
     tactileSettingCaption(m_density,tr("Display method"));
     updateDisplayPointOptions();
     m_density->setItemData(0,tr("Measured points"),Qt::ToolTipRole);
@@ -815,7 +815,7 @@ void TactileVisualizationWidget::createSerialControls(QVBoxLayout *root)
     m_resetView=new QPushButton;m_resetView->setObjectName("resetTactileView");m_frontView=new QPushButton;m_frontView->setObjectName("frontTactileView");
     m_tareButton=new QPushButton;m_tareButton->setObjectName("tactileTare");
     connect(m_tareButton,&QPushButton::clicked,this,&TactileVisualizationWidget::setDisplayZero);
-    m_crc=new QCheckBox;m_crc->setObjectName("tactileVerifyCrc");m_crc->setChecked(true);
+    m_crc=new QCheckBox;m_crc->setObjectName("tactileVerifyCrc");m_crc->setChecked(true);m_crc->setEnabled(false);
     for(auto *button:{m_connectionSettings,m_displaySettings,m_tareButton,m_resetView,m_frontView})
         actions->addWidget(button);
     actions->addStretch();actions->addWidget(m_crc);root->addLayout(actions);
@@ -840,16 +840,7 @@ void TactileVisualizationWidget::createSerialControls(QVBoxLayout *root)
         tactilePreferences().setValue("tactile/serial/intervalMs",value);
     });
     m_scanPorts=new QPushButton;m_scanPorts->setObjectName("tactileRefreshPorts");
-    m_availableSerialPorts=[] {
-        QStringList ports;
-        for (const auto &port : QSerialPortInfo::availablePorts()) {
-            // The glove bridge owns this WCH multi-port adapter (including its spare channel).
-            if ((port.vendorIdentifier()==0x1a86 && port.productIdentifier()==0x55d9)
-                || port.description().contains(QStringLiteral("WCH USB-SERIAL Ch "),Qt::CaseInsensitive)) continue;
-            ports.append(port.portName());
-        }
-        return ports;
-    };
+    m_availableSerialPorts=tactile::sdkSerialPorts;
     refreshSerialPorts();
     connect(m_scanPorts,&QPushButton::clicked,this,&TactileVisualizationWidget::refreshSerialPorts);
     m_portScanTimer.setInterval(1000);
@@ -891,7 +882,7 @@ void TactileVisualizationWidget::createSerialControls(QVBoxLayout *root)
     // Configuration completion is independent of paused/hidden sample refresh.
     connect(&m_configTimer,&QTimer::timeout,this,[this]{
         tactile::DeviceConfigResult result;
-        if(m_serial.takeConfigResult(result)){m_configAwaitClose=result.writeAttempted;receiveDeviceConfig(result);}
+        if(m_serial.takeConfigResult(result)){m_configAwaitClose=true;receiveDeviceConfig(result);}
         if(!m_serial.configBusy()&&(!m_configAwaitClose||!m_serial.isRunning())){m_configTimer.stop();m_configAwaitClose=false;}
         updateSerialStatus();
     });
@@ -918,7 +909,7 @@ void TactileVisualizationWidget::createSerialControls(QVBoxLayout *root)
         // A busy GUI may deliver the timeout before its 33 ms refresh. Consume
         // the worker's latest response before declaring a connection failure.
         tactile::SerialSample last;if(m_serial.takeLatest(last))receiveSerialSample(last);
-        if(!m_waitingForFirstHardwareFrame||m_autoZeroResult.started)return;
+        if(!m_waitingForFirstHardwareFrame||m_initialResponseTimer.isActive())return;
         disconnectSerial();
         m_serialSample.error=tr("No valid sensor response. Check the serial port, baud rate and device ID.");
         if(!m_serialSample.modelIdentified)
@@ -936,7 +927,6 @@ void TactileVisualizationWidget::createSerialControls(QVBoxLayout *root)
         if(!m_connectionSettings->isChecked()&&!m_autoConnectEnabled)m_portScanTimer.stop();
         updateSerialStatus();refreshSerialPorts();
     });
-    connect(m_crc,&QCheckBox::toggled,this,[this](bool on){m_serial.setVerifyCrc(on);m_displayFilter.reset();m_liveFrame={};m_heldTableFrame={};clearHardwareDisplay();m_serialHistory.clear();m_tareFrame={};m_autoZeroResult={};updateValues();});
 }
 QStringList TactileVisualizationWidget::refreshSerialPorts()
 {
@@ -1012,7 +1002,7 @@ void TactileVisualizationWidget::connectSerial(SerialAttempt attempt)
     cancelSerialRetry();
     setDeviceConfigStatus({});
     tactile::SerialSettings s;s.port=m_port->currentText().trimmed();s.baud=m_baud->currentText().toInt();s.slave=m_slave->value();s.type=m_finger;
-    s.timeoutMs=m_timeout->value();s.intervalMs=m_interval->value();s.verifyCrc=m_crc->isChecked();
+    s.timeoutMs=m_timeout->value();s.intervalMs=m_interval->value();
     if(!s.valid()){m_serialStatus->setText(tr("Invalid connection settings"));return;}
     if(attempt!=SerialAttempt::Manual)m_serialRetryPort=s.port;
     start();setSuspended(false);m_hardwareType=m_finger;m_serialSample={};m_liveFrame={};m_heldTableFrame={};m_displayFilter.reset();clearHardwareDisplay();m_tareFrame={};m_autoZeroResult={};
@@ -1074,10 +1064,13 @@ void TactileVisualizationWidget::finishInitialSerialConnection(const tactile::Se
         ||sample.frame.generation!=m_serial.generation()||sample.frame.hardwareType!=m_hardwareType
         ||sample.settings.port!=m_connectedSettings.port||sample.settings.baud!=m_connectedSettings.baud
         ||sample.settings.slave!=m_connectedSettings.slave||sample.settings.type!=m_hardwareType)return;
-    m_autoZeroResult=sample.autoZero;
-    if(m_autoZeroResult.started) {
-        m_initialResponseTimer.stop();cancelSerialRetry();
+    if(sample.autoZero.started&&!m_autoZeroResult.started) {
+        // Cxt reports a fallback zero on the next valid frame. A disconnected
+        // device after the first reading must not leave the UI waiting forever.
+        m_initialResponseTimer.start(1500+m_connectedSettings.timeoutMs);
+        cancelSerialRetry();
     }
+    m_autoZeroResult=sample.autoZero;
     if(m_autoZeroResult.phase==tactile::AutoZeroPhase::Collecting)return;
     const bool complete=m_autoZeroResult.phase==tactile::AutoZeroPhase::Complete;
     const auto &baseline=m_autoZeroResult.baseline;
@@ -1120,7 +1113,8 @@ void TactileVisualizationWidget::deviceSettingsEdited()
     }
     updateSerialStatus();
     const auto invalidTarget=tr("New device IDs must be 1-127. Address 0 is only for connecting; it cannot be written back to the sensor.");
-    if(m_serial.isRunning() && m_connectedSettings.slave!=0 && m_slave->value()==0)
+    if(m_serial.isRunning() && m_slave->value()==0 &&
+       (m_connectedSettings.slave!=0 || m_baud->currentText().toInt()!=m_connectedSettings.baud))
         setDeviceConfigStatus(invalidTarget);
     else if(m_configStatus->text()==invalidTarget)
         setDeviceConfigStatus({});
@@ -1138,7 +1132,9 @@ void TactileVisualizationWidget::writeDeviceAddress()
     const int baud=m_baud->currentText().toInt()!=m_connectedSettings.baud?m_baud->currentText().toInt():0;
     if(!m_serial.isRunning()||m_serial.stopping()||m_serial.configBusy()||m_configAwaitClose
         ||!m_serialRetryPort.isEmpty()||!m_serialSample.portOpen||(!target&&!baud))return;
-    if(m_connectedSettings.slave!=0 && m_slave->value()==0){
+    // The SDK has already resolved a public-address alias to the stored ID.
+    // Cxt_ApplyConfig cannot retain a stored zero, even for baud-only edits.
+    if(m_slave->value()==0){
         setDeviceConfigStatus(tr("New device IDs must be 1-127. Address 0 is only for connecting; it cannot be written back to the sensor."));return;
     }
     const auto addressChange=target?tr("Requested device ID: %1").arg(target)
@@ -1154,6 +1150,9 @@ void TactileVisualizationWidget::writeDeviceAddress()
 }
 void TactileVisualizationWidget::receiveDeviceConfig(const tactile::DeviceConfigResult &result)
 {
+    // The worker releases the stopped SDK session on all configuration paths.
+    m_serialSample.portOpen=false;
+    m_serialSample.accepted=false;
     if(result.writeAttempted){
         m_pendingAddress=result.requestedAddress?result.requestedAddress:result.configuredAddress;
         m_pendingBaud=result.requestedBaud?result.requestedBaud:result.originalBaud;
@@ -1186,7 +1185,6 @@ void TactileVisualizationWidget::selectFrame()
     m_frame=m_finger==m_hardwareType?m_liveFrame:tactile::Frame{};
     QString label;
     if(m_finger==m_hardwareType&&(m_frame.valid||visualFrame().valid)){label="HARDWARE";
-        if(!m_crc->isChecked())label+=" / CRC OFF";
         if(m_frame.valid&&!m_frame.crcOk)label+=" / CRC ERROR";
         if(m_frame.valid&&!m_frame.rangeOk)label+=" / RANGE WARNING";
         if(visualFrame().valid&&!m_displayFilter.reason.isEmpty())label+=" / DISPLAY HELD";
@@ -1202,7 +1200,7 @@ void TactileVisualizationWidget::updateSerialStatus()
     const bool busy=m_serial.configBusy();
     const bool changed=m_slave->value()!=m_connectedSettings.slave||m_baud->currentText().toInt()!=m_connectedSettings.baud;
     m_writeAddress->setEnabled(active&&!m_waitingForFirstHardwareFrame&&!stopping&&!busy&&!m_configAwaitClose&&m_serialRetryPort.isEmpty()&&m_serialSample.portOpen
-        &&(m_connectedSettings.slave==0||m_slave->value()>0)&&changed);
+        &&m_slave->value()>0&&changed);
     m_slave->setEnabled(!stopping&&!busy&&!m_configAwaitClose);m_baud->setEnabled(!stopping&&!busy&&!m_configAwaitClose);
     if(m_verifyingAddress&&m_serialSample.accepted&&m_serialSample.crcOk&&m_serialSample.settings.slave==m_pendingAddress
         &&m_serialSample.settings.baud==m_pendingBaud&&m_serialSample.settings.port==m_pendingPort){
@@ -1219,7 +1217,6 @@ void TactileVisualizationWidget::updateSerialStatus()
         text=tr("%1: %2").arg(sensor,tr("No current hardware data"));
     if(m_hardwareType>=0)text+=tr(" | %1 ID %2 | RX accepted %3/%4 | CRC errors %5 | Timeouts %6 | Protocol errors %7")
         .arg(m_connectedSettings.port).arg(m_connectedSettings.slave).arg(m_serialSample.acceptedCount).arg(m_serialSample.requests).arg(m_serialSample.crcErrors).arg(m_serialSample.timeouts).arg(m_serialSample.protocolErrors);
-    if(!m_crc->isChecked())text+=tr(" | CRC OFF: data unverified");
     if(!m_serialSample.error.isEmpty()&&m_serialSample.error!=QStringLiteral("CRC mismatch"))
         text+=" | "+m_serialSample.error;
     if(stopping)text=tr("Waiting for the serial port to close. If this persists, unplug/replug the USB device.");

@@ -3,6 +3,8 @@
 #include "../LanguageManager.h"
 #include "../SensorMainWindow.h"
 #include "../sensors/DepthSdkClient.h"
+#include "../sensors/RvDtofCandidates.h"
+#include <QJsonArray>
 #include "../sensors/RvPointCloudCanvas.h"
 #include "../sensors/RvSessionController.h"
 #include "../sensors/motion/MotionGeometry.h"
@@ -12,7 +14,6 @@
 #include "../sensors/motion/MotionReview.h"
 #include "../sensors/motion/MotionSlam.h"
 #include "../sensors/motion/MotionSpatialView.h"
-#include <QJsonArray>
 #endif
 #include <QComboBox>
 #include <QTableWidget>
@@ -43,6 +44,8 @@ struct FakeApi {
     QString calls;
     uint32_t modes=3;
     bool refuse=false, refuseCaps=false;
+    int syncHz=0;
+    CxwlDepthResult syncResult=CXWL_DEPTH_OK;
     static FakeApi &of(CxwlDepthSession *s) {return *reinterpret_cast<FakeApi *>(s);}
     CxwlDepthSession *session() {return reinterpret_cast<CxwlDepthSession *>(this);}
     static CxwlDepthResult CXWL_DEPTH_CALL stop(CxwlDepthSession *s) {of(s).calls+="T";return CXWL_DEPTH_OK;}
@@ -56,6 +59,13 @@ struct FakeApi {
         return CXWL_DEPTH_OK;
     }
     static CxwlDepthResult CXWL_DEPTH_CALL configure(CxwlDepthSession *s,const CxwlDepthStreamOptions *o) {
+        if (o->motion_profile==CXWL_MOTION_SYNC || o->motion_profile==CXWL_MOTION_SYNC_RGB30) {
+            of(s).calls+="Y";
+            of(s).syncHz=o->motion_profile==CXWL_MOTION_SYNC?15:30;
+            if (o->size!=sizeof(CxwlDepthSyncOptions) || o->tof_index!=0 || o->mode!=1 || o->queue_batches!=256
+                || reinterpret_cast<const CxwlDepthSyncOptions *>(o)->imu_max_hz!=0) return CXWL_DEPTH_INVALID_ARGUMENT;
+            return of(s).syncResult;
+        }
         of(s).calls+="O";
         const bool enabled=(of(s).modes & 1)!=0;
         return !of(s).refuse && o->size==sizeof(*o) && o->mode==1 && !o->tof_index
@@ -104,6 +114,19 @@ void startup(const Check &check) {
     fake={}; fake.modes=2; state.begin(true);
     check("MOTION_DUAL_WHEN_CURRENT_MODE_NOT_SUPPORTED",advance()==CXWL_DEPTH_OK && state.phase()==Phase::Unsupported
         && !state.supports(1) && state.supports(2) && fake.calls=="COS");
+    for (int hz:{15,30}) {
+        fake={}; state.begin(true,hz);
+        check("MOTION_SYNC_START_"+QString::number(hz),advance()==CXWL_DEPTH_OK && state.phase()==Phase::Active
+              && fake.calls=="CYBS" && state.syncRgbHz()==hz && fake.syncHz==hz && !state.syncUnavailable());
+    }
+    fake={}; fake.syncResult=CXWL_DEPTH_UNAVAILABLE; state.begin(true,30);
+    check("MOTION_SYNC_OLD_SERVICE_EXPLICIT_INDEPENDENT",advance()==CXWL_DEPTH_OK && state.phase()==Phase::Active
+          && state.syncRgbHz()==0 && state.syncUnavailable() && fake.calls=="CYOBS");
+    fake={}; fake.syncResult=CXWL_DEPTH_INVALID_ARGUMENT; state.begin(true,30);
+    check("MOTION_SYNC_BAD_ARGUMENT_NO_START",advance()!=CXWL_DEPTH_OK && state.phase()==Phase::Failed && fake.calls=="CY");
+    fake={}; fake.modes=0; state.begin(true,30);
+    check("MOTION_SYNC_BASE_REMAINS_DUAL",advance()==CXWL_DEPTH_OK && state.phase()==Phase::Unsupported
+          && !state.syncRgbHz() && !state.syncUnavailable() && fake.calls=="COS");
     fake={}; state.begin(true); state.cancel(); advance();
     check("MOTION_STOP_CANCELS_PENDING_START",fake.calls.isEmpty() && !state.pending());
 }
@@ -608,10 +631,125 @@ void jpegOrdering(const Check &check,const QString &path) {
     check("MOTION_JPEG_DRAIN_PRESERVES_PAYLOAD_AND_INDEX_ORDER",ok && decoded==frames);
 }
 
+void synchronizedFrames(const Check &check,const QString &folder) {
+    Demo demo;
+    auto rgb=demo.next(), depth=demo.next(), imu=demo.next();
+    const auto generation=rgb.generation.toUtf8();
+    rgb.sourceNs=depth.sourceNs+500000;
+    const auto rgbNs=qint64(rgb.sourceNs),tofNs=qint64(depth.sourceNs);
+    QJsonObject group{{"rgb_sequence",1},{"tof_sequence",1},{"imu_sequence",1},{"imu_epoch",1},{"tick24",10},
+        {"rgb_ns",rgbNs},{"tof_ns",tofNs},{"imu_ns",rgbNs-100000},{"span_ns",500000},{"bound_ns",700000},
+        {"gyro_rad_s",QJsonArray{0.,0.,0.}},{"specific_force_m_s2",QJsonArray{0.,0.,9.8}},{"warning",0}};
+    QJsonObject meta{{"protocol","SYN1"},{"rgb_hz",30},{"source_generation",rgb.generation},{"sync_role","paired"},
+        {"tof_sequence",1},{"tof_timestamp_ns",tofNs},{"tof_reused",false},{"sync",group},{"width",48},{"height",32},
+        {"native_order",true},{"sensor_mode",RvDtofCandidates::nativeSensorMode(RvDtofCandidates::Native48)},
+        {"depth_unit","sensor_radial_m_float32"},{"processing_fov_correction",6}};
+    CxwlDepthSyncColor match{};
+    auto &f=match.color.frame;
+    f.size=sizeof(f); f.stream=CXWL_DEPTH_STREAM_VIDEO; f.clock_domain=CXWL_DEPTH_CLOCK_BOARD_MONOTONIC;
+    f.mode=1; f.session_epoch=1; f.sequence=1; f.timestamp_ns=rgbNs; f.capture_generation_utf8=generation.constData();
+    match.color.size=sizeof(match); match.tof_sequence=1; match.tof_ns=tofNs;
+    CxwlDepthSyncFrame pair{};
+    pair.depth.size=sizeof(pair); pair.depth.frame=f;
+    pair.depth.frame.stream=CXWL_DEPTH_STREAM_DEPTH; pair.depth.frame.timestamp_ns=tofNs;
+    pair.imu.sequence=1; pair.imu.timestamp_ns=rgbNs-100000; pair.imu.tick24=10;
+    pair.imu.specific_force_m_s2[2]=9.8f; pair.imu_epoch=1;
+    pair.rgb_ns=rgbNs; pair.rgb_sequence=1; pair.span_ns=500000; pair.bound_ns=700000;
+    const bool synced=rgb.readSync(match.color,meta,30) && depth.readSync(pair.depth,meta,30)
+        && depth.pairedWith(rgb) && DepthSdkFrames::synchronizedDepth(meta,depth,rgb);
+    check("MOTION_SYN1_MATCHED_GROUP_AND_BOARD_EPOCH",synced && meta["generation"]==1 && meta["frame_id"]==1
+        && !meta.contains("boot_id") && !meta.contains("raw_age_ms"));
+    auto reading=depth;
+    const float ranges[]={1.25f,0.f};
+    std::memcpy(reading.radial.data(),ranges,sizeof(ranges));
+    reading.snr[0]=42; reading.snr[1]=5; reading.mask[0]=1; reading.mask[1]=0;
+    const auto samples=DepthSdkFrames::synchronizedSamples(meta,reading,rgb);
+    auto mismatch=meta; mismatch["tof_sequence"]=2;
+    check("MOTION_SYN1_MEASUREMENT_RANGE_SNR_MASK",samples.size()==48*32*4
+          && samples.left(8)==QByteArray::fromHex("88132a0100000500")
+          && DepthSdkFrames::synchronizedSamples(mismatch,reading,rgb).isEmpty());
+    reading.mask[0]=0;
+    check("MOTION_SYN1_MEASUREMENT_REJECT_BAD_QUALITY",DepthSdkFrames::synchronizedSamples(meta,reading,rgb).isEmpty());
+    ++match.tof_sequence;
+    check("MOTION_SYN1_REJECT_DIFFERENT_TOF",!rgb.readSync(match.color,meta,30));
+    ++pair.imu.sequence;
+    check("MOTION_SYN1_REJECT_DIFFERENT_IMU",!depth.readSync(pair.depth,meta,30));
+    auto other=rgb; ++other.sessionEpoch;
+    check("MOTION_SYN1_REJECT_DIFFERENT_SESSION",!DepthSdkFrames::synchronizedDepth(meta,depth,other));
+    other=rgb; other.generation="foreign";
+    check("MOTION_SYN1_REJECT_DIFFERENT_GENERATION",!depth.pairedWith(other));
+    other=rgb; other.sync["bound_ns"]=5000000;
+    check("MOTION_SYN1_REJECT_BAD_TIMING",!other.valid());
+    other=rgb; other.sequence=2; other.sourceNs=rgb.sourceNs+33000000; other.arrivalNs+=33000000;
+    CxwlDepthFrameEx between{}; between.size=sizeof(between); between.frame=f;
+    between.frame.sequence=2; between.frame.timestamp_ns=other.sourceNs;
+    QJsonObject intermediate{{"protocol","SYN1"},{"sync_role","intermediate"},{"rgb_hz",30},
+        {"rgb_sequence",2},{"rgb_ns",qint64(other.sourceNs)},{"source_generation",rgb.generation}};
+    const bool extra=other.readSync(between,intermediate,30);
+    check("MOTION_SYN1_INTERMEDIATE_NEVER_PAIRED",extra && other.valid() && !depth.pairedWith(other)
+        && !other.readSync(between,intermediate,15) && !other.readSync(between,meta,30));
+    imu.syncRgbHz=30;
+    Session s(Session::Source::Simulation);
+    check("MOTION_SYN1_SESSION_KEEPS_EXACT_COLOR",s.push(rgb) && s.push(depth) && s.push(imu) && s.push(other)
+          && s.video().sequence==2 && s.pairedVideo().sequence==1 && s.info().syncRgbHz==30);
+    RecordingInfo info=s.info(); info.lossless=true;
+    Recorder recorder; QString error;
+    bool ok=synced && extra && recorder.start(folder,info,error);
+    for (const auto *p:{&rgb,&depth,&imu,&other}) ok=ok && recorder.submit(*p);
+    recorder.stop(); recorder.join();
+    Reader reader;
+    ok=ok && recorder.error().isEmpty() && reader.open(recorder.directory(),error)
+        && reader.size()==4 && reader.info().syncRgbHz==30;
+    Session replay(Session::Source::Simulation);
+    for (int i=0;ok && i<4;++i) {
+        Packet p;
+        ok=reader.read(i,p,error) && replay.push(p);
+    }
+    check("MOTION_SYN1_RECORD_READBACK_NO_INTERMEDIATE_REUSE",ok && replay.video().sequence==2
+          && replay.depth().sync==group && replay.depth().pairedWith(replay.pairedVideo())
+          && !replay.depth().pairedWith(replay.video()));
+}
+
+void capabilityLoss(const Check &check,const QString &folder) {
+    for (bool base:{false,true}) {
+        Session camera(Session::Source::Camera);
+        Demo source;
+        auto feed=[&](qint64 end){
+            bool ok=true;
+            while (source.nextNs()<=end) {
+                auto p=source.next();
+                p.arrivalNs=Packet::nowNs();
+                ok=camera.push(p) && ok;
+            }
+            return ok;
+        };
+        QString error;
+        const bool held=feed(100000000) && !camera.tripleReady() && !camera.startRecording(folder,true,error);
+        CxwlDepthDeviceCapabilities caps{};
+        caps.size=sizeof(caps); caps.rgb_count=caps.tof_count=caps.imu_count=1;
+        caps.depth_modes=caps.imu_modes=63; caps.tof_mount_degrees=CXWL_TOF_MOUNT_90;
+        camera.setDeviceCapabilities(caps);
+        const bool started=held && camera.startRecording(folder,true,error) && feed(210000000);
+        const auto serial=camera.captureSerial();
+        if (base) {
+            caps.imu_count=caps.imu_modes=0;
+            camera.setDeviceCapabilities(caps);
+        } else camera.clearDeviceCapabilities();
+        const auto &rec=camera.recorder();
+        check(base?"MOTION_BASE_INTERRUPTS_RECORDING":"MOTION_LOST_STATUS_INTERRUPTS_RECORDING",
+              started && !rec.writing() && !camera.tripleReady() && camera.captureSerial()!=serial
+              && !camera.imuFresh() && !camera.imagesFresh() && !camera.hasImu(1)
+              && !camera.video().sequence && !camera.pairedVideo().sequence && !camera.depth().sequence
+              && drain(camera) && !rec.error().isEmpty() && manifest(rec.directory())["status"]=="incomplete");
+    }
+}
+
 void recording(const Check &check,const QString &path) {
     QTemporaryDir temp(QFileInfo(path).absolutePath()+"/motion-XXXXXX");
     check("MOTION_RECORDING_TEMPORARY_FOLDER",temp.isValid());
     if (!temp.isValid()) return;
+    capabilityLoss(check,temp.path());
+    synchronizedFrames(check,temp.path());
     jpegOrdering(check,temp.path());
     Session s(Session::Source::Simulation);
     QString error;
@@ -1185,11 +1323,33 @@ void runMotionTests(SensorMainWindow &window,LanguageManager &language,const QSt
     }
     check("MOTION_OFFLINE_GUARD",qEnvironmentVariable("RV_TEST_OFFLINE_ONLY")=="1");
     if (qEnvironmentVariable("RV_TEST_OFFLINE_ONLY")!="1") return;
-    check("MOTION_SDK_VERSION_330",QString::fromLatin1(CXWL_DEPTH_VERSION)=="3.3.0");
+    check("MOTION_SDK_VERSION_340",QString::fromLatin1(CXWL_DEPTH_VERSION)=="3.4.0");
 #ifndef DCTS_CUSTOMER_BUILD
     cameraBody(check);
 #endif
     startup(check); data(check); attitude(check); recording(check,path); playbackGap(check,path);
+    auto *sdk=window.session()->depthSdk();
+    auto *session=sdk->motion();
+    auto *level=window.findChild<QCheckBox *>("rvPointCloudAutoLevel");
+    const auto hidden=[&]{ return display && !display->isVisible() && !display->isEnabled()
+        && record && !record->isVisible() && !record->isEnabled() && level && level->isHidden() && !level->isEnabled(); };
+    check("MOTION_NO_DEVICE_NO_TOOLS",hidden());
+    CxwlDepthDeviceCapabilities caps{};
+    caps.size=sizeof(caps); caps.rgb_count=caps.tof_count=1; caps.depth_modes=63;
+    auto deliver=[&]{session->setDeviceCapabilities(caps); session->refresh();};
+    deliver();
+    if (display) display->trigger();
+    check("MOTION_BASE_NO_TOOLS",hidden() && !window.findChild<Motion::Window *>("motionWindow"));
+    caps.imu_modes=63; deliver();
+    check("MOTION_MISSING_SENSOR_DESPITE_MODE_BITS",hidden());
+    caps.imu_count=1; caps.imu_modes=0; deliver();
+    check("MOTION_NO_IMU_MODE",hidden());
+    caps.imu_modes=63; caps.depth_modes=0; deliver();
+    check("MOTION_DISJOINT_MODE_MASKS",hidden());
+    caps.depth_modes=63; deliver();
+    check("MOTION_VALID_IMU_VISIBLE",sdk->motionToolsAvailable() && display && display->isVisible()
+          && record && record->isVisible() && level && !level->isHidden() && level->isEnabled()
+          && !session->hasImu(0) && !session->hasImu(7) && session->hasImu(6));
     if (display) display->trigger();
     QApplication::processEvents();
     auto *view=window.findChild<Motion::Window *>("motionWindow");
@@ -1200,6 +1360,27 @@ void runMotionTests(SensorMainWindow &window,LanguageManager &language,const QSt
     if (record) record->trigger();
     check("MOTION_RECORD_MENU_AND_CLOUD_CONTROL",tabs && tabs->currentIndex()==2 &&
           window.findChild<QCheckBox *>("rvPointCloudAutoLevel") && window.session()->userStopped());
-    if (view) view->close();
+    auto *request=view?view->findChild<QCheckBox *>("motionRequested"):nullptr;
+    const bool requested=sdk->motionRequested();
+    auto *profiles=view?view->findChild<QComboBox *>("motionSyncProfile"):nullptr;
+    const int savedHz=sdk->requestedSyncHz();
+    check("MOTION_NEXT_START_ONLY",profiles && profiles->count()==3 && !sdk->setRequestedSyncHz(25)
+          && sdk->setRequestedSyncHz(30) && sdk->requestedSyncHz()==30 && sdk->activeSyncHz()==0);
+    sdk->setRequestedSyncHz(savedHz);
+    if (request) request->click();
+    check("MOTION_CAN_REENABLE_ON_IMU_ONLY",request && sdk->motionRequested()!=requested && display->isVisible());
+    if (request) request->click();
+    const bool wasChecked=level && level->isChecked();
+    if (level) level->setChecked(true);
+    caps.imu_count=caps.imu_modes=0; deliver();
+    check("MOTION_IMU_TO_BASE_CLOSES_AND_PRESERVES_PREFERENCE",hidden() && view && !view->isVisible()
+          && level->isChecked() && sdk->motionRequested()==requested && !sdk->setRequestedSyncHz(30));
+    if (level) level->setChecked(wasChecked);
+    caps.imu_count=1; caps.imu_modes=63; deliver();
+    if (record) record->trigger();
+    check("MOTION_BASE_TO_IMU_RESTORES_TOOLS",view && view->isVisible() && tabs && tabs->currentIndex()==2);
+    caps.size=0; deliver();
+    check("MOTION_BAD_CAPS_HIDE_TOOLS",hidden() && view && !view->isVisible());
+    session->clearCapture(); session->refresh();
     demoAndReplay(check,language,path);
 }

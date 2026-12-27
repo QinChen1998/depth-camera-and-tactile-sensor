@@ -4,6 +4,9 @@
 #include <QStringList>
 #include <QVector>
 #include <QUuid>
+#include <memory>
+
+struct CxtFrame;
 
 namespace tactile {
 struct PointLayout { QString moduleId, pointId; QPointF position; };
@@ -28,6 +31,8 @@ struct Frame {
     int hardwareType = -1; // Serial frames carry only this type; other slots are unavailable.
     bool crcVerified = true, crcOk = true, rangeOk = true;
     QVector<Finger> fingers;
+    // Immutable SDK snapshot, absent on synthetic display/geometry fixtures.
+    std::shared_ptr<const CxtFrame> sdk;
 };
 // Canonical ID order is part of v1. Rejects malformed frames and inconsistent sums.
 bool validateFrame(const Frame &frame, QString *error = nullptr);

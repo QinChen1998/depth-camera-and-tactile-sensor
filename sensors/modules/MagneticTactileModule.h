@@ -11,6 +11,7 @@ public:
     ~MagneticTactileModule() override;
     QList<Panel> panels() const override;
     void retranslate() override;
+    static bool appendEditionInfo(QJsonObject &info);
     void start() override;
     void stop() override;
     void handlePortEvent(const QByteArray &eventType, void *message);

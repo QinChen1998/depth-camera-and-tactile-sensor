@@ -37,7 +37,7 @@ class WorkspaceDependencies(unittest.TestCase):
         names = dependencies([ROOT / "main.cpp", ROOT / "SensorMainWindow.cpp", ROOT / "AppSettings.cpp",
                               MODULES / "WorkspaceModule.cpp"])
         self.assertTrue({"DepthCameraModule.h", "TactileGloveModule.h", "MagneticTactileModule.h"} <= names)
-        self.assertFalse(names & {"DepthSdk.h", "CxwlGlove.h", "QSerialPort", "QSerialPortInfo",
+        self.assertFalse(names & {"DepthSdk.h", "CxwlGlove.h", "CxwlTactile.h", "QSerialPort", "QSerialPortInfo",
                                   "DepthSdkClient.h", "RvSessionController.h", "MotionWindow.h",
                                   "TactileGloveWidget.h", "TactileVisualizationWidget.h", "TactileDockWidget.h"})
 
@@ -47,13 +47,14 @@ class WorkspaceDependencies(unittest.TestCase):
         names = dependencies(sources)
         self.assertIn("DepthSdk.h", names)
         self.assertIn("ContactTimeline.h", names)
-        self.assertFalse(names & {"CxwlGlove.h", "QSerialPort", "QSerialPortInfo"})
+        self.assertFalse(names & {"CxwlGlove.h", "CxwlTactile.h", "QSerialPort", "QSerialPortInfo"})
         self.assertFalse([name for name in names if name.startswith("Tactile")])
 
     def test_glove_does_not_require_magnetic_frames_or_camera(self):
         names = dependencies([MODULES / "TactileGloveModule.cpp", MODULES / "GloveContact.cpp",
                               *SENSORS.glob("TactileGlove*.cpp")])
         self.assertIn("CxwlGlove.h", names)
+        self.assertNotIn("QSerialPort", names)
         self.assertIn("TactileForce.h", names)
         self.assertFalse(names & {"DepthSdk.h", "RvSessionController.h", "QSerialPort", "QSerialPortInfo",
                                   "TactileFrame.h", "TactileHistory.h", "TactileVisualizationWidget.h",
@@ -63,7 +64,8 @@ class WorkspaceDependencies(unittest.TestCase):
         sources = [MODULES / "MagneticTactileModule.cpp", ROOT / "TactileDockWidget.cpp"]
         sources += [p for p in SENSORS.glob("Tactile*.cpp") if not p.name.startswith("TactileGlove")]
         names = dependencies(sources)
-        self.assertIn("QSerialPort", names)
+        self.assertIn("CxwlTactile.h", names)
+        self.assertNotIn("QSerialPort", names)
         self.assertFalse(names & {"CxwlGlove.h", "DepthSdk.h", "RvSessionController.h"})
         self.assertFalse([name for name in names if name.startswith("TactileGlove")])
 

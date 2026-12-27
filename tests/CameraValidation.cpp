@@ -130,7 +130,7 @@ std::optional<int> runCameraValidation(const QStringList &arguments, const QStri
         CxwlDepthCapabilities caps {};
         caps.size = sizeof(caps);
         const bool currentAbi = CxwlDepth_AbiVersion() == 3 && CxwlDepth_GetVersionInfo(&version) == CXWL_DEPTH_OK
-            && QByteArray(version.version_utf8) == "3.3.0" && version.abi_version == 3;
+            && QByteArray(version.version_utf8) == "3.4.0" && version.abi_version == 3;
         const bool quality = currentAbi && CxwlDepth_GetCapabilities(&caps) == CXWL_DEPTH_OK && caps.mode_count == 6
             && caps.depth_width == 48 && caps.depth_height == 32 && caps.video_width == 2304
             && caps.video_height == 1296 && caps.has_snr && caps.has_valid_mask && caps.max_sessions == 1;
@@ -153,12 +153,42 @@ std::optional<int> runCameraValidation(const QStringList &arguments, const QStri
         DepthSdkClient sdk(RvDeviceStore::defaultPath());
         bool enumerated = false;
         const bool empty = sdk.savedDevices(&enumerated).isEmpty() && enumerated;
-        const QJsonObject checks { { "SDK_3_3_0_ABI_3", currentAbi },
+        QJsonObject row{{"public_sn","EXAMPLE"},{"device_id","example-id"},{"model","test model"},
+                        {"verified",true},{"selectable",true},{"active",false},{"status","ready"}};
+        const auto options=[](const QJsonArray &devices) {
+            return DepthSdkClient::selectableProducts({{"scan_id","example-scan"},{"devices",devices}});
+        };
+        const auto products=options({row});
+        bool rejectedProduct=options({row,row}).isEmpty()
+            && DepthSdkClient::selectableProducts({{"devices",QJsonArray{row}}}).isEmpty();
+        for (const auto &status:{"in_use","conflict","unverified","legacy_cx2"}) {
+            auto invalid=row; invalid["status"]=status;
+            rejectedProduct &= options({invalid}).isEmpty();
+        }
+        for (const auto &field:{"verified","selectable","active","device_id","model","public_sn"}) {
+            auto invalid=row; invalid.remove(field);
+            rejectedProduct &= options({invalid}).isEmpty();
+        }
+        for (const auto &field : {"device_id","model","public_sn"}) {
+            auto invalid = row;
+            invalid[field] = row[field].toString() + QChar::Null + QStringLiteral("suffix");
+            rejectedProduct &= options({invalid}).isEmpty();
+        }
+        QList<DepthSdkClient::Product> offline;
+        const QJsonObject checks { { "SDK_3_4_0_ABI_3", currentAbi },
                                    { "SDK_SIX_MODES_AND_QUALITY", quality },
                                    { "SDK_DIRECT_PROFILE_ROUND_TRIP",
                                      loaded.json() == fixtureData && loaded.fingerprint().startsWith("SHA256:") },
                                    { "SDK_MALFORMED_DIRECT_PROFILE_REJECTED", rejected },
                                    { "SDK_EMPTY_DEVICE_STORE", sdk.available() && empty },
+                                   { "SDK_VERIFIED_PRODUCT", products.size()==1
+                                     && products[0].serial=="EXAMPLE" && products[0].scan=="example-scan"
+                                     && products[0].id=="example-id" && products[0].model=="test model" },
+                                   { "SDK_REJECT_AMBIGUOUS_OR_UNAVAILABLE_PRODUCT", rejectedProduct },
+                                   { "SDK_OFFLINE_PRODUCT_SCAN_AND_SELECTION_DENIED",
+                                     sdk.listProducts(offline)==CXWL_DEPTH_UNAVAILABLE && offline.isEmpty()
+                                     && !products.isEmpty() && !sdk.selectProduct(products[0])
+                                     && sdk.selectedProduct().id.isEmpty() && sdk.userStopped() },
                                    { "SDK_OFFLINE_USB_CONNECTION_DENIED",
                                      sdk.connectViaUsb() == CXWL_DEPTH_UNAVAILABLE && sdk.userStopped() } };
         QFile output(report);

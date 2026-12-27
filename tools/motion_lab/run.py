@@ -69,17 +69,20 @@ def visual_tracks(recording, pairs, camera, times, progress=None):
 
 def observe(recording, pairs):
     camera = Calibration(min(recording.width, 1152), min(recording.height, 648))
-    # An affine clock with unit slope and a robust origin, followed by
-    # visual-gyro delay estimation. No exposure timestamp is available.
-    raw_t = np.array([(p.video.source_ns-pairs[0].video.source_ns)*1.e-9 for p in pairs])
     pseudo = np.array([p.time_s+.001*p.delta_ms for p in pairs])
-    times = raw_t+np.median(pseudo-raw_t)
+    if recording.sync_hz:
+        times = np.array([(p.video.source_ns-recording.origin)*1.e-9 for p in pairs])
+    else:
+        # Independent streams need an estimated origin in the board domain.
+        raw_t = np.array([(p.video.source_ns-pairs[0].video.source_ns)*1.e-9 for p in pairs])
+        times = raw_t+np.median(pseudo-raw_t)
     jitter = float(1000*np.percentile(np.abs(times-pseudo), 95))
     rows, intervals, last = visual_tracks(recording, pairs, camera, times, progress)
     t, gyro, acc, spans = recording.imu(times[-1]+.5)
     fit = calibration(t, gyro, spans, intervals, recording.mount)
     fit["arrival_p95_ms"] = jitter
-    fit["offset_definition"] = "IMU board time minus RGB decode time mapped by host arrivals"
+    fit["offset_definition"] = ("IMU board time minus SYN1 RGB board time" if recording.sync_hz
+                                else "IMU board time minus RGB decode time mapped by host arrivals")
     fit["hardware_synchronized"] = False
     prior = recording.mount
     mount = prior

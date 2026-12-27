@@ -69,18 +69,25 @@ bool compareRecording(const QDir &root, const QString &name, int expected)
     GloveRecordingReader replay;
     if (!replay.open(root.filePath("Example/Data/" + name + ".tglv"), error) || replay.frames() != expected) return false;
     GloveStream stream;
-#ifdef CXG_USB_STRICT
     cxwl::glove::SampleTracker tracker;
-#else
-    // The original 2.0.0 release predates the C++ SampleTracker helper.
-    std::array<std::optional<quint32>, GloveRegions> previous{};
-#endif
     WireFrame frame;
     QByteArray packet;
     for (int i = 0; i < replay.frames(); ++i) {
         CxgFrame native{};
         if (!replay.read(i, packet, frame) || !decodeSdkFrame(packet, native) ||
             !stream.accept(native, qint64(frame.publishedUs - replay.firstUs()))) return false;
+        if (name.startsWith("five-")) {
+            for (int k = 0; k < 2; ++k) {
+                const auto &palm = native.regions[k ? CXG_PALM_LITTLE : CXG_PALM_THUMB];
+                const auto &stored = stream.palms[k];
+                if (palm.status == CXG_RESERVED || stored.status != palm.status ||
+                    stored.sample_seq != palm.sample_seq || stored.point_count != palm.point_count) return false;
+                for (int n = 0; n < palm.point_count; ++n) {
+                    const auto &a = stored.points[n], &b = palm.points[n];
+                    if (a.x != b.x || a.y != b.y || a.z != b.z) return false;
+                }
+            }
+        }
         if (i < 3 && name == "live") {
             const int xs[]{-11, 13, 23}, ys[]{12, 22, 28};
             const quint32 seq[]{799884, 799885, 799887};
@@ -89,15 +96,9 @@ bool compareRecording(const QDir &root, const QString &name, int expected)
         }
         for (int pos = 0; pos < GloveRegions; ++pos) {
             const auto &region = native.regions[pos];
-#ifdef CXG_USB_STRICT
             const auto update = tracker.observe(region);
             const bool unavailable = update == cxwl::glove::SampleUpdate::unavailable;
             const bool held = update == cxwl::glove::SampleUpdate::held;
-#else
-            const bool unavailable = region.status != CXG_VALID || region.point_count != CXG_SLOT_COUNT;
-            const bool held = previous[pos] && *previous[pos] == region.sample_seq;
-            if (!unavailable) previous[pos] = region.sample_seq;
-#endif
             const auto &p = stream.regions[SdkToRegion[pos]];
             if (p.orderingError) return false;
             if (unavailable) {
@@ -124,6 +125,8 @@ void checkGloveRecordings(const std::function<void(const QString &, bool)> &chec
         const QDir root(sdk);
         check("GLOVE_SDK_EXAMPLE_LIVE_1116_FRAMES_X_338_SLOTS", compareRecording(root, "live", 1116));
         check("GLOVE_SDK_EXAMPLE_HOLDOUT_741_FRAMES_X_338_SLOTS", compareRecording(root, "holdout", 741));
+        check("GLOVE_SDK_FIVE_DEMO_250_FRAMES_INCLUDING_PALMS", compareRecording(root, "five-demo", 250));
+        check("GLOVE_SDK_FIVE_RECOVERY_100_FRAMES_INCLUDING_PALMS", compareRecording(root, "five-recovery", 100));
         check("GLOVE_SDK_EXAMPLE_BOTH_502_POINT_LAYOUTS_AND_WEIGHTS", standardMap(root, "left") && standardMap(root, "right"));
     }
     QElapsedTimer clock;
@@ -142,8 +145,7 @@ void checkGloveRecordings(const std::function<void(const QString &, bool)> &chec
         return;
     }
     check("GLOVE_SDK_VERSION_MATCHES_DIAGNOSTIC_CAPABILITY",
-          (gloveSdkVersion() == "2.0.0" && !gloveSdkSupportsHealth()) ||
-          (gloveSdkVersion() == "2.1.0" && gloveSdkSupportsHealth()));
+          gloveSdkVersion() == "2.4.0" && gloveSdkSupportsHealth() && CXG_USB_MAX_HZ == 50);
     if (gloveSdkSupportsHealth()) {
         CxgFrame native{};
         auto mapping = InstallationMap::sequentialDefault();

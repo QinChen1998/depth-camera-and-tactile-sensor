@@ -279,7 +279,7 @@ void Player::seek(qint64 ns) {
 }
 void Player::seekChunk() {
     // Rebuild the filter from every IMU sample. Decode only the final images
-    // and the RGB neighbours needed to reproduce the nearest-arrival pair.
+    // and the preceding paired SYN1 color or independent RGB neighbours.
     QElapsedTimer budget; budget.start();
     while (m_cursor<m_stopAt && budget.elapsed()<7) {
         if (m_reader->stream(m_cursor)!=Stream::Imu && !m_keep.contains(m_cursor)) {

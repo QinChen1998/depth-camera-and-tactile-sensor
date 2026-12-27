@@ -29,8 +29,8 @@ static_assert(Q_BYTE_ORDER == Q_LITTLE_ENDIAN && sizeof(CxwlDepthImuSample) == 8
               && offsetof(CxwlDepthImuSample, specific_force_m_s2) == 64);
 QSize gridFor(quint32 mode) { return mode <= 2 ? QSize(48,32) : mode <= 4 ? QSize(8,8) : QSize(16,16); }
 
-QJsonObject clockDomains() {
-    return {{"rgb","host_decode_monotonic_ns"}, {"tof","board_monotonic_ns"},
+QJsonObject clockDomains(int syncRgbHz) {
+    return {{"rgb",syncRgbHz?"board_monotonic_ns":"host_decode_monotonic_ns"}, {"tof","board_monotonic_ns"},
             {"imu","board_fifo_done_ns"}, {"imu_sample","board_estimate_ns_if_TIME_VALID"},
             {"elapsed_ns","host_callback_relative_ns"}};
 }
@@ -46,7 +46,7 @@ QJsonObject infoJson(const RecordingInfo &info) {
               {"gyro_bias_rad_s",QJsonArray{b.x(),b.y(),b.z()}}, {"imu_epoch",qint64(initial.imuEpoch)},
               {"seq",qint64(initial.sequence)}, {"board_ns",qint64(initial.boardNs)}};
     }
-    return {{"initial_pose",seed}, {"format", Format}, {"schema", 1}, {"status","recording"}, {"sdk",CXWL_DEPTH_VERSION},
+    QJsonObject meta{{"initial_pose",seed}, {"format", Format}, {"schema", 1}, {"status","recording"}, {"sdk",CXWL_DEPTH_VERSION},
         {"capture_generation",info.generation}, {"session_epoch",qint64(info.epoch)}, {"sdk_mode",int(info.mode)},
         {"simulated",info.simulated}, {"mount_calibrated",info.calibrated},
         {"tof_mount_degrees",info.tofMount},
@@ -55,7 +55,12 @@ QJsonObject infoJson(const RecordingInfo &info) {
         {"rgb_encoding",info.lossless ? "rgb8" : "jpeg95"}, {"tof_width",gridFor(info.mode).width()},
         {"tof_height",gridFor(info.mode).height()}, {"tof_planes",TofPlanes},
         {"imu_record","CxwlDepthImuSample_LE80"}, {"imu_axes","chip"}, {"hardware_synchronized",false},
-        {"clocks",clockDomains()}};
+        {"clocks",clockDomains(info.syncRgbHz)}};
+    if (info.syncRgbHz) {
+        meta["synchronization"]="SYN1";
+        meta["sync_rgb_hz"]=info.syncRgbHz;
+    }
+    return meta;
 }
 bool putManifest(const QString &dir, const QJsonObject &meta) {
     QSaveFile f(QDir(dir).filePath("session.json"));
@@ -97,6 +102,7 @@ bool Recorder::start(const QString &parent, const RecordingInfo &info, QString &
     error.clear();
     if (open() || parent.isEmpty() || !QDir(parent).exists() || info.mode < 1 || info.mode > 6
         || info.generation.isEmpty() || info.generation.size()>128 || info.epoch>INT64_MAX
+        || (info.syncRgbHz!=0 && info.syncRgbHz!=15 && info.syncRgbHz!=30)
         || !validRotation(info.mount) || !enoughSpace(parent)) {
         error = tr("Check the destination and available disk space."); return false;
     }
@@ -232,6 +238,11 @@ void Recorder::write() {
             entry["simulated"]=m_info.simulated;
             entry["tof_mount_degrees"]=m_info.tofMount;
             entry["host_start_ns"]=start;
+            if (m_info.syncRgbHz) entry["sync_rgb_hz"]=m_info.syncRgbHz;
+        }
+        if (p.syncRgbHz && p.stream!=Stream::Imu) {
+            entry["sync_role"]=p.sync.isEmpty()?"intermediate":"paired";
+            if (!p.sync.isEmpty()) entry["sync"]=p.sync;
         }
         if (p.stream == Stream::Imu) {
             entry["imu_epoch"]=qint64(p.imuEpoch); entry["discontinuity"]=qint64(p.discontinuity);
@@ -292,6 +303,11 @@ bool Reader::open(const QString &source, QString &error) {
     const auto header=manifest.readAll();
     const auto meta = QJsonDocument::fromJson(header).object();
     const int mode = meta["sdk_mode"].toInt();
+    m_info.syncRgbHz=meta["sync_rgb_hz"].toInt();
+    if (meta.contains("sync_rgb_hz") || meta.contains("synchronization")) {
+        if ((m_info.syncRgbHz!=15 && m_info.syncRgbHz!=30) || meta["synchronization"]!="SYN1"
+            || !meta.contains("index_sha256")) return reject();
+    }
     const auto tofMount = meta.value("tof_mount_degrees");
     m_info.tofMount = tofMount.isUndefined() ? CXWL_TOF_MOUNT_UNKNOWN : tofMount.toInt(-2);
     if (m_info.tofMount!=CXWL_TOF_MOUNT_UNKNOWN && m_info.tofMount!=CXWL_TOF_MOUNT_0
@@ -303,7 +319,7 @@ bool Reader::open(const QString &source, QString &error) {
     m_rgbSize = {meta["rgb_width"].toInt(),meta["rgb_height"].toInt()};
     if (meta["format"]!=Format || meta["schema"]!=1 || mode<1 || mode>6 || epoch<0 || m_start<=0
         || (meta["status"]!="complete" && meta["status"]!="gaps")
-        || meta["error"]!="" || meta["hardware_synchronized"]!=false || meta["clocks"]!=clockDomains()
+        || meta["error"]!="" || meta["hardware_synchronized"]!=false || meta["clocks"]!=clockDomains(m_info.syncRgbHz)
         || meta["tof_planes"]!=TofPlanes || meta["imu_axes"]!="chip" || !meta["initial_pose"].isObject()
         || (encoding!="rgb8" && encoding!="jpeg95") || meta["imu_record"]!="CxwlDepthImuSample_LE80"
         || m_rgbSize.isEmpty() || m_rgbSize.width()>2304 || m_rgbSize.height()>1296
@@ -340,13 +356,14 @@ bool Reader::open(const QString &source, QString &error) {
     std::array<qint64,3> offsets{}, counts{}, sequences{}, clocks{}, gaps{};
     if (!bound && !tofMount.isUndefined()) return reject();
     qint64 flagged=0;
+    QJsonObject pendingColor;
     while (!index.atEnd()) {
         const auto bytes=index.readLine(4096);
         if (bytes.isEmpty() || bytes.size()>=4095 || m_index.size()>=MaxEvents) return reject();
         if (bound) indexHash.addData(bytes);
         const auto e=QJsonDocument::fromJson(bytes).object();
         // Accept unbound legacy schema 1 only if it has no partial identity.
-        for (const auto key:{"session_epoch","capture_generation","sdk_mode","simulated","host_start_ns","tof_mount_degrees"}) {
+        for (const auto key:{"session_epoch","capture_generation","sdk_mode","simulated","host_start_ns","tof_mount_degrees","sync_rgb_hz"}) {
             if (bound && m_index.isEmpty()) {
                 if (e[key]!=meta[key]) return reject();
             } else if (e.contains(key)) return reject();
@@ -363,6 +380,18 @@ bool Reader::open(const QString &source, QString &error) {
             || seq>std::numeric_limits<qint64>::max()-24 || stamp<clocks[kind]
             || (kind==2 && stamp==clocks[kind])) return reject();
         row.sequence=seq; row.sourceNs=stamp; row.stream=Stream(kind);
+        if (m_info.syncRgbHz && kind!=2) {
+            row.sync=e["sync"].toObject();
+            if (!Packet::validSync(row.stream,row.sequence,row.sourceNs,m_info.syncRgbHz,row.sync)
+                || (row.sync.isEmpty() ? e["sync_role"]!="intermediate" || e.contains("sync") : e["sync_role"]!="paired"))
+                return reject();
+            if (kind==0) pendingColor=row.sync;
+            else {
+                if (pendingColor!=row.sync) return reject();
+                row.sync=pendingColor;
+                pendingColor={};
+            }
+        } else if (e.contains("sync") || e.contains("sync_role")) return reject();
         if (kind==2) {
             const auto imuEpoch=e["imu_epoch"].toInteger(-1), flags=e["discontinuity"].toInteger(-1);
             const auto missing=e["missing_before"].toInteger(-1);
@@ -406,6 +435,7 @@ bool Reader::read(qsizetype index, Packet &p, QString &error) {
     if (bytes.size()!=e.length) return invalid();
     p={};
     p.stream=e.stream; p.generation=m_info.generation; p.sessionEpoch=m_info.epoch; p.mode=m_info.mode;
+    p.syncRgbHz=m_info.syncRgbHz; p.sync=e.sync;
     p.sourceNs=e.sourceNs; p.arrivalNs=m_start+e.elapsedNs; p.sequence=e.sequence;
     if (e.stream==Stream::Imu) {
         p.imuEpoch=e.imuEpoch; p.discontinuity=e.discontinuity; p.missing=e.missing;

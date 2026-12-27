@@ -5,6 +5,7 @@
 #include <QWidget>
 
 class QCheckBox;
+class QComboBox;
 class QLabel;
 class QLineEdit;
 class QPushButton;
@@ -28,6 +29,7 @@ public:
     Session *session() const { return m_session; }
     Player *player() const { return m_player; }
     void showPage(int page);
+    void detachCamera();
     bool play(const QString &source);
 #ifndef DCTS_CUSTOMER_BUILD
     bool openSlam(const QString &manifest);
@@ -58,6 +60,7 @@ private:
     QPushButton *m_back, *m_next;
     QLabel *m_source,*m_state,*m_stats,*m_axes,*m_hint,*m_recordHint,*m_counts,*m_storage,*m_result;
     QCheckBox *m_request,*m_lossless;
+    QComboBox *m_syncProfile=nullptr;
     QPushButton *m_capture,*m_pause,*m_restart,*m_demo,*m_open,*m_zero,*m_calibrate,*m_cancel,*m_record;
     QLineEdit *m_folder;
     std::optional<QVector3D> m_ahead;

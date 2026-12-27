@@ -36,6 +36,7 @@ qint64 TactileGloveWidget::streamNow() const
 
 void TactileGloveWidget::stopInput()
 {
+    if (m_tracedReader) finishDiagnostics();
     if (m_writer.active()) drainUsb();
     finishCapture();
     stopPlayback();
@@ -186,6 +187,19 @@ QString TactileGloveWidget::inputStatus() const
     auto timeStatus=summary;
     if (span && *span > quint64(m_alignmentWindow->value())*1000) timeStatus+=tr(" (outside update window)");
     auto text = state + QStringLiteral(" · SDK ") + gloveSdkVersion() + QStringLiteral(" · ") + timeStatus + QStringLiteral("\n") + regionText;
+    if (m_stream.palms[0].status != CXG_RESERVED) {
+        const auto palm = [&](int i) -> QString {
+            const auto &r = m_stream.palms[i];
+            if (!connected || (r.status == CXG_VALID && m_stream.publishedUs - m_stream.palmUpdateUs[i] +
+                               quint64(std::max<qint64>(0, now - m_stream.arrivalUs)) > quint64(PositionTimeoutUs)))
+                return tr("Stale");
+            if (r.status == CXG_NO_REPLY) return tr("Not detected");
+            if (r.status != CXG_VALID || r.point_count != CXG_SLOT_COUNT) return states[r.status];
+            const auto p = r.points[0];
+            return QStringLiteral("S1 (%1, %2, %3)").arg(p.x).arg(p.y).arg(p.z);
+        };
+        text += QStringLiteral("\n") + tr("Optional palm · A3 %1 · E3 %2").arg(palm(0), palm(1));
+    }
     if (m_stream.handTared()) text += QStringLiteral("\n") + tr("Whole-hand zero set");
     if (boundArray()) {
         const QString absent = QStringLiteral("—");
@@ -213,8 +227,18 @@ void TactileGloveWidget::inputControls()
     m_device->parentWidget()->setVisible(!playback);
     m_binding->parentWidget()->setVisible(!sim);
     m_transport->parentWidget()->setVisible(live);
-    m_strictUsb->parentWidget()->setVisible(live && m_transport->currentIndex() == 0 && gloveSdkSupportsHealth());
-    m_strictUsb->setEnabled(!bound);
+    const bool usb = live && m_transport->currentIndex() == 0;
+    const bool testing = m_tracedReader != nullptr;
+    m_wiring->parentWidget()->setVisible(usb);
+    m_usbRate->parentWidget()->setVisible(usb);
+    m_strictUsb->parentWidget()->setVisible(usb && gloveSdkSupportsHealth());
+    m_wiring->setEnabled(!bound && !testing);
+    m_usbRate->setEnabled(!bound && !testing);
+    m_strictUsb->setEnabled(!bound && !testing);
+    m_diagnose->setVisible(usb);
+    m_diagnosticFolder->setVisible(usb && m_diagnosticSaved);
+    m_diagnose->setEnabled(!m_finishingDiagnostic && !m_diagnosticExport.isRunning() && !m_stoppingCapture);
+    m_diagnosticMessage->setVisible(usb && !m_diagnosticMessage->text().isEmpty());
     m_port->parentWidget()->setVisible(live && m_transport->currentIndex() == 1);
     m_alignmentWindow->parentWidget()->setVisible(!sim && m_fullFingerCoverage->isChecked());
     m_port->setEnabled(!bound);
@@ -231,7 +255,7 @@ void TactileGloveWidget::inputControls()
         m_tare->setText(zeroText);
         m_tare->setFixedWidth(m_tare->fontMetrics().horizontalAdvance(zeroText) + 20);
     }
-    m_connect->setEnabled(live && m_binding->currentIndex() > 0 && !bound);
+    m_connect->setEnabled(live && m_binding->currentIndex() > 0 && !bound && !testing);
     m_connect->setToolTip(m_inputError);
     m_disconnect->setEnabled(bound);
     auto message = !m_inputError.isEmpty() ? m_inputError : m_captureStatus;

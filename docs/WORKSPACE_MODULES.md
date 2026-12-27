@@ -1,13 +1,13 @@
 # 工作台模块维护
 
-当前以源代码和生命周期划分设备模块。每个版本仍生成一个工作台 EXE，沿用原有 SDK、Qt 依赖、安装方式、主界面和配置目录。正常版启用三项，客户版启用相机和磁触觉。安装选择、按需部署运行库、独立 DLL 和跨版本二进制兼容都留待后续。原型与后续方案见[按模块安装调研](MODULAR_INSTALLATION.md)。
+主工程按模块组合编译单个工作台 EXE。正常版支持三项，客户版支持深度相机和磁触觉。安装器在 [按模块安装](MODULAR_INSTALLATION.md) 所列的组合中部署一套匹配的程序、运行库和许可。
 
 ## 从哪里开始改
 
 | 功能 | 模块入口 | 变更范围 |
 |---|---|---|
 | 深度相机 | [DepthCameraModule.cpp](../sensors/modules/DepthCameraModule.cpp)、[DepthCameraCommands.cpp](../sensors/modules/DepthCameraCommands.cpp) | 统一管理深度、RGB、点云、ToF、设备管理、测量采集和同一个成像会话。正常版的运动显示、录制、分析也归相机。实际算法和采集仍在原有相机源文件中 |
-| 磁触觉传感器 | [MagneticTactileModule.cpp](../sensors/modules/MagneticTactileModule.cpp) | 默认串口接入、Windows 端口变更、停采和磁触觉面板。协议、识别、置零、历史和显示仍由原有磁触觉类处理 |
+| 磁触觉传感器 | [MagneticTactileModule.cpp](../sensors/modules/MagneticTactileModule.cpp) | 默认串口接入、Windows 端口变更、停采和磁触觉面板。SDK 负责协议、识别、置零和显示点计算，工作台管理历史和渲染 |
 | 触觉手套 | [TactileGloveModule.cpp](../sensors/modules/TactileGloveModule.cpp)、[GloveContact.cpp](../sensors/modules/GloveContact.cpp) | 独立窗口、停靠面板、采集与录制回放、只读接触数据。仅参与正常版编译 |
 | 工作台 | [main.cpp](../main.cpp)、[SensorMainWindow.cpp](../SensorMainWindow.cpp)、[AppSettings.cpp](../AppSettings.cpp) | 组合允许的模块、布置面板、通用菜单、语言、布局和启动配置。主窗口兼容接口供现有验证逻辑使用，缺少对应模块时返回空指针 |
 
@@ -15,9 +15,9 @@
 
 ## 组合与生命周期
 
-1. [WorkspaceModule.h](../sensors/modules/WorkspaceModule.h) 定义模块集合与公共操作。默认构造函数使用本版本的全部模块。内部入口 `SensorMainWindow::createForModules` 拒绝空集合、未知位和版本不支持的模块。没有面向用户的选择开关。
+1. [WorkspaceModule.h](../sensors/modules/WorkspaceModule.h) 定义模块集合与公共操作。默认构造函数使用本次编译的全部模块。内部入口 `SensorMainWindow::createForModules` 拒绝空集合、未知位和版本不支持的模块。安装器勾选对应 `DctsModuleMask`，相机、磁触觉、手套的位值分别为 1、2、4。
 2. 主窗口拥有模块，模块负责创建和释放各自的面板。保持原来的键盘焦点顺序和“视图”菜单顺序。两个触觉面板共存时手套初始隐藏，单独启用手套时直接显示。深度图和点云共用一个标签区域，原视频在下方。
-3. 完整版继续使用 `workspace/geometry`、`workspace/state` 和 `workspace/presets`，状态格式版本仍为 1。内部子集使用 `workspace/modules/<掩码>/` 下的相同键。该掩码只用于进程内选择和测试布局隔离，不是安装记录。
+3. 完整版继续使用 `workspace/geometry`、`workspace/state` 和 `workspace/presets`，状态格式版本仍为 1。安装或测试的子集使用 `workspace/modules/<掩码>/` 下的相同键。安装器另外记录 `workbench-modules.ini`，修改文件不能开启未编译的代码。
 4. 普通启动显示窗口后调用 `startDevices()`。磁触觉只尝试一次默认串口。相机模块维护原有 USB 定时扫描和自动接入条件。手套沿用原有面板显示与采集策略。离线测试设置 `RV_TEST_OFFLINE_ONLY=1`，使用临时配置，不能据此判定硬件接入成功。
 5. 关闭前由 `prepareClose()` 协调异步停止。相机等待测量写入、调参、预览和 SDK 各自结束，收到完成信号后再次请求关闭。通过后保存布局并停采。销毁时先释放运动分析等订阅者，再释放相机会话，随后释放手套和磁触觉面板。
 
@@ -39,4 +39,4 @@ python -B tools/run_offline_tests.py --configuration Release --qt-root 'E:/Qt/6.
 
 第二条仅运行模块专项。去掉 `--flags workspace-modules-test` 可运行默认八组。正常版覆盖七种非空组合，客户版覆盖三种，并拒绝四种含手套的选择。测试执行两次启动请求、菜单及面板检查、语言切换、预设恢复、关闭后重开和对象释放。共享成像或交互变更还应按[测试说明](TESTING.md)复测推理、录制回放与实际设备。
 
-这些测试验证同一程序内部的组合行为。正式按需安装前仍需验证运行库独立性、缺失模块、安装升级、修复、减装和卸载。
+安装器另用各组合独立的 EXE 核对运行依赖、未装模块、升级、修复、减装和卸载。详见 [按模块安装](MODULAR_INSTALLATION.md)。

@@ -19,6 +19,7 @@ bool sdkGeneration(const QString &value)
 
 QString orientationKey(const RvDeviceProfile &device)
 {
+    if (device.serial.isEmpty()) return "depth/sdkProductRotation/" + device.id;
     return "depth/sdkUsbInputRotation/" + device.serial;
 }
 
@@ -96,7 +97,7 @@ void RvSessionController::initializeDepthSdk()
         }
     }
     m_sdk = new DepthSdkClient(m_deviceStorePath, this);
-    if (const auto mode = RvDtofCandidates::sdkMode(m_dtofMode)) m_sdk->setMode(mode);
+    if (const auto mode = RvDtofCandidates::sdkMode(m_dtofMode)) m_sdk->setMode(mode, hostHdAssist());
     connect(m_sdk, &DepthSdkClient::deviceChanged, this, &RvSessionController::loadSdkDevice);
     connect(m_sdk, &DepthSdkClient::stateChanged, this, &RvSessionController::updateSdkState);
     connect(m_sdk, &DepthSdkClient::depthFrameReady, this, &RvSessionController::acceptSdkDepth);
@@ -118,7 +119,18 @@ void RvSessionController::loadSdkDevice()
 {
     if (!usesDepthSdk() || m_destroying) return;
     try {
-        auto active = RvDeviceStore(m_deviceStorePath).active();
+        RvDeviceProfile active;
+        const auto &product=m_sdk->selectedProduct();
+        if (product.id.isEmpty()) {
+            active = RvDeviceStore(m_deviceStorePath).active();
+        } else {
+            // Presentation only. Never inherit a legacy device's connection
+            // details, mount overrides or inference settings for a CX3 camera.
+            active.id="cx3-"+product.id;
+            active.name=product.label();
+            active.legacyCoordinator=false;
+            active.inputRotation=0;
+        }
         if (!active.id.isEmpty()) {
             const int fallback = effectiveHostInputRotation(active);
             const int rotation = QSettings().value(orientationKey(active), fallback).toInt();
@@ -210,10 +222,19 @@ void RvSessionController::acceptSdkDepth(const QByteArray &depth, QJsonObject me
         || metadata["sensor_mode"] != RvDtofCandidates::nativeSensorMode(m_dtofMode)
         || metadata["dtof_fov_correction"] != RvCalibration::Fov || depth.size() != grid.width() * grid.height() * 4
         || !acceptSdkIdentity(generation, quint64(metadata["generation"].toInteger()))) return;
-    const auto boot = metadata["boot_id"].toString();
-    if (boot.isEmpty() || (!m_sdkBoot.isEmpty() && boot != m_sdkBoot)) return;
-    m_sdkBoot = boot;
-    m_dtofReceipt["boot_id"] = boot;
+    if (metadata["protocol"]=="SYN1") {
+        const auto *motion=m_sdk->motion();
+        const auto &packet=motion->depth();
+        if (hostHdAssist() || !m_sdk->activeSyncHz() || packet.syncRgbHz!=m_sdk->activeSyncHz()
+            || packet.sessionEpoch!=m_sdkEpoch || packet.generation!=generation || packet.radial!=depth
+            || packet.sync!=metadata["sync"].toObject() || !packet.pairedWith(motion->pairedVideo())) return;
+        setProperty("rvRawTofSequence", metadata["tof_sequence"].toVariant());
+    } else {
+        const auto boot = metadata["boot_id"].toString();
+        if (boot.isEmpty() || (!m_sdkBoot.isEmpty() && boot != m_sdkBoot)) return;
+        m_sdkBoot = boot;
+        m_dtofReceipt["boot_id"] = boot;
+    }
     const auto epoch = m_presentationEpoch;
     if (native.isValid()) {
         if (hostHdAssist() && native.metadata["tof_warning_flags"] == 0) {

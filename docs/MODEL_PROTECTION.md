@@ -2,13 +2,13 @@
 
 ## 当前安装包
 
-`tools/installer/build.ps1` 使用 Release 主工程构建 `触想工作台.exe`。安装载荷包含 CXWL Depth Camera SDK 3.3.0 IMU（ABI v3）、Qt 6.11.1、FFmpeg、VC++ x64 运行库及对应许可。打包时按固定的 SDK 清单核对直连运行库、解码器、插件及许可的 SHA-256。
+`tools/installer/build.ps1` 使用根目录 Release 工程构建各模块组合。安装器部署所选组合的 `触想工作台.exe`、Qt 6.11.1、VC++ x64 运行库、对应的 SDK 及许可。深度相机使用 SDK 3.4.0（ABI v3）和配套 FFmpeg，打包时按固定清单核对两份解码器、插件及许可的 SHA-256。
 
-正常版手套部署 `cxwl-glove-sdk/CxwlGlove.dll` 和随包的 `Third-Party-Notices.txt`。打包时按准备目录逐项核对 SHA-256，客户版排除整个手套目录。旧的 Python 采集工具只用于开发。
+磁触觉部署 `CxwlTactile.dll` 和 `cxwl-tactile-sdk/Third-Party-Notices.txt`。正常版勾选手套时另部署 `cxwl-glove-sdk/CxwlGlove.dll` 和同目录的声明文件。手套的 Python 工具只用于开发。模块清单与测试方法见[按模块安装](MODULAR_INSTALLATION.md)。
 
 构建检查会拒绝暂存目录内的模型运行包、伴随推理程序、模型文件和编译中间产物。Depth Pro 2-S 研究运行包使用 `tools/depthpro2/build.ps1` 独立组装，模型许可随 `DepthPro2Runtime/` 保存。`-Edition Normal` 是默认值，主机推理不可用时，首次实际选档为普通板端档，配置保存 `host_assisted_depth` 偏好。`-Edition Customer` 只提供 48×32 板端普通及高精度两个档位，首次使用普通档。两种安装版分别使用 `%LOCALAPPDATA%/DepthCameraAndTactileSensor/config` 和 `%LOCALAPPDATA%/DepthCameraAndTactileSensorCustomer/config`。
 
-在 PowerShell 7 中从项目根目录运行。需要 VS 2022 v143、Qt 6.11.1 MSVC x64、Inno Setup 和简体中文消息文件。如果 Qt 安装目录缺少 `LGPL-3.0-only.txt` 或 `qtimageformats-6.11.1.spdx`，脚本会使用深度 SDK 中同版本的文件，并按 SDK 清单校验 SHA-256。首次构建时，将 `DCTS_DEPTH_SDK_DIR` 指向[固定清单的 Windows SDK 3.3.0 IMU 发布包](../SDK_SYNC_CHECKLIST.md)解包目录。每版使用 `x64/validation/` 下的独立构建目录。
+在 PowerShell 7 中从项目根目录运行。需要 VS 2022 v143、Qt 6.11.1 MSVC x64、Inno Setup 和简体中文消息文件。按 [SDK 依赖表](../SDK_SYNC_CHECKLIST.md) 配置相机、磁触觉和正常版所需的手套 SDK。若 Qt 缺少 LGPL 许可或图像格式清单，脚本可使用同版本深度 SDK 已核对的许可材料。每版使用独立的新构建目录。
 
 ```powershell
 $work = Join-Path $PWD ('x64/validation/installer-' + (Get-Date -Format 'yyyyMMdd-HHmmss'))
@@ -25,7 +25,7 @@ $installerArgs = @{
 
 `-StageOnly` 生成暂存载荷。脚本从编译好的桌面 EXE 读取版本及功能，并将其与源配置、Git 提交、工作区指纹和 EXE 的 SHA-256 一并记录。使用 `-UseStagedPayload` 时传入相同的 `-Edition`，脚本会复核上述记录和 SDK 运行载荷。安装版本从 `DCTS_APP.json` 读取。`触想工作台-客户版-v<版本>-x64.exe` 或 `触想工作台-内测版-v<版本>-x64.exe` 与各自的 `.sha256` 生成在 `delivery/`。
 
-打开 `DctsCleanInstall.wsb` 可在关闭网络和 vGPU 的 Windows Sandbox 中执行离线安装检查，报告写入 `sandbox-results/`。完整检查覆盖安装器和 EXE 摘要、对应版本的成像菜单、SDK 版本、八组离线专项、窗口启动、重装和卸载。`-SmokeOnly` 执行较短的安装、启动、关闭及卸载检查。
+打开 `DctsCleanInstall.wsb` 可在关闭网络和 vGPU 的 Windows Sandbox 中执行离线安装检查，报告写入 `sandbox-results/`。完整检查覆盖实际安装器及文件摘要、模块、菜单、SDK 版本、离线专项、主窗口启动、切换模块、保留选择、重装和卸载。`-SmokeOnly` 执行较短的安装、启动、关闭及卸载检查。
 
 本机 Windows 可在管理员 PowerShell 运行同一 `sandbox-test.ps1`，传入 `-InputDirectory`、`-ResultsDirectory` 和全新的 `-NativeInstallDirectory`。脚本核对同一安装器的摘要，运行安装后的离线专项并卸载测试副本。实机验证见 [测试文档](TESTING.md#实机专项)。
 

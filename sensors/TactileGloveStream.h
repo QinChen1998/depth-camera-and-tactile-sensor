@@ -1,6 +1,7 @@
 #pragma once
 #include "TactileGloveLayout.h"
 #include "TactileGloveSdk.h"
+#include <CxwlGlove.hpp>
 #include <QByteArray>
 #include <deque>
 #include <optional>
@@ -9,7 +10,6 @@ namespace tactileGlove {
 inline constexpr int GloveRegions = CXG_REGION_COUNT, PacketBytes = CXG_PACKET_BYTES;
 static_assert(GloveRegions == 13 && WireSlots == CXG_SLOT_COUNT);
 inline constexpr qint64 StreamTimeoutUs = 1000000, PositionTimeoutUs = 300000;
-inline constexpr std::array<int, GloveRegions> SdkToRegion{1, 0, 4, 3, 2, 7, 6, 5, 10, 9, 8, 12, 11};
 
 struct WirePosition {
     quint8 status = 1, count = 0;
@@ -63,10 +63,14 @@ class GloveStream {
     std::optional<quint64> spanUs(qint64 localUs) const;
     GloveHealth health;
     std::array<PositionState, GloveRegions> regions;
+    // Optional raw sensors do not take part in finger mapping, tare, or availability.
+    std::array<CxgRegion, 2> palms{};
+    std::array<quint64, 2> palmUpdateUs{};
     quint32 frameSeq = 0;
     quint64 publishedUs = 0, packets = 0, gaps = 0, duplicates = 0, unordered = 0, malformed = 0, restarts = 0;
     qint64 arrivalUs = -1;
   private:
+    cxwl::glove::SampleTracker m_samples;
     bool m_handTared = false;
 };
 } // namespace tactileGlove

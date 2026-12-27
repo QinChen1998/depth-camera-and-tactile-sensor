@@ -41,6 +41,7 @@ struct HistorySample {
     qint64 timeNs = 0;
     std::array<std::array<Force,2>,3> forces{}; // [sensor type][0 total, 1 module]
     std::array<QVector<Force>,3> pointForces; // Raw measurements only, never interpolated glyphs.
+    std::shared_ptr<const CxtFrame> sdk;
     bool startsSegment = false;
     bool bridgeFromPrevious = false; // Dashed display interpolation, not another measurement.
 };
@@ -57,7 +58,7 @@ public:
     }
     bool append(const Frame &frame) {
         if(!m_gate.accept(frame)) return false;
-        HistorySample sample; sample.timeNs=frame.monotonicNs; sample.startsSegment=m_break;
+        HistorySample sample; sample.sdk=frame.sdk; sample.timeNs=frame.monotonicNs; sample.startsSegment=m_break;
         sample.bridgeFromPrevious=m_break&&m_bridge&&!m_samples.empty()
             &&frame.monotonicNs-m_samples.back().timeNs<=BridgeWindowNs;
         m_break=false;m_bridge=false;

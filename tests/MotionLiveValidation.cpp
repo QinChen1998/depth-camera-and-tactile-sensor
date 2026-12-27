@@ -87,7 +87,9 @@ QJsonObject snapshot(const Session &s) {
 
 bool continuousStream(const Session &s) {
     const auto &v=s.status();
-    return s.tripleReady() && s.info().epoch==v.session_epoch && v.profile==CXWL_MOTION_IMU
+    const auto hz=s.info().syncRgbHz;
+    const auto profile=hz==30?CXWL_MOTION_SYNC_RGB30:hz==15?CXWL_MOTION_SYNC:CXWL_MOTION_IMU;
+    return s.tripleReady() && s.info().epoch==v.session_epoch && v.profile==profile
         && v.state==CXWL_MOTION_RAW_READY && !s.missingSamples() && !v.host_dropped_samples
         && !v.source_missing_samples && !v.fifo_restarts && !v.pipe_gaps
         && s.rate()>0 && std::isfinite(s.rate());
@@ -364,6 +366,8 @@ void replay(Result &out) {
 void live(Result &out,const QString &task,int seconds) {
     QSettings().setValue("depth/imagingScheme",QLatin1String(RvSessionController::Native48ExtendedIntegrationScheme));
     QSettings().setValue("motion/enable",true);
+    const int syncHz=task=="sync15"?15:task=="sync30"?30:0;
+    QSettings().setValue("motion/syncRgbHz",syncHz);
     RvSessionController controller;
     controller.initializeDepthSdk();
     auto *sdk=controller.depthSdk();
@@ -381,9 +385,46 @@ void live(Result &out,const QString &task,int seconds) {
     const bool survey=task=="survey";
     Window window(&controller, nullptr, Workbench::contactFactoryFor());
     window.resize(1240,800);
-    window.showPage(0);
+    if (survey) window.showPage(0);
     int errors=0;
+    int rgbFrames=0, depthFrames=0, matched=0, intermediate=0;
+    struct ClockCheck {
+        qint64 warmup=0, noFit=0, rejected=0, resets=0, invalidAfterLock=0;
+        bool locked=false;
+    } times;
+    qint64 firstTof=0,lastTof=0,maxBound=0,maxSpan=0;
     QObject context;
+    QObject::connect(&s,&Session::imuBatchAccepted,&context,[&](const Packet &p) {
+        for (const auto &sample:p.samples) {
+            const auto flags=sample.flags;
+            times.warmup+=bool(flags & CXWL_IMU_TIME_WARMUP);
+            times.noFit+=bool(flags & CXWL_IMU_NO_FIT);
+            times.rejected+=bool(flags & CXWL_IMU_TICK_REJECTED);
+            times.resets+=bool(flags & CXWL_IMU_CLOCK_RESET);
+            if (flags & CXWL_IMU_TIME_VALID) times.locked=true;
+            else if (times.locked) ++times.invalidAfterLock;
+        }
+    });
+    // Observe the same delivery path as the presentation widgets. A base
+    // camera (or explicitly disabled IMU) has no motion session images.
+    QObject::connect(&controller,&RvSessionController::cameraFrameReady,&context,[&](const QImage &image) {
+        if (image.size()==QSize(2304,1296)) ++rgbFrames;
+        if (sdk->activeSyncHz()==30 && s.video().sequence && s.video().sync.isEmpty()) ++intermediate;
+    });
+    QObject::connect(&controller,&RvSessionController::depthFrameReady,&context,
+                     [&](const QByteArray &depth,const QJsonObject &meta) {
+        if (depth.size()!=48*32*4 || meta["width"]!=48 || meta["height"]!=32) return;
+        ++depthFrames;
+        if (meta["protocol"]=="SYN1" && s.depth().radial==depth
+            && DepthSdkFrames::synchronizedSamples(meta,s.depth(),s.pairedVideo()).size()==depth.size()) {
+            const auto &group=s.depth().sync;
+            ++matched;
+            lastTof=group["tof_ns"].toInteger();
+            if (!firstTof) firstTof=lastTof;
+            maxSpan=std::max(maxSpan,group["span_ns"].toInteger());
+            maxBound=std::max(maxBound,group["bound_ns"].toInteger());
+        }
+    });
     QObject::connect(sdk,&DepthSdkClient::captureError,&context,[&](const QString &category,const QJsonObject &){
         out.data["capture_error"]=category;
         ++errors;
@@ -396,16 +437,21 @@ void live(Result &out,const QString &task,int seconds) {
     };
     auto stream=[&](int mode,bool imu,const QString &stage,const QString &previous=QString()){
         QElapsedTimer clock; clock.start();
+        const auto needsImu=[&]{return imu && (task!="profile" || s.hasImu(mode));};
         auto ready=[&] {
-            return sdk->captureStatus()==DepthSdkClient::CaptureStatus::Running && !sdk->busy()
-                && !s.info().generation.isEmpty() && s.info().generation!=previous && int(s.info().mode)==mode
+            if (sdk->captureStatus()!=DepthSdkClient::CaptureStatus::Running || sdk->busy()
+                || !s.deviceCapabilities().size) return false;
+            if (!needsImu()) return !s.imuFresh() && !s.samplesReceived() && rgbFrames>=30 && depthFrames>=10;
+            // The SDK may deliver several seconds of raw IMU before the
+            // first SYN1 group. Collect a real window of depth observations.
+            if (syncHz && sdk->activeSyncHz()==syncHz && depthFrames<60) return false;
+            return !s.info().generation.isEmpty() && s.info().generation!=previous && int(s.info().mode)==mode
                 && s.imagesFresh() && s.info().accepts(s.video()) && s.info().accepts(s.depth())
                 && s.video().rgb.size()==QSize(2304,1296)
                 && s.depth().grid==RvDtofCandidates::nativeDepthGrid(RvDtofCandidates::modeForSdkMode(mode))
-                && (imu ? s.tripleReady() && s.samplesReceived()>=3456
-                        : !s.imuFresh() && !s.samplesReceived() && s.video().sequence>=30);
+                && s.tripleReady() && s.samplesReceived()>=3456;
         };
-        waitUntil(45000,[&]{return (ready() && (!imu || s.pose().valid || task=="stability"))
+        waitUntil(45000,[&]{return (ready() && (!needsImu() || s.pose().valid || task=="stability"))
                 || errors || sdk->captureStatus()==DepthSdkClient::CaptureStatus::Failed;});
         const auto ok=ready() && registered() && !errors;
         auto row=snapshot(s);
@@ -416,10 +462,24 @@ void live(Result &out,const QString &task,int seconds) {
         row["link"]=int(s.link());
         row["capture_state"]=int(sdk->captureStatus());
         row["controller_busy"]=controller.busy();
+        row["rgb_delivered"]=rgbFrames;
+        row["depth_delivered"]=depthFrames;
+        row["sync_hz"]=sdk->activeSyncHz();
+        row["sync_matched"]=matched;
+        row["rgb_intermediate"]=intermediate;
+        row["sync_unavailable"]=sdk->syncUnavailable();
+        row["imu_clock"]=QJsonObject{{"warmup",times.warmup},{"no_fit",times.noFit},
+            {"tick_rejected",times.rejected},{"clock_reset",times.resets},{"invalid_after_lock",times.invalidAfterLock}};
+        if (lastTof>firstTof) {
+            row["sync_depth_hz"]=(matched-1)*1e9/(lastTof-firstTof);
+            row["max_span_ns"]=maxSpan;
+            row["max_bound_ns"]=maxBound;
+        }
+        row["imu_controls"]=sdk->motionToolsAvailable();
         out.data[stage]=row;
         out.test(stage,ok);
-        const bool attitudeReady=!imu || (s.pose().valid && !s.pose().saturated);
-        if (imu) {
+        const bool attitudeReady=!needsImu() || (s.pose().valid && !s.pose().saturated);
+        if (needsImu()) {
             out.test(stage+"_continuous",continuousStream(s));
             out.test(stage+"_attitude",attitudeReady);
         }
@@ -431,6 +491,9 @@ void live(Result &out,const QString &task,int seconds) {
     auto start=[&](bool motion,const QString &stage) {
         if (!registered() || !sdk->userStopped() || sdk->busy()) return false;
         if (sdk->motionRequested()!=motion && !sdk->setMotionRequested(motion)) return false;
+        rgbFrames=depthFrames=matched=intermediate=0;
+        times={};
+        firstTof=lastTof=maxBound=maxSpan=0;
         controller.start();
         return stream(1,motion,stage);
     };
@@ -446,10 +509,19 @@ void live(Result &out,const QString &task,int seconds) {
             {"rgb_count",int(hardware.rgb_count)},{"tof_count",int(hardware.tof_count)},{"imu_count",int(hardware.imu_count)},
             {"depth_modes",int(hardware.depth_modes)},{"tof_mount_degrees",hardware.tof_mount_degrees},
             {"mount_source",int(hardware.mount_source)}};
-        out.test("verified_streams",hardware.rgb_count==1 && hardware.tof_count==1 && hardware.imu_count==1
-            && cap.imu_modes==hardware.imu_modes && (cap.imu_modes & 1) && cap.axes==6 && cap.tick_bits==24
-            && cap.batch_capacity==24 && cap.accel_si_per_lsb>0 && cap.gyro_si_per_lsb>0);
-        out.test("live_sample",s.source()==Session::Source::Camera && !s.info().simulated && s.imuFresh());
+        const bool capable=s.hasImu(1);
+        out.test("verified_streams",hardware.rgb_count==1 && hardware.tof_count==1 && (hardware.depth_modes & 1)
+            && sdk->motionToolsAvailable()==capable && (capable
+              ? cap.imu_modes==hardware.imu_modes && (cap.imu_modes & 1) && cap.axes==6 && cap.tick_bits==24
+                && cap.batch_capacity==24 && cap.accel_si_per_lsb>0 && cap.gyro_si_per_lsb>0
+              : task=="profile" && !s.samplesReceived() && !s.tripleReady()));
+        out.test("live_sample",s.source()==Session::Source::Camera && !s.info().simulated && s.imuFresh()==capable
+                 && rgbFrames>0 && depthFrames>0);
+        if (syncHz) {
+            out.test("sync_requested_rate",sdk->activeSyncHz()==syncHz && s.info().syncRgbHz==syncHz);
+            out.test("sync_measurement_groups",matched>=60 && matched==depthFrames && lastTof>firstTof);
+            out.test("sync_intermediate_color",syncHz==30?intermediate>0:intermediate==0);
+        }
         out.save();
         if (task=="stability") {
             window.hide();
@@ -466,7 +538,7 @@ void live(Result &out,const QString &task,int seconds) {
             auto *axes=window.findChild<QLabel *>("motionAxes");
             auto *request=window.findChild<QCheckBox *>("motionRequested");
             waitUntil(2000,[&]{return s.pose().stationary && cal && cal->isEnabled();});
-            out.test("shared_session",window.session()==&s && request && request->isChecked() && !request->isEnabled());
+            out.test("shared_session",window.session()==&s && request && request->isChecked() && request->isEnabled() && sdk->motionToolsAvailable());
             out.test("stationary_zero_bias",s.pose().stationary && s.pose().valid && !s.pose().saturated);
             out.test("six_axes",axes && axes->text().contains("rad/s") && !axes->text().contains("nan"));
             out.test("absolute_heading_guard",zero && (s.info().calibrated || !zero->isEnabled()));
@@ -551,7 +623,7 @@ int runMotionValidation(const QString &path,bool hardware) {
     if (hardware && (qEnvironmentVariable("RV_TEST_OFFLINE_ONLY")=="1"
         || qEnvironmentVariable("DCTS_LIVE_ENABLE")!="1" || qEnvironmentVariable("DCTS_LIVE_SERIAL").isEmpty()
         || qEnvironmentVariable("DCTS_ALLOW_SAVED_TOF_SWITCH")!="1"
-        || !QStringList{"survey","probe","record","rgb8","stability"}.contains(task)
+        || !QStringList{"survey","probe","profile","sync15","sync30","record","rgb8","stability"}.contains(task)
         || seconds<2 || seconds>(task=="stability"?3600:task=="rgb8"?8:120))) return 3;
     if (!hardware && qEnvironmentVariable("RV_TEST_OFFLINE_ONLY")!="1") return 3;
     const QFileInfo result(path);

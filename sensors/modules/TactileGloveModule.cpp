@@ -6,7 +6,19 @@
 #include <QDockWidget>
 #include <QMainWindow>
 
+#include "../TactileGloveSdk.h"
+#include <QJsonObject>
+
 namespace Workbench {
+bool TactileGloveModule::appendEditionInfo(QJsonObject &info)
+{
+    const auto version = tactileGlove::gloveSdkVersion();
+    if (version.isEmpty()) return false;
+    info["glove_sdk_version"] = version;
+    info["glove_sdk_abi"] = int(CXG_ABI_VERSION);
+    return true;
+}
+
 TactileGloveModule::TactileGloveModule(QMainWindow &window)
     : WorkspaceModule(window), m_dock(new QDockWidget(&window))
 {

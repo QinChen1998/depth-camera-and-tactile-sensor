@@ -1,4 +1,4 @@
-#include "../sensors/TactileSerialSource.h"
+#include "TactileSdkFixtures.h"
 #include "../sensors/TactileHistory.h"
 #include <QFile>
 #include <QTextStream>
@@ -30,6 +30,8 @@ int runTactileSerialTests(const QString &path)
     QFile out(path);if(!out.open(QIODevice::WriteOnly|QIODevice::Text))return 3;QTextStream report(&out);int failures=0;
     const auto check=[&](bool ok,const char *name){report<<(ok?"PASS ":"FAIL ")<<name<<'\n';if(!ok)++failures;};
     using namespace tactile;SerialSettings s;s.port="TEST";
+    check(sdkCompatible() && Cxt_AbiVersion()==1 && QByteArray(Cxt_Version())=="1.1.1",
+          "magnetic SDK 1.1.1 / ABI 1 loaded");
     check(s.intervalMs==10&&s.valid(),"serial settings default to a valid 10 ms request gap");
     for(int interval:{0,1,4,5,9,60001}){auto invalid=s;invalid.intervalMs=interval;
         check(!invalid.valid(),"request gaps outside 10-60000 ms are rejected");}
@@ -91,9 +93,11 @@ int runTactileSerialTests(const QString &path)
     check(config.writeAcknowledged&&config.addressVerified&&config.saveAcknowledged&&saveRegister==0x465d&&writeCount==2,
         "deferred-address device: one address write, strict readback, one explicit decimal save");
     configuredAddress=1;deviceAddress=1;writeCount=0;immediate=true;
-    config=configureTactileDevice(1,2,SaveCandidate::Hex466F,exchange);
-    check(config.saveAcknowledged&&config.respondingAddress==2&&saveRegister==0x466f&&writeCount==2,
-        "immediate-address device: read-only probe of new ID then selected save, no alternate save");
+    config=configureTactileDevice(1,2,SaveCandidate(2),exchange);
+    check(!config.writeAttempted&&writeCount==0,"alternate save is not an SDK operation");
+    config=configureTactileDevice(1,2,SaveCandidate::Decimal18013,exchange);
+    check(config.saveAcknowledged&&config.respondingAddress==2&&saveRegister==0x465d&&writeCount==2,
+        "immediate-address device: read-only probe of new ID then SDK save, no alternate save");
     deviceAddress=1;configuredAddress=1;immediate=false;badCrc=true;writeCount=0;
     config=configureTactileDevice(1,2,SaveCandidate::Decimal18013,exchange);
     check(!config.readOk&&!config.writeAttempted&&writeCount==0,"bad CRC preflight fails closed before any write");
@@ -105,7 +109,7 @@ int runTactileSerialTests(const QString &path)
     check(config.writeAttempted&&!config.saveAttempted&&writeCount==1,"lost write acknowledgement is uncertain and never retried");
     dropWrite=false;configuredAddress=1;badReadback=true;writeCount=0;
     config=configureTactileDevice(1,2,SaveCandidate::Decimal18013,exchange);
-    check(config.writeAcknowledged&&!config.addressVerified&&!config.saveAttempted&&writeCount==1,"mismatched readback cannot trigger saving");
+    check(config.writeAttempted&&!config.addressVerified&&!config.saveAttempted&&writeCount==1,"mismatched readback cannot trigger saving");
     badReadback=false;configuredAddress=1;writeCount=0;readCount=0;
     for(const auto pair: {QPair<int,int>{1,128},{1,1},{-1,2}})
         check(!configureTactileDevice(pair.first,pair.second,SaveCandidate::Decimal18013,exchange).writeAttempted,"invalid/unchanged write rejected before transport");
@@ -243,8 +247,8 @@ int runTactileSerialTests(const QString &path)
         "public communication ID differs from stored ID and still permits an explicit address change");
     resetBaud();parameterId=activeId=0;
     config=configureTactileDevice(0,0,SaveCandidate::Decimal18013,baudExchange,921600,115200);
-    check(config.baudVerified&&config.saveAcknowledged&&config.configuredAddress==0&&idWrites==0&&baudWrites==1&&saves==1,
-        "baud-only write through ID 0 preserves an initial stored ID 0 without an address write");
+    check(!config.writeAttempted&&idWrites==0&&baudWrites==0&&saves==0,
+        "SDK refuses a baud-only change when the actual stored ID is still 0");
     resetBaud();parameterId=activeId=7;publicAlias=true;
     config=configureTactileDevice(0,0,SaveCandidate::Decimal18013,baudExchange,921600,38400);
     check(config.baudVerified&&config.saveAcknowledged&&config.configuredAddress==7&&idWrites==0&&baudWrites==1&&saves==1,
@@ -271,7 +275,7 @@ int runTactileSerialTests(const QString &path)
         "lost public address write acknowledgement remains uncertain without retry or save");
     resetBaud();parameterId=activeId=0;wrongIdReadback=true;
     config=configureTactileDevice(0,1,SaveCandidate::Decimal18013,baudExchange,921600);
-    check(config.writeAcknowledged&&!config.addressVerified&&!config.saveAttempted&&!saves,
+    check(config.writeAttempted&&!config.addressVerified&&!config.saveAttempted&&!saves,
         "public address readback mismatch cannot trigger saving");
     resetBaud();parameterId=activeId=0;corruptIdReadback=true;
     config=configureTactileDevice(0,1,SaveCandidate::Decimal18013,baudExchange,921600);
@@ -282,11 +286,11 @@ int runTactileSerialTests(const QString &path)
     check(config.addressVerified&&!config.writeAcknowledged&&!config.saveAttempted&&idWrites==1&&baudWrites==1&&!saves,
         "partial combined public write is uncertain and never repeated or saved");
     resetBaud();parameterId=activeId=0;wrongBaudReadback=true;
-    config=configureTactileDevice(0,0,SaveCandidate::Decimal18013,baudExchange,921600,115200);
-    check(!config.baudVerified&&!config.saveAttempted&&!idWrites&&!saves,"public baud readback mismatch cannot save");
+    config=configureTactileDevice(0,1,SaveCandidate::Decimal18013,baudExchange,921600,115200);
+    check(!config.baudVerified&&!config.saveAttempted&&idWrites==1&&!saves,"public baud readback mismatch cannot save");
     resetBaud();parameterId=activeId=0;corruptBaudReadback=true;
-    config=configureTactileDevice(0,0,SaveCandidate::Decimal18013,baudExchange,921600,115200);
-    check(!config.baudVerified&&!config.saveAttempted&&!idWrites&&!saves,"public baud CRC failure cannot save");
+    config=configureTactileDevice(0,1,SaveCandidate::Decimal18013,baudExchange,921600,115200);
+    check(!config.baudVerified&&!config.saveAttempted&&idWrites==1&&!saves,"public baud CRC failure cannot save");
     resetBaud();parameterId=activeId=0;rejectSave=true;
     config=configureTactileDevice(0,1,SaveCandidate::Decimal18013,baudExchange,921600,115200);
     check(config.addressVerified&&config.baudVerified&&!config.saveAcknowledged&&saves==1,
@@ -325,79 +329,68 @@ int runTactileSerialTests(const QString &path)
         "00010000000020000180000000580040030000001f570008745600081d000001"
         "24000000009c00fc708e0020010000000000000040160020a55c0300ff000000"
         "80000000e1");
-    const auto zeroFrame=[&](int type,int ms,int offset=0) {
-        auto settings=s;settings.type=type;
-        auto frame=serialFrame(decodeTactileResponse(capturedGood,settings),settings,
-            QUuid("{578a438a-a6c4-49a9-b341-3a968d224001}"),1,quint64(ms+1),qint64(ms+1)*1000000);
-        auto &finger=frame.fingers[type];auto &module=finger.modules[0];module.resultant={};
-        for(int p=0;p<module.points.size();++p) {
-            module.points[p].force={double(200+p+offset),double(-300-p+offset),double(500+p+offset)};
-            module.resultant+=module.points[p].force;
+    // Exercise the SDK's own estimator, including signed deltas, fallback,
+    // rejected inputs, manual tare, reset, diagnostics and each actual model.
+    for (int model : {CXT_MODEL_F, CXT_MODEL_G, CXT_MODEL_S}) {
+        int value = 500;
+        bool corrupt = false;
+        ConfigExchange simulate = [&](const QByteArray &tx) {
+            if (tx.mid(2,2)==QByteArray::fromHex("44c0")) {
+                QByteArray reply = QByteArray::fromHex("0103020000");
+                reply[4] = char(model);
+                return sealConfig(reply);
+            }
+            if (corrupt) return capturedBad;
+            auto reply = capturedGood.first(131);
+            reply[3] = char(value >> 8); reply[4] = char(value);
+            return sealConfig(reply);
+        };
+        const auto opt = sdkOptions(s, true);
+        CxtSession *handle = nullptr;
+        const auto opened = Cxt_OpenTransport(fixtureExchange, &simulate, &opt, &handle);
+        check(opened == CXT_OK && Cxt_Start(handle) == CXT_OK, "SDK test transport identifies and starts each model");
+        if (!handle) continue;
+        CxtFrame frame{sizeof(CxtFrame)};
+        bool collected = true;
+        QElapsedTimer budget; budget.start();
+        do {
+            if (model == CXT_MODEL_S) value = 1500 - value;
+            collected &= Cxt_ReadFrame(handle, 300, &frame) == CXT_OK;
+        } while (collected && (frame.flags & CXT_ZERO_PENDING) && budget.elapsed() < 1600);
+        check(collected && frame.model == model && (frame.flags & CXT_ZERO_VALID)
+              && bool(frame.flags & CXT_ZERO_FALLBACK) == (model == CXT_MODEL_S)
+              && (model == CXT_MODEL_S ? frame.zero_samples == 1 : frame.zero_samples >= 6),
+              "SDK stable mean and deadline fallback are propagated by flags");
+        const auto base = sdkFrame(frame, QUuid::createUuid(), 1, true);
+        check(validateFrame(base) && base.fingers[model-1].modules[0].points[0].force.x == value,
+              "software baseline matches SDK raw minus delta");
+        const auto generation = frame.generation;
+        check(Cxt_Zero(handle) == CXT_OK, "manual SDK zero accepts recent measurement");
+        value -= 151;
+        check(Cxt_ReadFrame(handle,300,&frame)==CXT_OK && (frame.flags & CXT_ZERO_MANUAL)
+              && frame.delta[0].x==-151, "SDK manual zero delta starts at next sample");
+        CxtDisplay display{sizeof(CxtDisplay)};
+        for (uint32_t density = CXT_NATIVE; density <= CXT_DENSE; ++density) {
+            check(Cxt_MakeDisplay(&frame,density,CXT_DELTA,151,&display)==CXT_OK &&
+                  display.points[0].value[0]==0 && display.sum.x==0 && frame.delta[0].x==-151,
+                  "SDK inclusive XY suppression never changes raw frame or delta");
         }
-        finger.resultant=module.resultant;return frame;
-    };
-    for(int type=0;type<3;++type) {
-        TactileAutoZero zero;
-        for(int ms=0;ms<500;ms+=10)zero.observe(zeroFrame(type,ms,ms<150?8000:(ms%20?10:-10)),ms);
-        check(zero.collecting()&&!zero.result().baseline.valid,"auto zero never uses the settling transient or finishes before 500 ms");
-        zero.observe(zeroFrame(type,500,-10),500);
-        const auto result=zero.result();
-        check(result.phase==AutoZeroPhase::Complete&&result.elapsedMs==500&&result.sampleCount==31
-            &&validateFrame(result.baseline)&&result.baseline.hardwareType==type,
-            "F/G/S auto zero averages a stable native window with valid identity and sums at 500 ms");
-        const auto &points=result.baseline.fingers[type].modules[0].points;
-        bool mean=true;
-        for(int p=0;p<points.size();++p)mean &= sameForce(points[p].force,{double(200+p),double(-300-p),double(500+p)});
-        check(mean,"every native point and axis uses its rounded multi-frame mean, independent of selected UI point");
-        zero.observe(zeroFrame(type,600,2000),600);
-        check(zero.result().baseline.sequence==result.baseline.sequence&&zero.result().elapsedMs==500,
-            "auto zero is fixed after completion and cannot absorb later contact");
-    }
-    {
-        TactileAutoZero noisy,drifting,sparse,duplicates,foreign;
-        for(int ms=0;ms<=900;ms+=10) {
-            noisy.observe(zeroFrame(0,ms,ms%20?200:-200),ms);
-            drifting.observe(zeroFrame(0,ms,ms/3),ms);
-            if(ms%200==0)sparse.observe(zeroFrame(0,ms),ms);
-            duplicates.observe(zeroFrame(0,0),ms);
-            auto f=zeroFrame(0,ms);if(ms>0)f.generation=2;foreign.observe(f,ms);
-        }
-        sparse.advance(900);
-        for(const auto *zero:{&noisy,&drifting,&sparse,&duplicates,&foreign})
-            check(zero->result().phase==AutoZeroPhase::Complete&&validateFrame(zero->result().baseline)
-                &&zero->result().sampleCount==1&&zero->result().elapsedMs==900,
-                "deadline automatically sets one zero from the last valid frame when a stable mean is unavailable");
-        check(noisy.result().baseline.sequence==901&&drifting.result().baseline.sequence==901
-            &&sparse.result().baseline.sequence==801&&duplicates.result().baseline.sequence==1
-            &&foreign.result().baseline.generation==1&&foreign.result().baseline.sequence==1,
-            "deadline zero uses the latest trusted native frame without accepting duplicates or a foreign session");
-        const auto fallbackSequence=noisy.result().baseline.sequence;
-        noisy.observe(zeroFrame(0,1000,2000),1000);
-        check(noisy.result().baseline.sequence==fallbackSequence&&noisy.result().sampleCount==1,
-            "deadline fallback runs only once and does not follow later measurements");
-        for(bool badCrc:{false,true}) {
-            TactileAutoZero tail;tail.observe(zeroFrame(0,0),0);
-            auto bad=zeroFrame(0,901,4000);
-            if(badCrc){bad.crcVerified=false;bad.crcOk=false;}else bad.rangeOk=false;
-            tail.observe(bad,901);
-            check(tail.result().phase==AutoZeroPhase::Complete&&tail.result().baseline.sequence==1
-                &&tail.result().baseline.crcOk&&tail.result().baseline.rangeOk,
-                "corrupt or out-of-range deadline data cannot replace the previous valid zero candidate");
-        }
-        TactileAutoZero cancelled;cancelled.observe(zeroFrame(0,0),0);cancelled.cancel();cancelled.advance(900);
-        check(cancelled.result().phase==AutoZeroPhase::Failed&&!cancelled.result().baseline.valid,
-            "explicit cancellation does not trigger deadline fallback");
-        TactileAutoZero invalid;
-        for(int ms=0;ms<=1000;ms+=10){auto f=zeroFrame(0,ms);f.crcVerified=false;f.crcOk=false;invalid.observe(f,ms);}
-        check(!invalid.result().started&&!invalid.result().baseline.valid,"CRC-off diagnostic data cannot start or initialize auto zero");
-        TactileAutoZero gaps;
-        for(int ms=0;ms<=500;ms+=10){auto f=zeroFrame(0,ms);if(ms%70==0&&ms>0)f.crcOk=false;gaps.observe(f,ms);}
-        check(gaps.result().phase==AutoZeroPhase::Complete&&gaps.result().sampleCount<31,
-            "isolated corrupt replies are excluded while a sufficiently dense stable series still completes");
-        TactileAutoZero slowWire;
-        for(int ms=0;ms<=540;ms+=45)slowWire.observe(zeroFrame(0,ms),ms);
-        check(slowWire.result().phase==AutoZeroPhase::Complete&&slowWire.result().elapsedMs<=900,
-            "native transmission time at the slow supported baud can still supply a stable multi-frame zero");
+        corrupt = true;
+        check(Cxt_ReadFrame(handle,300,&frame)==CXT_CRC_ERROR && Cxt_Zero(handle)==CXT_NO_ZERO,
+              "CRC failure cannot supply a manual zero");
+        CxtDiagnostics diagnostic{sizeof(CxtDiagnostics)};
+        check(Cxt_GetDiagnostics(handle,&diagnostic)==CXT_OK && diagnostic.crc_errors==1 &&
+              diagnostic.rx_bytes==capturedBad.size() && diagnostic.requests==diagnostic.accepted+1,
+              "SDK counters retain the rejected transaction");
+        corrupt = false;
+        check(Cxt_ReadFrame(handle,300,&frame)==CXT_OK && frame.sequence == diagnostic.requests+1 &&
+              Cxt_ClearZero(handle)==CXT_OK && Cxt_ReadFrame(handle,300,&frame)==CXT_OK &&
+              Cxt_MakeDisplay(&frame,CXT_NATIVE,CXT_DELTA,0,&display)==CXT_NO_ZERO,
+              "failure leaves a sequence gap and clearing tare invalidates delta");
+        check(Cxt_Stop(handle)==CXT_OK && Cxt_Start(handle)==CXT_OK && Cxt_ReadFrame(handle,300,&frame)==CXT_OK &&
+              frame.generation!=generation && frame.sequence==1 && (frame.flags & CXT_ZERO_PENDING),
+              "SDK restart creates a fresh generation and zero");
+        Cxt_Close(handle);
     }
     for(int interval:{10,100,1000,60000}) {
         TactileSerialSource zeroing;SerialSettings settings=s;settings.intervalMs=interval;
@@ -485,21 +478,18 @@ int runTactileSerialTests(const QString &path)
         &&trustedFrame.fingers[0].modules[0].points[15].force.x==-22,
         "captured valid reply verifies literal wire CRC and signed values");
     const auto rejectedSample=decodeTactileResponse(capturedBad,s);
-    check(capturedBad.size()==133&&!rejectedSample.accepted&&!rejectedSample.crcOk&&!rejectedSample.rangeOk
-        &&rejectedSample.rx==capturedBad&&rejectedSample.registers.size()==64
-        &&rejectedSample.registers[27]==5632&&rejectedSample.registers[29]==65535,
-        "captured corrupt reply rejected with raw bytes and spike retained for diagnosis");
+    check(capturedBad.size()==133&&!rejectedSample.accepted&&!rejectedSample.crcOk
+        &&rejectedSample.rx==capturedBad&&rejectedSample.registers.isEmpty(),
+        "captured corrupt reply retains only diagnostic bytes");
     auto uncheckedSettings=s;uncheckedSettings.verifyCrc=false;
     const auto uncheckedSample=decodeTactileResponse(capturedBad,uncheckedSettings);
     const auto uncheckedFrame=serialFrame(uncheckedSample,uncheckedSettings,capturedSession,1,2,2);
-    check(uncheckedSample.accepted&&!uncheckedSample.verifyCrc&&!uncheckedSample.crcOk&&!uncheckedSample.rangeOk
-        &&uncheckedSample.rx==rejectedSample.rx&&uncheckedSample.registers==rejectedSample.registers
-        &&validateFrame(uncheckedFrame)&&uncheckedFrame.fingers[0].modules[0].points[9].force.z==65535,
-        "CRC bypass exposes identical captured raw values with failed integrity flags");
+    check(!uncheckedSettings.valid()&&!uncheckedSample.accepted&&!validateFrame(uncheckedFrame),
+        "CRC bypass is rejected before consumption");
     TactileDisplayFilter capturedDisplay;
     check(capturedDisplay.accept(trustedFrame,5000)&&!capturedDisplay.accept(uncheckedFrame,5000)
         &&capturedDisplay.last.sequence==1&&capturedDisplay.last.fingers[0].modules[0].points[0].force.x==-1,
-        "captured CRC-bad spike cannot replace trusted display even with CRC bypass");
+        "captured CRC-bad spike cannot replace trusted display when a CRC bypass is requested");
     QByteArray response(133,0);response[0]=1;response[1]=3;response[2]=char(128);
     auto word=[&](int i,int v){response[3+2*i]=char(v>>8);response[4+2*i]=char(v);};
     auto seal=[&]{const auto c=tactileCrc(response.first(131));response[131]=char(c);response[132]=char(c>>8);};
@@ -511,12 +501,15 @@ int runTactileSerialTests(const QString &path)
         TactileHistory h;h.begin(f.sessionId,1);check(h.append(f)&&h.samples().size()==1&&!h.append(f),"hardware history and duplicate rejection");
         auto bad=f;bad.fingers[(type+1)%3].valid=true;check(!validateFrame(bad),"hardware frame cannot invent other sensors");
     }
-    s.type=0;response[131]^=1;sample=decodeTactileResponse(response,s);check(!sample.accepted&&!sample.crcOk&&sample.registers.size()==64,"CRC reject retains diagnostic raw words");
-    s.verifyCrc=false;sample=decodeTactileResponse(response,s);check(sample.accepted&&!sample.crcOk,"CRC bypass explicit and observable");
-    auto f=serialFrame(sample,s,QUuid::createUuid(),1,1,1);check(validateFrame(f)&&!f.crcVerified&&!f.crcOk,"unverified hardware provenance");f.crcVerified=true;check(!validateFrame(f),"bad CRC cannot claim verification");
-    response[0]=2;check(!decodeTactileResponse(response,s).accepted,"ID remains checked without CRC");response[0]=1;
-    response[1]=4;check(!decodeTactileResponse(response,s).accepted,"function remains checked without CRC");response[1]=3;
-    check(!decodeTactileResponse(response.first(100),s).accepted&&!decodeTactileResponse(response+QByteArray(1,0),s).accepted,"short and excess frames rejected without CRC");
+    s.type=0;response[131]^=1;sample=decodeTactileResponse(response,s);
+    check(!sample.accepted&&!sample.crcOk&&sample.registers.isEmpty()&&sample.rx==response,
+          "CRC reject retains bytes only, no parsed data");
+    auto f=serialFrame(sample,s,QUuid::createUuid(),1,1,1);
+    check(!validateFrame(f),"bad CRC cannot claim verification");
+    seal();
+    response[0]=2;check(!decodeTactileResponse(response,s).accepted,"ID remains checked by the SDK");response[0]=1;
+    response[1]=4;check(!decodeTactileResponse(response,s).accepted,"function remains checked by the SDK");response[1]=3;
+    check(!decodeTactileResponse(response.first(100),s).accepted&&!decodeTactileResponse(response+QByteArray(1,0),s).accepted,"short and excess frames rejected by the SDK");
     word(2,64624);word(0,32768);seal();sample=decodeTactileResponse(response,s);f=serialFrame(sample,s,QUuid::createUuid(),1,1,1);
     check(sample.accepted&&!sample.rangeOk&&validateFrame(f)&&f.fingers[0].modules[0].points[0].force.z==64624,"out of manual range preserved and flagged, never clipped");
     TactileDisplayFilter display;
@@ -526,7 +519,7 @@ int runTactileSerialTests(const QString &path)
     auto good=serialFrame(sample,s,session,1,1,1);
     check(display.accept(good,5000),"first trusted raw frame initializes display");
     auto corrupt=good;corrupt.sequence=2;corrupt.monotonicNs=2;corrupt.crcOk=false;
-    check(!display.accept(corrupt,5000)&&display.last.sequence==1,"CRC off raw acceptance cannot reach display on CRC failure");
+    check(!display.accept(corrupt,5000)&&display.last.sequence==1,"CRC failure cannot reach display");
     word(0,5011);seal();sample=decodeTactileResponse(response,s);
     auto spike=serialFrame(sample,s,session,1,3,3);
     check(!display.accept(spike,5000)&&display.last.sequence==1&&spike.fingers[0].modules[0].points[0].force.x==5011,"5001 count spike stays raw but does not advance display reference");
@@ -548,7 +541,7 @@ int runTactileSerialTests(const QString &path)
 int runTactileConfigHardware(const QString &path,const QString &port,int baud,int slave,int target,int save,int newBaud)
 {
     tactile::SerialSettings settings;settings.port=port;settings.baud=baud;settings.slave=slave;
-    if(!settings.valid()||target<0||target>127||save<0||save>2||(!target&&!newBaud&&save)
+    if(!settings.valid()||target<0||target>127||save<0||save>1||(!target&&!newBaud&&save)
         ||(newBaud&&(newBaud==baud||(newBaud!=38400&&newBaud!=115200&&newBaud!=921600)))
         ||((target||newBaud)&&((target&&target==slave)||save==0)))return 3;
     QFile file(path);if(!file.open(QIODevice::WriteOnly))return 3;
@@ -650,8 +643,9 @@ int runTactileSerialHardwareUi(const QString &path,const QString &port,bool life
         report<<"HEARTBEAT count="<<heartbeats<<" max_gap_ms="<<maxHeartbeatGap<<'\n';
         return failures?1:0;
     }
-    for(int phase=0;phase<2;++phase) {
-        crc->setChecked(phase==0);bool hardware=false,unverified=false;quint64 sequence=0;QElapsedTimer t;t.start();
+    {
+        constexpr int phase = 0;
+        bool hardware=false,unverified=false;quint64 sequence=0;QElapsedTimer t;t.start();
         qint64 trustedObservedMs=-1;int heldObservations=0,heldFailures=0;
         while(t.elapsed()<15000) {
             wait(25);const auto &f=w.frame();
@@ -679,7 +673,7 @@ int runTactileSerialHardwareUi(const QString &path,const QString &port,bool life
             else report<<"INFO No short rejected-frame interval observed for hardware hold check\n";
             report<<"HOLD observations="<<heldObservations<<" failures="<<heldFailures<<'\n';
         }
-        if(phase)check(unverified,"CRC off displays explicitly unverified frames");
+        check(!unverified,"SDK never publishes unverified frames");
     }
     for(int type:{1,2}) {w.findChild<QPushButton*>(QString("finger%1").arg(type))->click();wait(100);
         check(!w.frame().valid&&!adapter->valid()&&table->rowCount()==(type==2?16:20)

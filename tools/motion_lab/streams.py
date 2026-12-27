@@ -107,6 +107,29 @@ class Calibration(Pinhole):
         self.K[:2, 2] = (self.K[:2, 2]+.5)*(width/2304.)-.5
 
 
+def sync_group(row, event, hz):
+    """Validate the recorded SDK group, without guessing from arrival or cadence."""
+    if row.get("sync_role") == "intermediate":
+        require(hz == 30 and row["stream"] == "rgb" and "sync" not in row, "Invalid SYN1 intermediate")
+        return None
+    group = row.get("sync")
+    integer = ("rgb_sequence", "tof_sequence", "imu_sequence", "rgb_ns", "tof_ns", "imu_ns",
+               "imu_epoch", "tick24", "span_ns", "bound_ns")
+    require(row.get("sync_role") == "paired" and isinstance(group, dict)
+            and all(type(group.get(k)) is int and 0 <= group[k] < 2**63 for k in integer)
+            and all(group[k] for k in integer[:6]) and group["tick24"] < 2**24
+            and group[row["stream"]+"_sequence"] == event.seq and group[row["stream"]+"_ns"] == event.source_ns,
+            "Invalid SYN1 identity")
+    stamps = [group[k] for k in ("rgb_ns", "tof_ns", "imu_ns")]
+    require(max(stamps)-min(stamps) == group["span_ns"] <= group["bound_ns"] < 5000000
+            and abs(stamps[0]-stamps[2]) < 1000000, "Invalid SYN1 timing")
+    for name in ("gyro_rad_s", "specific_force_m_s2"):
+        axes = group.get(name)
+        require(isinstance(axes, list) and len(axes) == 3
+                and all(type(v) in (int, float) and math.isfinite(v) for v in axes), "Invalid SYN1 sample")
+    return group
+
+
 class Recording:
     def __init__(self, source, *, use_depth=True):
         source = Path(source)
@@ -128,11 +151,18 @@ class Recording:
                 and m["rgb_encoding"] in ("jpeg95", "rgb8") and m["hardware_synchronized"] is False
                 and m["tof_planes"] == "radial_m_f32le,snr_u8,valid_u8,xyz_m_3xf32le",
                 "The lab requires a complete workbench recording with 48 x 32 ToF")
+        self.sync_hz = m.get("sync_rgb_hz", 0)
+        self.sync_colors = {}
+        clocks = CLOCKS
+        if "sync_rgb_hz" in m or "synchronization" in m:
+            require(type(self.sync_hz) is int and self.sync_hz in (15, 30)
+                    and m.get("synchronization") == "SYN1" and "index_sha256" in m, "Invalid SYN1 profile")
+            clocks = dict(CLOCKS, rgb="board_monotonic_ns")
         require(isinstance(m.get("capture_generation"), str) and 0 < len(m["capture_generation"]) <= 128
                 and type(m.get("session_epoch")) is int and 0 <= m["session_epoch"] < 2**63
                 and type(m.get("host_start_ns")) is int and 0 < m["host_start_ns"] < 2**63
                 and type(m.get("simulated")) is bool and type(m.get("mount_calibrated")) is bool
-                and m.get("clocks") == CLOCKS and m.get("error") == ""
+                and m.get("clocks") == clocks and m.get("error") == ""
                 and isinstance(m.get("initial_pose"), dict), "Invalid recording identity or clock domains")
         validate_attitude(m)
         orientation = m.get("tof_mount_degrees", -1)
@@ -153,6 +183,7 @@ class Recording:
         previous = flagged = 0
         bound = "index_sha256" in m
         require(bound or "tof_mount_degrees" not in m, "ToF mount needs a bound recording index")
+        pending_group = None
         digest = hashlib.sha256()
         with (self.path / "frames.jsonl").open("rb") as stream:
             for index, line in enumerate(iter(lambda: stream.readline(4096), b"")):
@@ -162,12 +193,14 @@ class Recording:
                     digest.update(line)
                 if bound and not index:
                     require(all(type(j.get(k)) is type(m[k]) and j[k] == m[k] for k in IDENTITY)
+                            and ("sync_rgb_hz" in j) == ("sync_rgb_hz" in m)
+                            and type(j.get("sync_rgb_hz", 0)) is int and j.get("sync_rgb_hz", 0) == self.sync_hz
                             and ("tof_mount_degrees" in j) == ("tof_mount_degrees" in m)
                             and type(j.get("tof_mount_degrees", -1)) is int
                             and j.get("tof_mount_degrees", -1) == orientation,
                             "Index belongs to another capture")
                 else:
-                    require(not any(k in j for k in IDENTITY+("tof_mount_degrees",)), "Unexpected or incomplete capture identity")
+                    require(not any(k in j for k in IDENTITY+("tof_mount_degrees", "sync_rgb_hz")), "Unexpected or incomplete capture identity")
                 kind = j["stream"]
                 require(kind in self.events, "Unexpected stream")
                 event = Event(j["seq"], j["source_ns"], j["elapsed_ns"], j["offset"], j["bytes"],
@@ -178,6 +211,16 @@ class Recording:
                         and event.source_ns > 0 and sequences[kind] < event.seq < 2**63-24
                         and event.offset == positions[kind] and 0 < event.size <= 16*1024*1024
                         and event.offset+event.size <= sizes[kind], "Invalid event or truncated payload")
+                if self.sync_hz and kind != "imu":
+                    group = sync_group(j, event, self.sync_hz)
+                    if kind == "rgb":
+                        pending_group = group
+                    else:
+                        require(group == pending_group, "Mismatched SYN1 group")
+                        self.sync_colors[event.seq] = self.events["rgb"][-1]
+                        pending_group = None
+                else:
+                    require("sync" not in j and "sync_role" not in j, "Unexpected SYN1 group")
                 if self.events[kind]:
                     last = self.events[kind][-1].source_ns
                     require(event.source_ns > last or (kind != "imu" and event.source_ns == last),
@@ -236,11 +279,16 @@ class Recording:
         return data
 
     def pairs(self, seconds=None):
-        """Host arrival is used only for association. Retain the original clock distinction."""
+        """SYN1 binds frame IDs. Independent streams use a bounded nearest arrival."""
         require("tof" in self.payloads, "No depth payload in RGB/IMU mode")
         for depth in self.events["tof"]:
             if seconds and depth.elapsed_ns > seconds*1.e9:
                 break
+            if self.sync_hz:
+                video = self.sync_colors[depth.seq]
+                yield Pair(video, depth, (depth.source_ns-self.origin)*1.e-9,
+                           (video.elapsed_ns-depth.elapsed_ns)/1.e6)
+                continue
             i = bisect.bisect_left(self._rgb_arrival, depth.elapsed_ns)
             video = min(self.events["rgb"][max(i-1, 0):i+1], key=lambda e: abs(e.elapsed_ns-depth.elapsed_ns))
             delta = (video.elapsed_ns-depth.elapsed_ns)/1.e6

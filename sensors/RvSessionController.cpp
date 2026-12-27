@@ -818,8 +818,11 @@ void RvSessionController::setTofProjectionOffset(QPoint offset)
 void RvSessionController::loadTofProjectionOffset()
 {
     if (AppEdition::Customer) return;
+    auto identity = m_device.serial;
+    if (identity.isEmpty() && m_sdk && !m_sdk->selectedProduct().id.isEmpty())
+        identity = m_device.id;
     const auto key = QStringLiteral("depth/tofProjectionOffset/")
-        + (m_device.serial.isEmpty() ? QStringLiteral("unassigned") : m_device.serial);
+        + (identity.isEmpty() ? QStringLiteral("unassigned") : identity);
     if (key == m_tofProjectionSettingsKey) return;
 
     saveTofProjectionOffset();
@@ -877,6 +880,8 @@ QString RvSessionController::hostInferencePreflightError(const QString &scheme) 
 {
     const auto model = scheme.isEmpty() ? assistHostModel() : hostModelForImagingScheme(scheme);
     if (model==QLatin1String(RvCameraView::BenefitModel)) return benefitPreflight();
+    if (m_sdk && m_sdk->activeSyncHz())
+        return tr("Stop synchronized capture before selecting host-assisted depth.");
     const auto startupError = m_hostInferenceStartupErrors.constFind(model);
     return startupError != m_hostInferenceStartupErrors.constEnd() ? startupError.value() : RvAssistDepth::preflightError(model);
 }
@@ -1022,7 +1027,7 @@ void RvSessionController::selectImagingScheme(const QString& scheme,const RvDtof
 
     const bool sdk = usesDepthSdk();
     const bool boardRestart = !sdk || m_dtofMode != RvDtofCandidates::Native48;
-    if (m_sdk && !m_sdk->setMode(CXWL_DEPTH_BOARD)) {
+    if (m_sdk && !m_sdk->setMode(CXWL_DEPTH_BOARD, true)) {
         emit configurationChanged();
         return;
     }

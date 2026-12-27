@@ -19,7 +19,7 @@ class SensorMainWindow final : public QMainWindow {
 public:
     explicit SensorMainWindow(LanguageManager *language, QWidget *parent = nullptr);
     ~SensorMainWindow() override;
-    // Internal composition entry point. Production always uses the full edition.
+    // May select only a nonempty subset of the compiled devices.
     static std::unique_ptr<SensorMainWindow> createForModules(LanguageManager *language,
                                                               Workbench::Devices devices);
     void startDevices();

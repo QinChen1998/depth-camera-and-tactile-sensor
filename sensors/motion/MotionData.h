@@ -3,6 +3,7 @@
 #include <DepthSdk.h>
 #include <QByteArray>
 #include <QImage>
+#include <QJsonObject>
 #include <QQuaternion>
 #include <QVector>
 #include <deque>
@@ -18,6 +19,10 @@ struct Packet {
     quint64 sessionEpoch = 0, sequence = 0, sourceNs = 0;
     qint64 arrivalNs = 0;
     quint32 mode = 0;
+    // SYN1 image callbacks share the same group descriptor. A 30 Hz
+    // intermediate RGB image has an empty descriptor and no matching depth.
+    int syncRgbHz = 0;
+    QJsonObject sync;
     QImage rgb;
     QSize grid;
     QByteArray radial, snr, mask, xyz;
@@ -28,6 +33,9 @@ struct Packet {
     static qint64 nowNs();
     static Packet fromImu(const CxwlDepthImuBatch &batch, quint32 mode);
     static Packet fromImage(const CxwlDepthFrame &frame);
+    bool readSync(const CxwlDepthFrameEx &frame, const QJsonObject &metadata, int hz);
+    static bool validSync(Stream stream, quint64 sequence, quint64 ns, int hz, const QJsonObject &group);
+    bool pairedWith(const Packet &other) const;
     bool setTof(const CxwlDepthFrameEx &frame, const QByteArray &depth, const CxwlDepthFrame &cloud);
     bool valid() const;
     qsizetype memoryCost() const;

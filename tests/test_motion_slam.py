@@ -45,6 +45,19 @@ class TimingTests(unittest.TestCase):
         self.assertEqual(_refine_clock(SimpleNamespace(imu=imu)), dict(reason="missing_mount", applied_ms=0))
         self.assertEqual(_refine_clock(SimpleNamespace(imu=None)), dict(reason="no_valid_imu", applied_ms=0))
 
+    def test_syn1_uses_board_clock_and_only_marked_colors(self):
+        origin = 2**57+107
+        rgb = [event(i, origin+33000000*i, 33000000*i+120000000) for i in range(3)]
+        tof = [event(i, origin+66000000*i+500000, 66000000*i+2000000) for i in range(2)]
+        rec = SimpleNamespace(sync_hz=30, events={"tof": tof, "imu": [event(0, origin-1000000, 0)]},
+                              sync_colors={1: rgb[0], 2: rgb[2]})
+        times, _, info = clock(rec, rgb, {})
+        self.assertEqual(info["model"], "SYN1_board_monotonic")
+        np.testing.assert_allclose(times, [.001, .034, .067])
+        pairs, stats = associate(rec, rgb)
+        self.assertEqual(pairs, [tof[0], None, tof[1]])
+        self.assertAlmostEqual(stats["pair_p95_ms"], .5)
+
     def test_separate_monotonic_clocks_and_outlier(self):
         origin = 2**57+107
         rgb = [event(i, origin+30000000*i, 30000000*i+5000000) for i in range(9)]

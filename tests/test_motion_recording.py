@@ -48,6 +48,57 @@ class MotionRecordingTests(unittest.TestCase):
         (self.root/"frames.jsonl").write_bytes(index)
         (self.root/"session.json").write_text(json.dumps(self.meta), encoding="utf-8")
 
+    def synchronized(self):
+        self.meta.update(synchronization="SYN1", sync_rgb_hz=30)
+        self.meta["clocks"]["rgb"] = "board_monotonic_ns"
+        self.rows[0]["sync_rgb_hz"] = 30
+        for i in (0, 3):
+            ns = self.rows[i]["source_ns"]
+            seq = self.rows[i]["seq"]
+            group = dict(rgb_sequence=seq, tof_sequence=seq, imu_sequence=seq, imu_epoch=1,
+                         tick24=10, rgb_ns=ns, imu_ns=ns, tof_ns=ns, span_ns=0, bound_ns=80,
+                         gyro_rad_s=[1, 2, 3], specific_force_m_s2=[0, 0, 9.8])
+            for row in self.rows[i:i+2]:
+                row.update(sync_role="paired", sync=group.copy())
+
+    def test_syn1_matches_only_grouped_color_and_keeps_intermediate(self):
+        self.synchronized()
+        # A later unpaired image can arrive closer to the depth callback.
+        self.rows[1]["elapsed_ns"] = self.rows[2]["elapsed_ns"] = 40
+        size = 16*9*3
+        self.rows[3].update(seq=3, offset=2*size)
+        for row in self.rows[3:5]:
+            row["sync"]["rgb_sequence"] = 3
+        self.rows.insert(3, dict(stream="rgb", seq=2, source_ns=1050, elapsed_ns=41,
+                                 offset=size, bytes=size, sync_role="intermediate"))
+        self.meta.update(events=7, rgb_count=3)
+        (self.root/"rgb.bin").write_bytes(bytes(size*3))
+        self.write()
+        with Recording(self.root) as rec:
+            self.assertEqual(rec.sync_hz, 30)
+            self.assertEqual([pair.video.seq for pair in rec.pairs()], [1, 3])
+            self.assertEqual(len(rec.events["rgb"]), 3)
+        self.meta["sync_rgb_hz"] = self.rows[0]["sync_rgb_hz"] = 15
+        self.write()
+        with self.assertRaisesRegex(ValueError, "intermediate"):
+            Recording(self.root)
+
+    def test_syn1_rejects_mismatched_pair_or_clock(self):
+        self.synchronized()
+        self.rows[1]["sync"]["imu_sequence"] += 1
+        self.write()
+        with self.assertRaisesRegex(ValueError, "Mismatched SYN1"):
+            Recording(self.root)
+        self.rows[1]["sync"]["imu_sequence"] -= 1
+        self.rows[0]["sync"]["bound_ns"] = 5000000
+        self.write()
+        with self.assertRaisesRegex(ValueError, "SYN1 timing"):
+            Recording(self.root)
+        self.meta["clocks"]["rgb"] = "host_decode_monotonic_ns"
+        self.write()
+        with self.assertRaisesRegex(ValueError, "clock domains"):
+            Recording(self.root)
+
     def test_bound_recording_and_stable_session_hash(self):
         self.write()
         with Recording(self.root/"session.json") as rec:

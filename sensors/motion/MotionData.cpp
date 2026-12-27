@@ -1,5 +1,6 @@
 #include "MotionData.h"
 #include <QMatrix3x3>
+#include <QJsonArray>
 #include <QtMath>
 #include <algorithm>
 #include <chrono>
@@ -58,6 +59,75 @@ Packet Packet::fromImage(const CxwlDepthFrame &frame) {
     return p;
 }
 
+bool Packet::validSync(Stream stream, quint64 sequence, quint64 ns, int hz, const QJsonObject &g) {
+    if (hz!=0 && hz!=15 && hz!=30) return false;
+    if (!hz || stream==Stream::Imu) return g.isEmpty();
+    if (g.isEmpty()) return stream==Stream::Rgb && hz==30;
+    const auto rgb=g["rgb_ns"].toInteger(), tof=g["tof_ns"].toInteger(), imu=g["imu_ns"].toInteger();
+    if (rgb<=0 || tof<=0 || imu<=0 || g["rgb_sequence"].toInteger()<=0 || g["tof_sequence"].toInteger()<=0
+        || g["imu_sequence"].toInteger()<=0 || g["imu_epoch"].toInteger(-1)<0
+        || g["tick24"].toInteger(-1)<0 || g["tick24"].toInteger()>0xffffff) return false;
+    const auto span=std::max({rgb,tof,imu})-std::min({rgb,tof,imu});
+    if (span!=g["span_ns"].toInteger(-1) || g["bound_ns"].toInteger(-1)<span
+        || g["bound_ns"].toInteger()>=5000000 || std::abs(rgb-imu)>=1000000) return false;
+    for (const auto key:{"gyro_rad_s","specific_force_m_s2"}) {
+        const auto axes=g[key].toArray();
+        if (axes.size()!=3) return false;
+        for (const auto &axis:axes) if (!axis.isDouble() || !std::isfinite(axis.toDouble())) return false;
+    }
+    return stream==Stream::Rgb ? rgb==qint64(ns) && g["rgb_sequence"].toInteger()==qint64(sequence)
+                              : tof==qint64(ns) && g["tof_sequence"].toInteger()==qint64(sequence);
+}
+
+bool Packet::readSync(const CxwlDepthFrameEx &frame, const QJsonObject &meta, int hz) {
+    const auto &f=frame.frame;
+    if (!hz || stream==Stream::Imu || f.clock_domain!=CXWL_DEPTH_CLOCK_BOARD_MONOTONIC
+        || f.session_epoch!=sessionEpoch || f.sequence!=sequence || f.timestamp_ns!=sourceNs
+        || f.mode!=mode || generation!=QString::fromUtf8(f.capture_generation_utf8)
+        || meta["protocol"]!="SYN1" || meta["rgb_hz"]!=hz || meta["source_generation"]!=generation) return false;
+    const auto group=meta["sync"].toObject();
+    if (!validSync(stream,sequence,sourceNs,hz,group)) return false;
+    const auto *color=CxwlDepth_SynchronizedColor(&frame);
+    const auto *pair=CxwlDepth_SynchronizedFrame(&frame);
+    if (group.isEmpty()) {
+        if (meta.contains("sync") || meta["sync_role"]!="intermediate" || color || pair
+            || frame.size!=sizeof(frame) || f.stream!=CXWL_DEPTH_STREAM_VIDEO
+            || meta["rgb_ns"].toInteger()!=qint64(sourceNs) || meta["rgb_sequence"].toInteger()!=qint64(sequence)) return false;
+    } else {
+        if (meta["sync_role"]!="paired" || meta["tof_sequence"]!=group["tof_sequence"]
+            || meta["tof_timestamp_ns"]!=group["tof_ns"] || meta["tof_reused"]!=false) return false;
+        if (stream==Stream::Rgb) {
+            if (!color || qint64(color->tof_sequence)!=group["tof_sequence"].toInteger()
+                || qint64(color->tof_ns)!=group["tof_ns"].toInteger()) return false;
+        } else {
+            if (!pair || qint64(pair->rgb_ns)!=group["rgb_ns"].toInteger()
+                || pair->rgb_sequence!=group["rgb_sequence"].toInteger()
+                || pair->imu_epoch!=group["imu_epoch"].toInteger()
+                || qint64(pair->imu.sequence)!=group["imu_sequence"].toInteger()
+                || qint64(pair->imu.timestamp_ns)!=group["imu_ns"].toInteger()
+                || pair->imu.tick24!=group["tick24"].toInteger()
+                || qint64(pair->span_ns)!=group["span_ns"].toInteger()
+                || qint64(pair->bound_ns)!=group["bound_ns"].toInteger()
+                || pair->warning!=group["warning"].toInteger(-1)) return false;
+            for (int i=0;i<3;++i) {
+                if (float(group["gyro_rad_s"].toArray().at(i).toDouble())!=pair->imu.gyro_rad_s[i]
+                    || float(group["specific_force_m_s2"].toArray().at(i).toDouble())!=pair->imu.specific_force_m_s2[i])
+                    return false;
+            }
+        }
+    }
+    sync=group; syncRgbHz=hz;
+    return true;
+}
+
+bool Packet::pairedWith(const Packet &other) const {
+    return stream==Stream::Tof && other.stream==Stream::Rgb && syncRgbHz && syncRgbHz==other.syncRgbHz
+        && sessionEpoch==other.sessionEpoch && generation==other.generation && mode==other.mode
+        && !sync.isEmpty() && sync==other.sync && sync["rgb_sequence"].toInteger()==qint64(other.sequence)
+        && sync["tof_sequence"].toInteger()==qint64(sequence) && sync["tof_ns"].toInteger()==qint64(sourceNs)
+        && sync["rgb_ns"].toInteger()==qint64(other.sourceNs);
+}
+
 bool Packet::setTof(const CxwlDepthFrameEx &frame, const QByteArray &depth, const CxwlDepthFrame &cloud) {
     const auto &f = frame.frame;
     if (frame.size<sizeof(frame) || f.size<sizeof(f) || cloud.size<sizeof(cloud)
@@ -98,7 +168,8 @@ bool Packet::valid() const {
     // The on-disk JSON stores signed 64-bit clock and sequence values.
     if (mode < 1 || mode > 6 || !sequence || sequence>INT64_MAX-24 || !sourceNs || sourceNs>INT64_MAX
         || sessionEpoch>INT64_MAX || missing>INT64_MAX || arrivalNs <= 0
-        || generation.isEmpty() || generation.size() > 128) return false;
+        || generation.isEmpty() || generation.size() > 128
+        || !validSync(stream,sequence,sourceNs,syncRgbHz,sync)) return false;
     if (stream == Stream::Rgb)
         return !rgb.isNull() && rgb.format() == QImage::Format_RGB888
             && rgb.width() <= 2304 && rgb.height() <= 1296;
@@ -127,7 +198,7 @@ bool Packet::valid() const {
 }
 
 qsizetype Packet::memoryCost() const {
-    return sizeof(Packet) + generation.size()*2 + rgb.sizeInBytes() + radial.size() + snr.size() + mask.size()
+    return sizeof(Packet) + (sync.isEmpty()?0:2048) + generation.size()*2 + rgb.sizeInBytes() + radial.size() + snr.size() + mask.size()
         + xyz.size() + samples.size()*sizeof(CxwlDepthImuSample);
 }
 
@@ -288,7 +359,7 @@ void Attitude::push(const Packet &p) {
 
 void Attitude::step(const CxwlDepthImuSample &s) {
     if (m_pendingTick) {
-        // SDK 3.3 IMU at ~1.72 kHz, 24-bit chip counter. Both real
+        // Unthrottled SDK IMU at ~1.72 kHz, 24-bit chip counter. Both real
         // endpoints must agree on two sample periods, including at wrap.
         const auto elapsed = s.timestamp_ns - m_lastNs;
         const auto ticks = (s.tick24 - m_lastTick) & 0xffffffu;

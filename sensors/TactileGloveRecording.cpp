@@ -23,7 +23,9 @@ QString message(const char *source)
     return QCoreApplication::translate("TactileGloveWidget", source);
 }
 
-QJsonObject describe(const RecordingContext &context)
+} // namespace
+
+QJsonObject describeRecording(const RecordingContext &context)
 {
     QJsonArray zero;
     for (int pos = 0; pos < GloveRegions; ++pos) {
@@ -35,7 +37,7 @@ QJsonObject describe(const RecordingContext &context)
             raw.append(QJsonArray{v.x, v.y, v.z});
         zero.append(QJsonObject{{"position_id", pos}, {"raw_xyz_counts", raw}});
     }
-    return {{"schema", 1}, {"format", FormatName}, {"raw_file", RawName}, {"protocol", "TGLV v1"},
+    return {{"schema", 1}, {"format", FormatName}, {"raw_file", RawName},
             {"source", context.source}, {"units", "counts"},
             {"hand", context.rightHand ? "right" : "left"},
             {"mapping_version", context.mapping.version}, {"mapping", context.mapping.profile(context.rightHand)},
@@ -43,12 +45,18 @@ QJsonObject describe(const RecordingContext &context)
             {"started_utc", QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs)}};
 }
 
-std::optional<RecordingContext> parseContext(const QJsonObject &json, int frames)
+namespace {
+QString protocolName(char version)
+{
+    return version == 2 ? QStringLiteral("TGLV v2") : QStringLiteral("TGLV v1");
+}
+
+std::optional<RecordingContext> parseContext(const QJsonObject &json, int frames, char version)
 {
     RecordingContext context;
     const auto hand = json["hand"].toString();
     if (json["schema"].toInt(-1) != 1 || json["format"].toString() != FormatName ||
-        json["raw_file"].toString() != RawName || json["protocol"].toString() != "TGLV v1" ||
+        json["raw_file"].toString() != RawName || json["protocol"].toString() != protocolName(version) ||
         json["frames"].toInteger(-1) != frames || json["units"].toString() != "counts" ||
         (hand != "left" && hand != "right") || !json["zero"].isArray() || !json["whole_hand_zero"].isBool())
         return {};
@@ -107,7 +115,7 @@ bool GloveRecordingWriter::start(const QString &directory, const RecordingContex
     // recursively remove a recording. Empty captures are cleaned up explicitly.
     draft->setAutoRemove(false);
     m_directory = std::move(draft);
-    m_metadata = describe(context);
+    m_metadata = describeRecording(context);
     m_frames = 0;
     m_firstUs = m_lastUs = m_gaps = 0;
     m_lastSeq = 0;
@@ -117,11 +125,13 @@ bool GloveRecordingWriter::start(const QString &directory, const RecordingContex
 bool GloveRecordingWriter::append(const QByteArray &packet, quint32 seq, quint64 publishedUs, QString &error)
 {
     const quint32 advance = seq - m_lastSeq;
-    if (!active() || packet.size() != PacketBytes ||
+    if (!active() || packet.size() != PacketBytes || (packet[4] != 1 && packet[4] != 2) ||
+        (m_frames && m_metadata["protocol"].toString() != protocolName(packet[4])) ||
         (m_frames && (publishedUs < m_lastUs || !advance || advance >= 0x80000000u))) {
         error = message("The source restarted. Start a new recording for the new stream.");
         return false;
     }
+    if (!m_frames) m_metadata["protocol"] = protocolName(packet[4]);
     if (m_file.write(packet) != packet.size()) {
         error = m_file.errorString();
         m_file.resize(m_frames * PacketBytes);
@@ -180,9 +190,11 @@ bool GloveRecordingReader::open(const QString &path, QString &error)
     }
     const qint64 bytes = m_file->size();
     WireFrame first, last;
+    const auto prefix = m_file->peek(5);
+    m_version = prefix.size() == 5 ? prefix[4] : 0;
     if (bytes <= 0 || bytes % PacketBytes || bytes / PacketBytes > std::numeric_limits<int>::max() ||
         !decodeGloveFrame(m_file->read(PacketBytes), first) || !m_file->seek(bytes - PacketBytes) ||
-        !decodeGloveFrame(m_file->read(PacketBytes), last) || last.publishedUs < first.publishedUs ||
+        m_file->peek(5) != prefix || !decodeGloveFrame(m_file->read(PacketBytes), last) || last.publishedUs < first.publishedUs ||
         last.publishedUs - first.publishedUs > quint64(std::numeric_limits<qint64>::max())) {
         error = message("Invalid or incomplete TGLV recording.");
         close();
@@ -198,7 +210,7 @@ bool GloveRecordingReader::open(const QString &path, QString &error)
             const auto json = QJsonDocument::fromJson(metadata.readAll()).object();
             if (json["first_published_us"].toString() == QString::number(m_firstUs) &&
                 json["last_published_us"].toString() == QString::number(m_lastUs))
-                m_context = parseContext(json, m_frames);
+                m_context = parseContext(json, m_frames, m_version);
         }
         if (!m_context) {
             error = message("Invalid session.json. Check the hand, mapping, zero and frame count.");
@@ -223,7 +235,7 @@ bool GloveRecordingReader::readPacket(int index, QByteArray &packet)
     const qint64 position = qint64(index) * PacketBytes;
     if (m_file->pos() != position && !m_file->seek(position)) return false;
     packet = m_file->read(PacketBytes);
-    return packet.size() == PacketBytes;
+    return packet.size() == PacketBytes && packet[4] == m_version;
 }
 
 bool GloveRecordingReader::readNative(int index, CxgFrame &frame)

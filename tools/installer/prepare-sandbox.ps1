@@ -1,6 +1,7 @@
 ﻿param(
     [Parameter(Mandatory)][string]$BuildDirectory,
     [ValidatePattern('^[A-Za-z0-9_-]+$')][string]$RunName='',
+    [string]$LegacyInstaller='',
     [switch]$SmokeOnly
 )
 $ErrorActionPreference='Stop'
@@ -17,7 +18,17 @@ if($edition -cnotin 'Normal','Customer'){throw 'Expected a staged Normal or Cust
 $label=if($edition -eq 'Customer'){'客户版'}else{'内测版'}
 $installer=@(Get-ChildItem -LiteralPath (Join-Path $work 'delivery') -Filter "触想工作台-$label-v*-x64.exe" -File)
 if($installer.Count -ne 1){throw 'Expected a single setup EXE.'}
+if($LegacyInstaller){
+    $legacy=Get-Item -LiteralPath $LegacyInstaller
+    if($legacy.Name -cne "触想工作台-$label-v1.2.1-x64.exe"){throw 'Expected a 1.2.1 installer for the same edition.'}
+    $legacyHash=(Get-Content -LiteralPath ($legacy.FullName+'.sha256') -First 1).Split(' ')[0]
+    if($legacyHash -ne (Get-FileHash -LiteralPath $legacy.FullName).Hash){throw 'Legacy setup SHA256 mismatch.'}
+}
 New-Item -ItemType Directory -Path $inputFolder,$results | Out-Null
+if($LegacyInstaller){
+    Copy-Item -LiteralPath $legacy.FullName -Destination (Join-Path $inputFolder 'legacy.exe')
+    $legacyHash | Set-Content -Encoding Ascii -LiteralPath (Join-Path $inputFolder 'legacy.exe.sha256')
+}
 Copy-Item -LiteralPath $installer[0].FullName -Destination $inputFolder
 Copy-Item -LiteralPath ($installer[0].FullName+'.sha256') -Destination $inputFolder
 Copy-Item -LiteralPath $receipt -Destination $inputFolder

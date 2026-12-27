@@ -57,6 +57,11 @@ def clock(rec, video, cfg, reference="imu"):
     a good fit as exposure sync. Keep integer ns until after origin removal.
     """
     origin = rec.events[reference][0].source_ns
+    if getattr(rec, "sync_hz", 0):
+        offset = cfg.get("offset_ms", 0.)
+        times = np.array([v.source_ns-origin for v in video], dtype=float)*1.e-9+offset*.001
+        return times, origin, dict(model="SYN1_board_monotonic", offset_ms=offset,
+                                   readout_ms=cfg.get("readout_ms", 0.), hardware_synchronized=False)
     board = [e for e in rec.events[reference] if e.elapsed_ns <= video[-1].elapsed_ns+500000000]
     def lag(events, first):
         delta = np.array([e.elapsed_ns-(e.source_ns-first) for e in events], np.int64)

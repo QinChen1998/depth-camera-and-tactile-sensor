@@ -49,7 +49,6 @@ public:
     const tactile::Frame &frame() const { return m_frame; }
     tactile::Force selectedForce() const;
     tactile::Force chartForce() const;
-    tactile::Force curveForce(const tactile::Force &raw,int point) const;
     tactile::Force displayPointForce(const QVector<tactile::Force> &raw,int point) const;
     int displayPointCount() const;
     bool hasDisplayBaseline() const;
@@ -101,7 +100,6 @@ private:
     void selectFrame();
     void updateSerialStatus();
     double noiseDisplayThreshold() const;
-    tactile::Force displayBaselineForce(int point) const;
     tactile::Frame visualFrame() const;
     tactile::Frame tableFrame() const;
     tactile::Frame arrowFrame() const;
@@ -168,7 +166,6 @@ private:
     tactile::Frame m_frame;
     QTimer m_timer;
     QTimer m_readingsTimer, m_curveTimer;
-    QVector<tactile::Force> m_readingsBaseline;
     quint64 m_refreshCount = 0;
     int m_finger = 0;
     std::array<int,3> m_selectedPoints{};

@@ -798,7 +798,8 @@ bool measureGloveRefresh(QTimer *timer, QWidget *scene, QWidget *curve, int dens
         << density << " points in selected array, viewport "
         << scene->width() << 'x' << scene->height() << ": " << frames / seconds << " samples/s, "
         << sceneCount.paints / seconds << " scene paints/s, " << curveCount.paints / seconds << " curve paints/s" << Qt::endl;
-    return timer->interval() == 10 && timer->timerType() == Qt::PreciseTimer && frames > 0
+    return timer->interval() == 20 && timer->timerType() == Qt::PreciseTimer && frames > 0
+        && frames <= seconds * tactileGlove::MaximumSimulationHz + 2
         && sceneCount.paints >= .85 * frames && curveCount.paints >= .85 * frames;
 }
 
@@ -1987,8 +1988,8 @@ int runPortSmokeTests(SensorMainWindow &window,LanguageManager &language,const Q
         checkGlovePressureSurface(check, path);
         Simulation playable;
         playable.setPreset(Preset::Grip, 0);
-        for (int i = 0; i <= 1010; ++i) playable.tick(i * 10'000'000LL, 5000);
-        check("GLOVE_100HZ_PRESERVES_TEN_SECONDS_OF_ORIGINAL_HISTORY", playable.history().size() == 1001
+        for (int i = 0; i <= 510; ++i) playable.tick(i * 20'000'000LL, 5000);
+        check("GLOVE_50HZ_PRESERVES_TEN_SECONDS_OF_ORIGINAL_HISTORY", playable.history().size() == 501
               && playable.history().back().timeNs - playable.history().front().timeNs == 10'000'000'000);
         playable.setPreset(Preset::Grip, 0);
         const int gripArray = arrayIndex(Hand::Left, 3), gridCenter = patchLayout(3).referencePoint;
@@ -2153,10 +2154,10 @@ int runPortSmokeTests(SensorMainWindow &window,LanguageManager &language,const Q
                     preset->setCurrentIndex(int(Preset::Grip));
                     coverage->setChecked(true);
                     settle(120);
-                    check("GLOVE_100HZ_SAMPLE_SCENE_AND_CURVE_WITH_NATIVE_COVERAGE", measureGloveRefresh(frameTimer, scene, curve, 8, out));
+                    check("GLOVE_50HZ_SAMPLE_SCENE_AND_CURVE_WITH_NATIVE_COVERAGE", measureGloveRefresh(frameTimer, scene, curve, 8, out));
                     density->setCurrentIndex(1);
                     settle(120);
-                    check("GLOVE_100HZ_SAMPLE_SCENE_AND_CURVE_WITH_STANDARD_COVERAGE", measureGloveRefresh(frameTimer, scene, curve, int(patchLayout(5).sites.size()), out));
+                    check("GLOVE_50HZ_SAMPLE_SCENE_AND_CURVE_WITH_STANDARD_COVERAGE", measureGloveRefresh(frameTimer, scene, curve, int(patchLayout(5).sites.size()), out));
                     mode->setCurrentIndex(mode->findData(QStringLiteral("normalHeatmapShear")));
                     check("GLOVE_HEATMAP_LIVE_BOTH_HANDS", measureGloveRefresh(frameTimer, scene, curve, int(patchLayout(5).sites.size()), out));
                     mode->setCurrentIndex(0);
@@ -2418,6 +2419,7 @@ int runPortSmokeTests(SensorMainWindow &window,LanguageManager &language,const Q
         if (deviceAction) deviceAction->trigger();
         auto *manager=window.findChild<RvDeviceManagerDialog *>();
         check("CUSTOMER_USB_WITHOUT_HOST_ROTATION", manager && manager->findChild<QPushButton *>("rvDeviceConnectUsb")
+            && manager->findChild<QPushButton *>("rvDeviceConnectProduct")
             && !manager->findChild<QComboBox *>("rvDeviceRotation"));
         if (manager) manager->hide();
 
@@ -4058,16 +4060,21 @@ int runPortSmokeTests(SensorMainWindow &window,LanguageManager &language,const Q
         const auto *maintain=devices.findChild<QPushButton *>("rvDeviceMaintainCapture");
         const auto sdk=session->depthSdk()->captureDiagnostics();
         check("SDK_DEVICE_MANAGER_READY",session->depthSdk()->available()
-            &&sdk["sdk_version"]=="3.3.0"&&sdk["abi_version"]==3);
+            &&sdk["sdk_version"]=="3.4.0"&&sdk["abi_version"]==3);
         check("SDK_DEVICE_MANAGER_HAS_USB_AND_REPAIR",usb&&!grid&&recover&&maintain);
         check("DEVICE_MANAGER_NO_MANUAL_TRUST_FIELDS",!devices.findChild<QWidget *>("rvDeviceConfirm")
             &&!devices.findChild<QWidget *>("rvDeviceCameraMount")&&!devices.findChild<QWidget *>("rvDeviceTemporaryFov"));
         check("DEVICE_MANAGER_SHOWS_EFFECTIVE_DIRECTION",direction&&direction->count()==2
             &&direction->currentData().toInt()==priorDirection);
         devices.connectViaUsb();
-        const auto *status=devices.findChild<QLabel *>("rvDeviceStatus");
+        auto *status=devices.findChild<QLabel *>("rvDeviceStatus");
         check("USB_CONNECT_OFFLINE_GUARD",status&&!devices.operationPending()&&session->depthSdk()->userStopped()
             &&status->text()==QCoreApplication::translate("RvDeviceManagerDialog","USB connection is unavailable in offline mode."));
+        auto *product=devices.findChild<QPushButton *>("rvDeviceConnectProduct");
+        if (status && product) { status->clear(); product->click(); }
+        check("PRODUCT_SN_CONNECT_OFFLINE_GUARD",product && status && !devices.operationPending()
+            && session->depthSdk()->userStopped() && session->depthSdk()->selectedProduct().id.isEmpty()
+            && status->text()==QCoreApplication::translate("RvDeviceManagerDialog","USB connection is unavailable in offline mode."));
     }
     language.setLanguage(LanguageManager::Language::English);settle(100);
     check("ENGLISH_WINDOW",window.windowTitle()==QStringLiteral("触想工作台（内测版）"));

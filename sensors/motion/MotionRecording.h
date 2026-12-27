@@ -21,12 +21,13 @@ struct RecordingInfo {
     AttitudeSeed initial;
     bool gaps=false;
     int tofMount=CXWL_TOF_MOUNT_UNKNOWN;
+    int syncRgbHz=0;
     bool referenceProjectionAllowed() const {
         // The demo uses this exact rig. A physical camera needs a known mount.
         return tofMount==CXWL_TOF_MOUNT_90 || (simulated && tofMount==CXWL_TOF_MOUNT_UNKNOWN);
     }
     bool accepts(const Packet &p) const {
-        return p.sessionEpoch == epoch && p.generation == generation && p.mode == mode;
+        return p.sessionEpoch == epoch && p.generation == generation && p.mode == mode && p.syncRgbHz == syncRgbHz;
     }
 };
 
@@ -82,6 +83,7 @@ private:
         Stream stream = Stream::Imu;
         quint64 sequence = 0, sourceNs = 0, missing = 0;
         quint32 imuEpoch = 0, discontinuity = 0;
+        QJsonObject sync;
     };
     RecordingInfo m_info;
     QVector<Entry> m_index;

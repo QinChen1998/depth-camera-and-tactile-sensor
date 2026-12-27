@@ -1,13 +1,15 @@
 #pragma once
 
 #include "shared/TactileForce.h"
+#include <CxwlGlove.h>
 #include <QString>
 #include <QVector>
 #include <QVector2D>
 #include <array>
 
 namespace tactileGlove {
-inline constexpr int WireSlots = 26;
+inline constexpr int WireSlots = CXG_SLOT_COUNT;
+inline constexpr std::array<int, CXG_REGION_COUNT> SdkToRegion{1, 0, 4, 3, 2, 7, 6, 5, 10, 9, 8, 12, 11};
 using ArrayReadings = std::array<tactile::Force, WireSlots>;
 
 struct PointWeights {

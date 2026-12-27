@@ -10,6 +10,7 @@
 #include "../RvTunerController.h"
 #include <QCheckBox>
 #include <QCloseEvent>
+#include <QComboBox>
 #include <QDir>
 #include <QFileDialog>
 #include <QHBoxLayout>
@@ -55,7 +56,15 @@ Window::Window(RvSessionController *controller,QWidget *parent,Workbench::Contac
     m_request=new QCheckBox(this); m_request->setObjectName("motionRequested");
     m_capture=button("motionCapture",this); m_pause=button("motionPause",this);
     m_restart=button("motionRestart",this); m_demo=button("motionDemo",this); m_open=button("motionOpen",this);
-    controls->addWidget(m_request);
+    if (controller) {
+        auto *options=new QHBoxLayout;
+        m_syncProfile=new QComboBox(this);
+        m_syncProfile->setObjectName("motionSyncProfile");
+        for (int hz:{0,15,30}) m_syncProfile->addItem(QString(),hz);
+        options->addWidget(m_request);
+        options->addWidget(m_syncProfile,1);
+        controls->addLayout(options);
+    }
     for (auto *b:{m_capture,m_pause,m_restart,m_demo,m_open}) controls->addWidget(b);
     m_capture->setVisible(controller!=nullptr); m_request->setVisible(controller!=nullptr);
     m_pause->setVisible(controller==nullptr); m_restart->setVisible(controller==nullptr);
@@ -106,6 +115,9 @@ Window::Window(RvSessionController *controller,QWidget *parent,Workbench::Contac
         auto *sdk=controller->depthSdk();
         connect(m_request,&QCheckBox::clicked,this,[this,sdk](bool enabled){
             sdk->setMotionRequested(enabled); refresh();
+        });
+        connect(m_syncProfile,&QComboBox::activated,this,[this,sdk](int index){
+            sdk->setRequestedSyncHz(m_syncProfile->itemData(index).toInt()); refresh();
         });
         connect(m_capture,&QPushButton::clicked,this,[this]{
             if (m_controller->userStopped()) m_controller->start();
@@ -163,6 +175,15 @@ Window::Window(RvSessionController *controller,QWidget *parent,Workbench::Contac
 void Window::showPage(int page) {
     m_tabs->setCurrentIndex(page); show(); raise(); activateWindow(); refresh();
 }
+void Window::detachCamera() {
+    if (!m_controller) return;
+    // Hide immediately even if the file writer still has queued packets.
+    m_ahead.reset();
+    if (m_session->recorder().writing()) m_session->clearCapture();
+    for (auto *dialog:findChildren<QFileDialog *>(QString(),Qt::FindDirectChildrenOnly))
+        dialog->reject();
+    hide();
+}
 void Window::showEvent(QShowEvent *event) { QWidget::showEvent(event); refresh(); }
 void Window::changeEvent(QEvent *e) {
     QWidget::changeEvent(e);
@@ -215,9 +236,11 @@ bool Window::play(const QString &path) {
 void Window::toggleRecording() {
     if (m_session->recorder().open()) { m_session->stopRecording(); refresh(); return; }
     // Keep the SDK owner thread's timers running while choosing a destination.
+    const auto serial=m_session->captureSerial();
     const auto folder=QFileDialog::getExistingDirectory(this,tr("Choose the parent folder for a new recording"),
         {},QFileDialog::ShowDirsOnly|QFileDialog::DontUseNativeDialog);
-    if (folder.isEmpty()) return;
+    if (folder.isEmpty() || serial!=m_session->captureSerial()
+        || (m_controller && !m_controller->depthSdk()->motionToolsAvailable())) return;
     QString error;
     if (m_session->startRecording(folder,m_lossless->isChecked(),error)) {
         m_folder->setText(QDir::toNativeSeparators(m_session->recorder().directory()));
@@ -250,7 +273,7 @@ QString Window::sensorState() const {
     switch (m_session->link()) {
     case Link::Idle: return tr("Start shared imaging to receive the sensor streams.");
     case Link::Checking: return tr("Checking IMU support for this camera and mode…");
-    case Link::Disabled: return tr("IMU is off. Stop imaging to enable it.");
+    case Link::Disabled: return tr("IMU is off. Enable it and restart imaging.");
     case Link::Unsupported: return tr("This mode or camera service does not provide IMU. RGB and ToF remain available.");
     case Link::Failed: return tr("IMU unavailable. Check the camera service or restart imaging with IMU off.");
     case Link::Starting: return tr("Waiting for IMU samples…");
@@ -275,7 +298,13 @@ void Window::retranslate() {
 #ifndef DCTS_CUSTOMER_BUILD
     if (m_slam) m_tabs->setTabText(4,tr("Visual-inertial SLAM"));
 #endif
-    m_request->setText(tr("Enable IMU on start"));
+    m_request->setText(tr("Enable IMU on next start"));
+    if (m_syncProfile) {
+        m_syncProfile->setItemText(0,tr("Independent streams"));
+        m_syncProfile->setItemText(1,tr("Sync · RGB 15 Hz"));
+        m_syncProfile->setItemText(2,tr("Sync · RGB 30 Hz"));
+        m_syncProfile->setToolTip(tr("Applies at the next start of native depth. Sync requires a 66 ms ranging period and compatible camera firmware."));
+    }
     m_demo->setText(tr("Offline demo")); m_open->setText(tr("Open recording…"));
     if (m_player) for (auto *b:{m_demo,m_open})
         b->setFixedWidth(std::max(80,b->fontMetrics().horizontalAdvance(b->text())+24));
@@ -320,12 +349,26 @@ void Window::refresh() {
         m_source->setText(tr("Shared camera · %1").arg(sdk->captureStatusText()));
         m_capture->setText(stopped?tr("Start imaging"):tr("Stop imaging"));
         m_capture->setEnabled(stopped?canStart:!sdk->stopping() && !m_controller->benefitSelected());
-        m_request->setEnabled(stopped && sdk->userStopped() && !m_controller->busy());
+        m_request->setEnabled(sdk->motionToolsAvailable() && !sdk->busy());
         m_request->setChecked(sdk->motionRequested());
+        m_syncProfile->setEnabled(m_request->isEnabled() && sdk->motionRequested());
+        m_syncProfile->setCurrentIndex(m_syncProfile->findData(sdk->requestedSyncHz()));
     }
     const bool calibrated=m_session->info().calibrated;
     QString state=m_player && m_player->seeking()?tr("Rebuilding the pose at this time…"):sensorState();
     if (m_ahead) state=tr("Point the lens straight up and hold still, then capture the second pose.");
+    const auto syncHz=m_controller?m_controller->depthSdk()->activeSyncHz():m_session->info().syncRgbHz;
+    if (syncHz) {
+        const auto &group=m_session->depth().sync;
+        state+=group.isEmpty()?tr(" · Waiting for sync lock…"):
+            tr(" · Sync %1 Hz · span %2 ms · bound %3 ms · warning %4").arg(syncHz)
+                .arg(group["span_ns"].toDouble()/1.e6,0,'f',2).arg(group["bound_ns"].toDouble()/1.e6,0,'f',2)
+                .arg(group["warning"].toInteger());
+    }
+    if (m_controller && m_controller->depthSdk()->syncUnavailable())
+        state+=tr(" · Sync unavailable. Using independent streams.");
+    if (m_controller && m_controller->hostHdAssist() && m_controller->depthSdk()->requestedSyncHz())
+        state+=tr(" · Host-assisted depth uses independent streams.");
     if (replay && m_session->info().gaps) state+=tr(" · The recording has gaps.");
     m_state->setText(state);
     m_zero->setEnabled(!locked && calibrated && fresh && pose.valid && std::abs(pose.pitch())<88);
@@ -346,7 +389,8 @@ void Window::refresh() {
     else if (m_tabs->currentIndex()==4 && m_slam) m_slam->refresh();
 #endif
     m_lossless->setEnabled(!locked && !replay);
-    m_storage->setText(tr("RGB timestamps are host decode times. ToF and IMU use board time. Streams are recorded independently.")+
+    m_storage->setText((syncHz?tr("SYN1 uses board timestamps. Only explicitly paired RGB frames share a ToF frame and IMU sample."):
+        tr("RGB timestamps are host decode times. ToF and IMU use board time. Streams are recorded independently."))+
         (replay?QString():m_lossless->isChecked()?tr(" RGB8 needs about 269 MB/s at 2304 × 1296 and 30 fps."):
              tr(" JPEG quality 95 saves space. ToF and IMU are lossless.")));
     const QString counts=tr("RGB %1 · ToF %2 · IMU %3").arg(rec.count(Stream::Rgb)).arg(rec.count(Stream::Tof)).arg(rec.count(Stream::Imu));
