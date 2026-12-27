@@ -18,6 +18,8 @@
 
 ## 构建与验收
 
+正常版和客户版均用 Inno Setup 6.7.3 的 `ISCC.exe` 编译安装脚本。客户运行安装包无需安装编译器。[随附许可](https://jrsoftware.org/files/is/license.txt)允许商业应用，须保留原有版权标记和网址。作者[鼓励商业用户购买许可](https://jrsoftware.org/inno-setup/purchase)，并明确购买自愿。当前两版使用随附许可。升级编译器时应复核对应版本的许可。
+
 按[安装包构建说明](MODEL_PROTECTION.md#当前安装包) 为两版各使用一个全新目录。加 `-WithValidationInstaller` 可另外生成用于本机隔离验证的安装器。运行下列命令时，`$work` 指向相应版本的构建目录。
 
 ```powershell
@@ -128,7 +130,7 @@ python -X utf8 -B tools/installer/test_modules.py "$work" --with-suites
 - 重新构建两版完整 Release 和 Debug，更新 [主窗口冒烟测试](../tests/PortSmokeTests.cpp)、[触觉界面测试](../tests/TactileVisualizationTests.cpp)、[沙盒准备](../tools/installer/prepare-sandbox.ps1) 和 [沙盒验收](../tools/installer/sandbox-test.ps1)。完整组合跑[既有八组离线专项](TESTING.md)，子集按选中能力验收。检查语言、旧布局、增装初始化、所有命令行入口、升级失败与修复。
 - 用正式向导人工勾选，检查空选提示、旧版升级、减装清理、占用与中断、回滚、卸载重装及换 Windows 用户。客户版用同一最终安装器在 Windows Sandbox 和本机 Windows 分别完成安装、卸载和 SHA-256 核对。
 - 接实物验证相机流、测量和录制，磁触觉串口与置零，手套 USB 及其驱动、拔插与重连，三设备共用时的端口互斥、录制中退出和未选硬件不被打开。本次未进行这些操作，未把手套驱动作为试验包内容。
-- 本机试验编译器日志显示 `Non-commercial use only`。正式对外交付前核对打包环境的授权，见 [Inno Setup 厂商说明](https://jrsoftware.org/inno-setup/purchase)。本轮未核实组织持有的授权。
+- 本机试验编译器日志显示 `Non-commercial use only`。后续对随附许可和厂商说明的核对结果见[构建与验收](#构建与验收)。
 
 ## 本地复查与重跑
 

@@ -110,19 +110,37 @@ int runTactileVisualizationTests(const QString &path)
             QJsonArray baselineValues;
             if(result.baseline.valid)for(const auto &point:result.baseline.fingers[0].modules[0].points)
                 baselineValues.append(QJsonArray{point.force.x,point.force.y,point.force.z});
-            const auto first=live.m_serialSample;
-            bool restored=interval==60000;
-            if(interval!=60000)restored=waitFor([&]{return live.m_serialSample.frame.sequence>first.frame.sequence
-                &&live.m_serialSample.effectiveIntervalMs==interval;},interval+700);
-            else {wait(200);restored=live.m_serialSample.requests==first.requests;}
-            check(restored&&live.m_interval->value()==interval&&live.m_serialSample.settings.intervalMs==interval
+            // A CRC rejection advances the request counter without publishing a
+            // frame. Check the polling deadline and the next usable frame separately.
+            const auto &sample=live.m_serialSample;
+            const auto first=sample;
+            const bool longPause=interval==60000;
+            if(longPause)wait(200);
+            else waitFor([&]{return sample.requests>first.requests;},interval+700);
+            const auto next=sample;
+            const auto gap=next.receivedMs-first.receivedMs;
+            const bool restored=longPause ? next.requests==first.requests
+                : next.requests>first.requests&&next.effectiveIntervalMs==interval
+                    &&gap>=interval-1&&gap<=interval+700;
+            check(restored&&live.m_interval->value()==interval&&next.settings.intervalMs==interval
                 &&live.m_tareFrame.sequence==baselineSequence,
                 "live completion restores the requested polling interval and keeps the zero fixed");
+            if(!longPause) {
+                const bool resumed=restored&&waitFor([&]{
+                    return sample.accepted&&sample.crcOk&&sample.frame.valid&&sample.frame.sequence>first.requests;
+                },3*interval+700);
+                check(resumed&&sample.effectiveIntervalMs==interval&&sample.frame.sessionId==first.frame.sessionId
+                    &&sample.timeouts==first.timeouts&&sample.protocolErrors==first.protocolErrors
+                    &&live.m_tareFrame.sequence==baselineSequence,
+                    "live polling delivers a new CRC-valid frame without losing the zero or reconnecting");
+            }
             QJsonObject row{{"interval_ms",interval},{"elapsed_zero_ms",result.elapsedMs},{"elapsed_connection_ms",wallMs},
                 {"baseline_frames",result.sampleCount},{"phase",int(result.phase)},{"model",live.m_hardwareType},
                 {"requested_interval_after",live.m_serialSample.settings.intervalMs},
                 {"effective_interval_after",live.m_serialSample.effectiveIntervalMs},
-                {"next_response_gap_ms",double(live.m_serialSample.receivedMs-first.receivedMs)},
+                {"next_response_gap_ms",double(gap)},{"crc_errors_at_zero",double(first.crcErrors)},
+                {"next_crc_errors",double(next.crcErrors)},{"next_accepted",!longPause&&next.accepted},
+                {"next_valid_gap_ms",!longPause&&sample.accepted?double(sample.receivedMs-first.receivedMs):0.0},
                 {"crc_errors",double(live.m_serialSample.crcErrors)},{"timeouts",double(live.m_serialSample.timeouts)},
                 {"status",live.m_zeroStatus->toolTip()},{"baseline_xyz",baselineValues}};
             report<<QJsonDocument(row).toJson(QJsonDocument::Compact)<<'\n';report.flush();
@@ -629,6 +647,21 @@ int runTactileVisualizationTests(const QString &path)
                 "automatic completion reclaims the status row height and leaves only normal toolbar spacing");
             check(stable.grab().save(folder+"/tactile_auto_zero_no_notice.png"),
                 "capture automatic zero completion without the retired status row");
+            // At 1 s polling, a rejected first reply means no valid frame is due
+            // until the second period. Never use the rejected frame as a new zero.
+            const auto before=stable.m_serialSample;
+            const auto zeroSequence=stable.m_tareFrame.sequence;
+            readingsReady=false;
+            check(waitFor([&]{return stable.m_serialSample.requests>before.requests;},1700)
+                &&stable.m_serialSample.effectiveIntervalMs==1000&&!stable.m_serialSample.accepted
+                &&!stable.m_serialSample.frame.valid&&stable.m_serialSample.crcErrors==before.crcErrors+1
+                &&stable.m_serialSample.acceptedCount==before.acceptedCount&&stable.m_tareFrame.sequence==zeroSequence,
+                "CRC rejection at the first slow poll advances diagnostics only");
+            readingsReady=true;
+            check(waitFor([&]{return stable.m_serialSample.accepted&&stable.m_serialSample.frame.sequence>before.requests;},1700)
+                &&stable.m_serialSample.crcOk&&stable.m_serialSample.frame.sessionId==before.frame.sessionId
+                &&stable.m_serialSample.effectiveIntervalMs==1000&&stable.m_tareFrame.sequence==zeroSequence,
+                "the next valid slow poll resumes sampling with the same zero and session");
             stable.disconnectSerial();stable.m_serial.wait(1000);wait(20);
             unstable=true;stable.m_interval->setValue(60000);elapsed.restart();stable.m_connect->click();
             check(waitFor([&]{return !stable.m_waitingForFirstHardwareFrame;})&&elapsed.elapsed()<1100

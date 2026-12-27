@@ -4,6 +4,7 @@ This project retains the provenance and license material belonging to its sensor
 
 | Component | Local material |
 |---|---|
+| Inno Setup 6.7.3 | Both editions use the stock compiler to build the installer. Retain existing copyright notices and website addresses in the setup and uninstall binaries. See the [Inno Setup license](https://jrsoftware.org/files/is/license.txt) and the [commercial licensing FAQ](https://jrsoftware.org/inno-setup/purchase). |
 | Depth Pro 2-S local research runtime | `DepthPro2Runtime/Apple-Model-LICENSE.txt` and `runtime.json`. The runtime contains the local TensorRT plan and NVIDIA runtime libraries. |
 | Historical native RV worker, libssh2 and OpenSSL | `tools/rv_control/upstream.lock.json`, `x64/rv_control/<Configuration>/runtime/licenses/`, `implementation.json` |
 | dToF tuner payload | `tools/dtof_tuner/payload/LICENSE-MIT.TXT`, `provenance.json`; the same files are hashed in the deployed worker manifest |

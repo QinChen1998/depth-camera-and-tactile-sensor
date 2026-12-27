@@ -75,6 +75,14 @@ Get-Content -LiteralPath $report
 
 对同一 `--rv-assist-path-test` 分别设置 `DCTS_TEST_UNIDEPTH=G` 和 `DCTS_TEST_UNIDEPTH=B`，可用本地 UniDepth TensorRT-RTX 运行包验证实际模型输出。G 核对一笔测量在首帧参加配对后被丢弃，B 核对同一测量可按身份复用。
 
+## 磁触觉 F 款连接与软件置零
+
+离线 `tactile-visualization-test` 模拟 1 秒轮询下置零后的首帧 CRC 失败，检查诊断计数、丢弃坏帧及同一会话中零点不变，下一次轮询恢复有效数据。
+
+实机专项单独运行 `--tactile-visualization-test <报告路径> --tactile-auto-zero-live`。在进程环境中指定 `DCTS_TACTILE_LIVE_PORT` 和 `DCTS_TACTILE_LIVE_SERIAL`，程序核对 FTDI 适配器和序列号，离线模式拒绝打开串口。只连接一台 F 款，使用 921600 波特率和 ID 1，传感器保持静止。专项只读设备，使用临时设置，报告与截图保留在本机。
+
+10、100、1000 毫秒档分别检查下一次回包间隔和下一帧有效数据。首个回包 CRC 错误时仍须在有限时间内收到有效帧，超时、协议错误、重连或零点改变均不能通过。60000 毫秒档仅检查置零后 200 毫秒内没有提前发出新请求。
+
 ## IMU 与 RGB-D 专项
 
 使用正常版开发构建。客户版和安装构建拒绝以下两个测试参数。每次提供一个新建的空目录，报告文件名须以 `.json` 结尾。实机测试和截图可包含现场图像，请保存在本地忽略目录。
