@@ -27,7 +27,17 @@ $checks.edition=$Edition
 $checks.environment=if($native){'Windows host'}else{'Windows Sandbox'}
 $checks.scope=if($native){'isolated-install-offline-tests-uninstall'}elseif($SmokeOnly){'install-start-close-uninstall'}else{'full-offline-and-lifecycle'}
 function Progress([string]$message){
-    ([DateTime]::UtcNow.ToString('o')+' '+$message) | Add-Content -LiteralPath "$logs\progress.txt" -Encoding UTF8
+    # The host may be reading the mapped results while the guest appends.
+    $entry=[DateTime]::UtcNow.ToString('o')+' '+$message+[Environment]::NewLine
+    for($attempt=0; ;$attempt++){
+        try {
+            [IO.File]::AppendAllText("$logs\progress.txt",$entry,[Text.Encoding]::UTF8)
+            return
+        } catch [IO.IOException] {
+            if($attempt -ge 49){throw}
+            Start-Sleep -Milliseconds 100
+        }
+    }
 }
 function Check([string]$name,[bool]$ok){
     $checks[$name]=$ok
