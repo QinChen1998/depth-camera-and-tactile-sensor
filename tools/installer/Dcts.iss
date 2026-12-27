@@ -51,6 +51,10 @@ SetupIconFile={#IconPath}
 [Languages]
 Name: "zh_CN"; MessagesFile: "{#ChineseMessages}"
 
+[LangOptions]
+DialogFontName=Microsoft YaHei UI
+WelcomeFontName=Microsoft YaHei UI
+
 [Types]
 Name: "full"; Description: "全部安装"
 Name: "custom"; Description: "自定义安装"; Flags: iscustom

@@ -286,6 +286,27 @@ function Assert-Variant([int]$Mask,$Variant){
     if($unexpected){throw "Unexpected payload content: $($unexpected.FullName -join ', ')"}
 }
 
+# Inno evaluates Check functions before component selection when computing
+# required space. Use its native component expressions for file admission and
+# size estimates. The rollback list evaluates the same mask set at install time.
+function Get-ComponentCondition([string]$Masks){
+    if($Masks.Length -eq $full){return 'core'}
+    $bits=@(1,2,4 | Where-Object {$_ -le $full})
+    foreach($bit in $bits){
+        $members=(1..$full | Where-Object {$_ -band $bit}) -join ''
+        if($Masks -ceq $members){return (Get-Selection $bit)}
+    }
+    $choices=foreach($value in $Masks.ToCharArray()){
+        $mask=[int][string]$value
+        $terms=foreach($bit in $bits){
+            $name=Get-Selection $bit
+            if($mask -band $bit){$name}else{"not $name"}
+        }
+        '('+($terms -join ' and ')+')'
+    }
+    return ($choices -join ' or ')
+}
+
 # Share identical paths across variants. The executable and the inventory are
 # the only allowed per-selection differences at the same relative path.
 function Write-InstallerLists {
@@ -312,7 +333,8 @@ function Write-InstallerLists {
             while($folder){$dirs[$folder]=$true;$folder=Split-Path -Path $folder -Parent}
         }
         $condition="Selected('$($item.masks)')"
-        $lines+='Source: "{0}"; DestDir: "{1}"; Flags: ignoreversion; Check: {2}' -f $item.source,$dest,$condition
+        $components=Get-ComponentCondition $item.masks
+        $lines+='Source: "{0}"; DestDir: "{1}"; Flags: ignoreversion; Components: {2}' -f $item.source,$dest,$components
         $track="Track('$($item.name)', $condition, '$($item.hash)');"
         if($item.name -in $exe,$inventory){$track="if $condition then $track"}
         $checks+="  $track"
