@@ -7,6 +7,14 @@
 | 触觉手套，仅正常版 | 2.4.0，ABI 2 | `DCTS_GLOVE_SDK_DIR` | `Cxwl-Touch-Glove-SDK-v2.4.0-windows-x64` |
 | 磁触觉传感器 | 1.1.1，ABI 1 | `DCTS_TACTILE_SDK_DIR` | `Cxwl-Tactile-Sensor-SDK-v1.1.1-windows-x64` |
 | 深度相机 | 3.4.0，ABI 3 | `DCTS_DEPTH_SDK_DIR` | `CXWL-Depth-SDK-3.4.0-Base-Windows-x64` 或 `CXWL-Depth-SDK-3.4.0-IMU-Windows-x64` |
+| 相机 USB 网卡扩展 | 1.0.0，ABI 1 | `DCTS_DEPTH_USB_DIR` | `Cxwl-Depth-Camera-SDK-v3.1.2-usb-1.0.0-windows-x64` |
+
+## Windows USB 网卡扩展
+
+含相机的正常版和客户版使用独立的 USB 1.0.0。将 `DCTS_DEPTH_USB_DIR` 指向 `CXWL-Depth-Camera-SDK-3.1.2-Viewer-Host-1.2.0-Windows-x64.zip` 解包后含 `sdk-manifest.json` 的目录，也可使用表中的缓存。工作台仅从这个包读取 `DepthUsb.h`、`CxwlDepthUsb.lib`、`CxwlDepthUsb.dll`、`CxwlDepthUsbConfig.exe` 和对应许可、清单。扩展只负责检查和准备 USB 网卡。采集头文件、导入库、DLL 及解码器统一取自 3.4.0。安装器按两份独立清单校验运行库与许可。未选择相机时不使用这两项依赖。
+
+- USB 来源 ZIP 的 SHA-256 为 `369723a136adefea208cba5446118410c7c1c5e2d8395860029899d043d56544`，解包清单固定于 [depth_sdk.psd1](tools/depth_sdk.psd1)。
+- USB 检查只读。需配置固定 IPv4 地址时按相机 USB 序号和当前请求确认，停止后原确认失效。整机号选机保留 3.4.0 的独立扫描和身份复核。两版均不引入旧 Host 扩展。
 
 ## 触觉设备
 

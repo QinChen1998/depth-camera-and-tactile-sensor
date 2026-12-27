@@ -2,7 +2,7 @@
 
 ## 当前安装包
 
-`tools/installer/build.ps1` 使用根目录 Release 工程构建各模块组合。安装器部署所选组合的 `触想工作台.exe`、Qt 6.11.1、VC++ x64 运行库、对应的 SDK 及许可。深度相机使用 SDK 3.4.0（ABI v3）和配套 FFmpeg，打包时按固定清单核对两份解码器、插件及许可的 SHA-256。
+`tools/installer/build.ps1` 使用根目录 Release 工程构建各模块组合。安装器部署所选组合的 `触想工作台.exe`、Qt 6.11.1、VC++ x64 运行库、对应的 SDK 及许可。深度相机使用 SDK 3.4.0（ABI v3）、配套 FFmpeg 和单独校验的 USB 1.0.0 扩展（含网卡配置助手），打包时按固定清单核对两份解码器、插件及许可的 SHA-256。
 
 磁触觉部署 `CxwlTactile.dll` 和 `cxwl-tactile-sdk/Third-Party-Notices.txt`。正常版勾选手套时另部署 `cxwl-glove-sdk/CxwlGlove.dll` 和同目录的声明文件。手套的 Python 工具只用于开发。模块清单与测试方法见[按模块安装](MODULAR_INSTALLATION.md)。
 

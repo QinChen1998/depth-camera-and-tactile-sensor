@@ -74,7 +74,8 @@ bool hdSource(const QJsonObject &m,const RvCameraView::Profile &view) {
             ||(m["pair_clock_source"]!="rtcp_prft_board_realtime_monotonic"
                 &&!(m["source_transport"]=="cxwl_depth_sdk"&&m["pair_clock_source"]==QLatin1String(RvTofFrame::SdkPairClock)))
             ||m["source_engine"]!="native-hd-capture-v1"||m["generation_source"]!="host_presentation_epoch"
-            ||!QRegularExpression("^[0-9a-f]{32}$").match(m["source_generation"].toString()).hasMatch())return false;
+            ||(m["source_transport"]=="cxwl_depth_sdk" ? m["source_generation"].toString().isEmpty()
+                : !QRegularExpression("^[0-9a-f]{32}$").match(m["source_generation"].toString()).hasMatch()))return false;
     }else {
         if(m["work_mode"]!="host_rgb")return false;
         for(const auto *key:{"tof_sequence","tof_timestamp_ns","pair_delta_ms","tof_reused","rgb_timestamp_ns"})if(m.contains(key))return false;

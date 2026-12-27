@@ -658,6 +658,7 @@ void synchronizedFrames(const Check &check,const QString &folder) {
     const bool synced=rgb.readSync(match.color,meta,30) && depth.readSync(pair.depth,meta,30)
         && depth.pairedWith(rgb) && DepthSdkFrames::synchronizedDepth(meta,depth,rgb);
     check("MOTION_SYN1_MATCHED_GROUP_AND_BOARD_EPOCH",synced && meta["generation"]==1 && meta["frame_id"]==1
+        && meta["sdk_session_epoch"]==1 && meta["sdk_mode"]==int(depth.mode) && meta["sdk_version"]==CXWL_DEPTH_VERSION
         && !meta.contains("boot_id") && !meta.contains("raw_age_ms"));
     auto reading=depth;
     const float ranges[]={1.25f,0.f};

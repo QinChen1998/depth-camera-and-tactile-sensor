@@ -1,6 +1,7 @@
 param(
     [Parameter(Mandatory = $true)][string]$SdkRoot,
     [string]$SourceDirectory = $env:DCTS_DEPTH_SDK_DIR,
+    [string]$UsbRoot = $env:DCTS_DEPTH_USB_DIR,
     [string]$DeployDirectory = ''
 )
 
@@ -37,6 +38,27 @@ if ($manifest.sdk_version -cne $pin.Version -or $manifest.abi_version -ne $pin.A
     $manifest.exported_functions -ne $pin.Exports -or ($manifest.streams -join ',') -cne $streams) {
     throw "Expected the Windows x64 Base or IMU package $package, ABI v$($pin.Abi)."
 }
+# The two USB binaries have their own ABI and do not import the capture SDK.
+# Use only their own header and import library from this separately pinned package.
+if (!$UsbRoot) { $UsbRoot = Join-Path (Split-Path $PSScriptRoot -Parent) "x64/sdk-dependencies/$($pin.Usb.Package)" }
+$UsbRoot = [IO.Path]::GetFullPath($UsbRoot)
+$usbManifest = Join-Path $UsbRoot 'sdk-manifest.json'
+if (!(Test-Path -LiteralPath $usbManifest -PathType Leaf) -or
+    (Get-FileHash -LiteralPath $usbManifest -Algorithm SHA256).Hash -ne $pin.Usb.Manifest) {
+    throw "Set DCTS_DEPTH_USB_DIR to the unpacked Windows package containing USB $($pin.Usb.Version)."
+}
+$usb = Get-Content -LiteralPath $usbManifest -Raw -Encoding UTF8 | ConvertFrom-Json
+if ($usb.extensions.usb -cne $pin.Usb.Version) { throw 'Unexpected depth USB extension version.' }
+$usbFiles = @('SDK/include/DepthUsb.h', 'SDK/lib/CxwlDepthUsb.lib', 'LICENSE')
+$usbFiles += $pin.Usb.Runtime | ForEach-Object { "SDK/bin/$_" }
+foreach ($relative in $usbFiles) {
+    $source = Join-Path $UsbRoot $relative
+    if (!(Test-Path -LiteralPath $source -PathType Leaf) -or
+        (Get-FileHash -LiteralPath $source -Algorithm SHA256).Hash -ne $usb.sha256.$relative) {
+        throw "USB extension input is missing or has changed: $relative"
+    }
+}
+
 $ffmpegFiles = $pin.Decoders
 $appFiles = @('CxwlDepthSdk.dll') + $ffmpegFiles
 $sdkFiles = @('SDK/include/DepthSdk.h', 'SDK/include/DepthSdkVersion.h', 'SDK/lib/CxwlDepthSdk.lib')
@@ -86,6 +108,12 @@ if ($DeployDirectory) {
     $sdkRuntime = Join-Path $DeployDirectory 'cxwl-depth-sdk'
     New-Item -ItemType Directory -Force -Path $sdkRuntime | Out-Null
     Copy-Item -LiteralPath $manifestPath -Destination $sdkRuntime -Force
+    $usbNotices = Join-Path $sdkRuntime 'usb'
+    New-Item -ItemType Directory -Force -Path $usbNotices | Out-Null
+    Copy-Item -LiteralPath $usbManifest, (Join-Path $UsbRoot 'LICENSE') -Destination $usbNotices -Force
+    foreach ($file in $pin.Usb.Runtime) {
+        Copy-Item -LiteralPath (Join-Path $UsbRoot "SDK/bin/$file") -Destination $DeployDirectory -Force
+    }
     foreach ($relative in $sdkFiles) {
         $source = Join-Path $SdkRoot $relative
         $name = Split-Path $relative -Leaf

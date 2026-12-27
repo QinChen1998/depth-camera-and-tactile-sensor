@@ -261,9 +261,13 @@ void MeasurementCaptureDialog::submitNative(const QByteArray &samples, const QJs
     }
     if (!sensor.isEmpty())
         format["sensor_readback"] = sensor;
-    if (sdk) format["native_range_source"] = "sdk_radial_f32_and_quality";
-    auto details = synced ? fields(meta, {"source_generation", "sync", "tof_reused", "tof_mount_degrees", "intermediate_dropped"})
-                          : fields(meta, {"generation", "tof_warning_flags", "raw_age_ms"});
+    if (sdk) {
+        format["native_range_source"] = "sdk_radial_f32_and_quality";
+        format["sdk_version"] = meta["sdk_version"];
+        format["sdk_mode"] = meta["sdk_mode"];
+    }
+    auto details = synced ? fields(meta, {"source_generation", "sdk_session_epoch", "sync", "tof_reused", "tof_mount_degrees", "intermediate_dropped"})
+                          : fields(meta, {"generation", "sdk_session_epoch", "tof_warning_flags", "raw_age_ms"});
     submitRv({samples, format, details,
               meta["tof_sequence"].toInteger(), meta["tof_timestamp_ns"].toInteger(), DepthMeasurement::nowNs()});
 }

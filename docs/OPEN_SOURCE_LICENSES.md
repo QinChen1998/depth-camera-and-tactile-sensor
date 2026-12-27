@@ -11,6 +11,7 @@ This project retains the provenance and license material belonging to its sensor
 | FFmpeg 7.1.3 headers and provenance | `third_party/ffmpeg_7_1_3/` |
 | Qt 6.11.1 Widgets, multimedia and serial runtime | `windeployqt` collects the required DLLs and plugins. The installer includes the corresponding notices and SBOM files. |
 | CXWL Depth Camera SDK for Windows x64, 3.4.0 | Camera builds link `CxwlDepthSdk.dll` (ABI v3). Both Base and IMU packages contain the same core library. The installed SDK retains the product license, decoder notices and component licenses in `cxwl-depth-sdk/`. |
+| CXWL USB 1.0.0 extension (ABI 1) | Camera builds use only the standalone USB library and configuration helper from the Windows 3.1.2 package. Its license and manifest are installed under `cxwl-depth-sdk/usb/`. |
 | Adapted CXWL SDK Qt Viewer examples | The MIT notice in `third_party/cxwl-depth-sdk-example/LICENSE` applies to the adapted capture client, device manager, point-cloud canvas and the RGB-D reference calibration in `assets/camera/tof_to_rgb_sdk330.json`. |
 | Orbbec SDK v2 (Gemini 335 measurement) | Uses the separately installed Windows SDK and its own license materials |
 | CXWL Touch Glove SDK 2.4.0 (Normal edition) | The glove module loads the Windows x64 ABI 2 library from `cxwl-glove-sdk/`. The package provides `Third-Party-Notices.txt`, the hand mapping profiles and interpolation tables. The optional Python tools use the SDK package. |

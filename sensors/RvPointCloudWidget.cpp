@@ -472,8 +472,17 @@ void RvPointCloudWidget::acceptTofFrame(const RvTofFrame &frame)
         || frame.columns() != Columns || frame.rows() != Rows
         || metadata["dtof_fov_correction"] != RvCalibration::Fov
         || !std::isfinite(age) || age < 0 || age >= RvCaptureContract::FreshMs
-        || !frame.isValid()
-        || !RvCaptureCalibration::valid(metadata["tof_calibration"].toObject(),
+        || !frame.isValid()) return;
+
+    // SDK XYZ is already calibrated in the ToF sensor frame. Never replace a
+    // missing/mismatched SDK cloud with rays from a local calibration file.
+    if (frame.fromSdk() && frame.sensorXyz.size() != frame.sampleCount()) {
+        m_expiry.stop();
+        clearTofFrame();
+        return;
+    }
+    if ((!frame.fromSdk() || metadata.contains("tof_calibration"))
+        && !RvCaptureCalibration::valid(metadata["tof_calibration"].toObject(),
                                         metadata["generation"].toString(), RvCalibration::Fov, true))
         return;
 
@@ -585,9 +594,9 @@ void RvPointCloudWidget::changeDisplayMode()
 
 RvPointCloudWidget::NativeFrame RvPointCloudWidget::projectTofFrame(bool mesh) const
 {
-    const auto &calibration = RvAssistFusion::calibrationForFov(RvCalibration::Fov);
+    const auto *calibration = (m_syncDepth.syncRgbHz || m_latestTof.fromSdk()) ? nullptr : &RvAssistFusion::calibrationForFov(RvCalibration::Fov);
     NativeFrame projected;
-    if (!m_syncDepth.syncRgbHz && !calibration.valid)
+    if (calibration && !calibration->valid)
         return projected;
     projected.points.reserve(Columns * Rows);
     std::array<quint32, Columns * Rows> grid;
@@ -610,13 +619,21 @@ RvPointCloudWidget::NativeFrame RvPointCloudWidget::projectTofFrame(bool mesh) c
         }
         if (!m_latestTof.valid(index) || !m_latestTof.rangeUq2(index))
             continue;
-        const double radiusMm = m_latestTof.distanceMm(index);
-        const auto &ray = calibration.cameraRays[index];
-        const auto &offset = calibration.translation;
-        // Camera X right, Y down, Z forward. Qt looks down -Z with +Y up.
-        const QVector3D position(float(radiusMm * ray[0] + MillimetresPerMetre * offset[0]),
+        QVector3D position;
+        if (!calibration) {
+            const auto &p = m_latestTof.sensorXyz[index];
+            if (!(p[2] > 0)) continue;
+            // SDK sensor metres (right, down, forward) to Qt scene millimetres.
+            position = QVector3D(p[0], -p[1], -p[2]) * float(MillimetresPerMetre);
+        } else {
+            // Legacy and offline recordings carry radial samples only.
+            const double radiusMm = m_latestTof.distanceMm(index);
+            const auto &ray = calibration->cameraRays[index];
+            const auto &offset = calibration->translation;
+            position = QVector3D(float(radiusMm * ray[0] + MillimetresPerMetre * offset[0]),
                                  -float(radiusMm * ray[1] + MillimetresPerMetre * offset[1]),
                                  -float(radiusMm * ray[2] + MillimetresPerMetre * offset[2]));
+        }
         grid[index] = quint32(projected.points.size());
         projected.points.append(nativePoint(position));
     }
@@ -823,8 +840,19 @@ void RvPointCloudWidget::projectDepth(QPromise<DepthProjection> &work, const QBy
 void RvPointCloudWidget::applyLevel()
 {
     if (!m_autoLevel) return;
-    const auto q=m_autoLevel->isChecked() && m_session->depthSdk()->motionToolsAvailable()
+    auto q=m_autoLevel->isChecked() && m_session->depthSdk()->motionToolsAvailable()
         ? m_session->depthSdk()->motion()->levelAt(m_displayTime.generation,m_displayTime.ns) : std::nullopt;
+    if (q && capturesNative48(*m_session) && m_latestTof.fromSdk()) {
+        // Independent SDK clouds stay in the sensor frame. Convert only
+        // the display rotation for camera-based levelling on a known mount.
+        const auto &camera = Motion::CameraModel::reference();
+        if (!camera.valid || !m_session->depthSdk()->motion()->info().referenceProjectionAllowed()) {
+            q.reset();
+        } else {
+            const QQuaternion toScene(0, 1, 0, 0);
+            *q = (*q * toScene * QQuaternion::fromRotationMatrix(camera.rotation) * toScene.conjugated()).normalized();
+        }
+    }
     m_levelMatched=q.has_value();
     m_view->setLevelRotation(q.value_or(QQuaternion()));
 }
@@ -862,7 +890,7 @@ void RvPointCloudWidget::updateStatus()
             : tr("%1×%2 %3 · %4 / %5 points").arg(size.width()).arg(size.height()).arg(label)
                 .arg(pointCount).arg(size.width() * size.height());
     } else if (ready && tofAvailable) {
-        if (!RvAssistFusion::calibrationForFov(RvCalibration::Fov).valid)
+        if (!m_syncDepth.syncRgbHz && !m_latestTof.fromSdk() && !RvAssistFusion::calibrationForFov(RvCalibration::Fov).valid)
             text = tr("F6 point cloud calibration unavailable");
         else if (showingMesh)
             text = tr("48×32 ToF · %1 triangles").arg(triangleCount);

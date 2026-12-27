@@ -110,6 +110,13 @@ int runMeasurementLiveValidation(SensorMainWindow &window, const QString &path)
         source->setCurrentIndex(source->findData(name));
         duration->setValue(rv ? 30 : 60);
         directory->setText(QDir::toNativeSeparators(output));
+        // Compare the persisted index and every UQ2/SNR/valid record to the
+        // owned SDK measurement that reached the application.
+        QMap<qint64, RvTofFrame> observed;
+        QObject observer;
+        if (rv) QObject::connect(session, &RvSessionController::tofFrameReady, &observer, [&](const RvTofFrame &frame) {
+            if (frame.fromSdk()) observed.insert(frame.metadata["tof_sequence"].toInteger(), frame);
+        });
         start->click();
         const bool finished = waitFor([&] { return !dialog->recording(); }, (duration->value() + 55) * 1000);
         if (!finished) {
@@ -135,10 +142,21 @@ int runMeasurementLiveValidation(SensorMainWindow &window, const QString &path)
         valid &= rv ? (format["candidate_mode"] == expectedMode && QFileInfo::exists(capture.filePath("geometry.bin")))
                     : (format["device"].toString().contains("Gemini 335") && format["intrinsics"].isObject()
                        && format["scale_mm_per_code"].toDouble() > 0);
+        const auto readback = format["sensor_readback"].toObject();
+        if (rv) {
+            valid &= format["imaging_scheme"] == scheme && format["sdk_version"] == CXWL_DEPTH_VERSION
+                && format["sdk_mode"] == int(RvDtofCandidates::sdkMode(expectedMode))
+                && format["native_range_source"] == "sdk_radial_f32_and_quality"
+                && format["width"] == 48 && format["height"] == 32 && format["scale_mm_per_code"] == .25;
+        }
+        // Register readback is optional with the SDK. Never infer its value from the mode name.
         if (validate1200K)
-            valid &= format["imaging_scheme"] == scheme
-                && format["sensor_readback"].toObject()["main_iterations_k"] == RvCaptureContract::Native48ExtendedIntegrationK
+            valid &= (!readback.contains("main_iterations_k")
+                      || readback["main_iterations_k"] == RvCaptureContract::Native48ExtendedIntegrationK)
                 && data["sequence_gaps"] == 0;
+        QFile recorded(capture.filePath("depth.bin"));
+        if (rv) valid &= recorded.open(QIODevice::ReadOnly);
+        qint64 matched = 0;
         QFile index(capture.filePath("frames.jsonl"));
         qint64 count = 0, sequence = 0, previousTime = 0, firstTime = 0, gaps = 0;
         if (index.open(QIODevice::ReadOnly)) {
@@ -148,6 +166,16 @@ int runMeasurementLiveValidation(SensorMainWindow &window, const QString &path)
                 const auto time = item["source_time_ns"].toInteger();
                 valid &= seq > sequence && time > previousTime && item["host_arrival_ns"].toInteger() > 0
                     && item["offset"].toInteger(-1) == count * expectedBytes && item["bytes"].toInteger() == expectedBytes;
+                if (rv && recorded.isOpen()) {
+                    const auto sample = recorded.read(expectedBytes);
+                    const auto frame = observed.constFind(seq);
+                    const auto metadata = item["metadata"].toObject();
+                    if (frame != observed.cend() && frame->samples == sample
+                        && frame->metadata["tof_timestamp_ns"].toInteger() == time
+                        && frame->metadata["generation"] == metadata["generation"]
+                        && frame->metadata["sdk_session_epoch"] == metadata["sdk_session_epoch"])
+                        ++matched;
+                }
                 if (count)
                     gaps += seq - sequence - 1;
                 else
@@ -157,6 +185,7 @@ int runMeasurementLiveValidation(SensorMainWindow &window, const QString &path)
                 ++count;
             }
         }
+        if (rv) valid &= matched == frames;
         valid &= count == frames && previousTime - firstTime == span && gaps == data["sequence_gaps"].toInteger(-1);
         valid &= progress->value() == progress->maximum();
         QFile depth(capture.filePath("depth.bin"));
@@ -177,6 +206,8 @@ int runMeasurementLiveValidation(SensorMainWindow &window, const QString &path)
             {"detail", data["detail"]}, {"ui_status", status->text()}, {"capture", capture.absolutePath()},
             {"frames", frames}, {"seconds", span / 1e9}, {"sequence_gaps", gaps}, {"first_valid_pixels", validPixels},
             {"imaging_scheme", format["imaging_scheme"]}, {"candidate_mode", format["candidate_mode"]},
+            {"sdk_version", format["sdk_version"]}, {"sdk_mode", format["sdk_mode"]},
+            {"sdk_records_matched", matched}, {"integration_read_back", readback.contains("main_iterations_k")},
             {"sensor_readback", format["sensor_readback"]}});
         passed &= valid;
     }
@@ -228,6 +259,10 @@ int runUsbEnrollmentLiveValidation(SensorMainWindow &window,const QString &path)
     QTimer render;render.setInterval(50);
     QObject::connect(&render,&QTimer::timeout,&depthObserver,[&]{(AppEdition::Customer?depthCanvas:hostCanvas)->grab();});render.start();
     bool failed=false;QObject context;QTimer responder;
+    QObject::connect(session->depthSdk(), &DepthSdkClient::usbNetworkFailed, &context, [&](const QString &reason) {
+        report["error"] = reason;
+        failed = true;
+    });
     QObject::connect(session->depthSdk(), &DepthSdkClient::usbStatusChanged, &context, [&](const QJsonObject &status) {
         report["usb_state"]=status.value("state");
         report["usb_error"]=status.value("error");
@@ -280,7 +315,15 @@ int runUsbEnrollmentLiveValidation(SensorMainWindow &window,const QString &path)
         report["profile"]=session->deviceProfile().json();
         report["registry_exported"]=QFile::copy(session->deviceStorePath(),path+".devices.json");
     }
-    report["sdk"]=session->depthSdk()->captureDiagnostics();
+    const auto *client = session->depthSdk();
+    const auto sdkInfo = client->captureDiagnostics();
+    report["sdk"] = sdkInfo;
+    const auto info = client->sessionDeviceInfo();
+    const bool cameraVerified = info && info->profile_ready && QString::fromUtf8(info->serial_utf8) == serial
+        && sdkInfo["profile_matches_session"] == true && directProfileReady();
+    report["sdk_camera_verified"] = cameraVerified;
+    report["profile_loaded"] = directProfileReady();
+    report["usb_operation_finished"] = !manager->operationPending();
     const auto stopAndInspect=[&]{
         waitFor([&]{return !session->busy();},60000);
         session->stop();
@@ -290,9 +333,9 @@ int runUsbEnrollmentLiveValidation(SensorMainWindow &window,const QString &path)
         report["stop_diagnostics"]=sdk->captureDiagnostics();
         return released;
     };
-    bool idle=registered&&stopAndInspect();
+    bool idle=stopAndInspect();
     bool reconnected=false;
-    if(idle){
+    if(registered&&cameraVerified&&idle){
         const auto firstProfile=session->deviceProfile().json();
         const auto count=RvDeviceStore(session->deviceStorePath()).profiles().size();
         const int beforeFrames=positiveFrames,beforePainted=paintedFrames;
@@ -329,7 +372,7 @@ int runUsbEnrollmentLiveValidation(SensorMainWindow &window,const QString &path)
     report["depth_frames"]=depthFrames;report["positive_depth_frames"]=positiveFrames;report["painted_frames"]=paintedFrames;
     report["depth_width"]=lastDepth["width"];report["depth_height"]=lastDepth["height"];report["depth_unit"]=lastDepth["depth_unit"];
     report["model_sha256"]=lastDepth["model_sha256"];
-    report["passed"]=registered&&firstDepth&&idle&&reconnected&&expectedRepair&&recovered
+    report["passed"]=registered&&cameraVerified&&firstDepth&&idle&&reconnected&&expectedRepair&&recovered
         &&deferredStopHonored&&expectedNative&&report["registry_exported"].toBool();
     if(!registered&&!report.contains("error"))report["error"]="USB registration did not complete";
     save(path,report);manager->close();window.close();return report["passed"].toBool()?0:2;
@@ -498,7 +541,9 @@ static int runHostLiveValidation(SensorMainWindow &window,const QString &path,bo
             auto *record=window.depth()->findChild<QPushButton *>("depthDiagnosticRecord");
             const auto controlsReady=[&] {
                 return points&&alignment&&record&&points->isEnabled()&&alignment->isEnabled()
-                    &&record->isEnabled()&&last["dtof_present"]==true;
+                    &&record->isEnabled()&&last["dtof_present"]==true
+                    &&!canvas->modelLoadingVisible()&&canvas->hasPairedRgb()
+                    &&canvas->property("frameId").toLongLong()==last["frame_id"].toInteger();
             };
             const bool pairedReady=waitFor([&]{return invalid||s->userStopped()||controlsReady();},10000)
                 &&!invalid&&!s->userStopped()&&controlsReady();
@@ -716,6 +761,8 @@ int runImagingSwitchValidation(SensorMainWindow &window,const QString &path){
             const auto sequence = rawMeta["tof_sequence"].toInteger();
             const auto stamp = rawMeta["tof_timestamp_ns"].toInteger();
             invalid |= f.columns()!=columns || f.rows()!=rows || rawMeta["dtof_fov_correction"]!=RvCalibration::Fov
+                || !f.fromSdk() || f.sensorXyz.size()!=columns*rows || rawMeta["sdk_version"]!=CXWL_DEPTH_VERSION
+                || rawMeta["sdk_mode"]!=int(RvDtofCandidates::sdkMode(rawMeta["candidate_mode"].toInt()))
                 || sequence <= tofSequence || stamp <= tofStamp;
             tofSequence=sequence;tofStamp=stamp;
             for (int i=0;i<f.sampleCount();++i) {
@@ -896,10 +943,20 @@ int runPointCloudLiveValidation(SensorMainWindow &window, const QString &path)
             QObject::connect(session, &RvSessionController::tofFrameReady, &scope, [&](const RvTofFrame &frame) {
                 if (session->currentImagingScheme()!=scheme||frame.metadata["candidate_mode"] != expectedMode)
                     return;
-                invalid |= frame.columns() != 48 || frame.rows() != 32;
+                if (frame.columns() != 48 || frame.rows() != 32 || !frame.fromSdk()
+                    || frame.sensorXyz.size() != frame.sampleCount()) {
+                    invalid = true;
+                    return;
+                }
                 int valid = 0;
-                for (int index = 0; index < frame.sampleCount(); ++index)
-                    valid += frame.valid(index) && frame.rangeUq2(index) > 0;
+                for (int index = 0; index < frame.sampleCount(); ++index) {
+                    const auto &point = frame.sensorXyz[index];
+                    if (!frame.valid(index) || !frame.rangeUq2(index)) continue;
+                    const QVector3D expected(point[0] * 1000.f, -point[1] * 1000.f, -point[2] * 1000.f);
+                    invalid |= point[2] <= 0 || valid >= instances->count()
+                        || (instances->instancePosition(valid) - expected).length() > .001f;
+                    ++valid;
+                }
                 invalid |= instances->count() != valid || depthInstances->count() != 0;
                 peakPoints = std::max(peakPoints, valid);
                 observeFrame(frame.metadata["generation"].toString(), frame.metadata["tof_sequence"].toInteger());

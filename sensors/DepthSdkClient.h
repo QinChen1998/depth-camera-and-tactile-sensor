@@ -1,6 +1,8 @@
 #pragma once
 
 #include <DepthSdk.h>
+#include <DepthUsb.h>
+#include <QFutureWatcher>
 #include "RvTofFrame.h"
 #include "motion/MotionSession.h"
 #include "motion/MotionStartup.h"
@@ -12,6 +14,8 @@
 #include <optional>
 
 namespace DepthSdkFrames {
+QByteArray radialDepth(const CxwlDepthFrameEx &frame, bool synchronized = false);
+QVector<RvTofFrame::SensorPoint> sensorPoints(const CxwlDepthFrame &depth, const CxwlDepthFrame &cloud);
 bool synchronizedDepth(QJsonObject &metadata, const Motion::Packet &depth, const Motion::Packet &color);
 QByteArray synchronizedSamples(QJsonObject metadata, const Motion::Packet &depth, const Motion::Packet &color);
 RvTofFrame nativeMeasurement(const CxwlDepthFrameEx &frame, const QByteArray &depth, QJsonObject metadata);
@@ -60,6 +64,7 @@ public:
 
     QJsonArray savedDevices(bool *ok = nullptr) const;
     QString activeDeviceId() const;
+    std::optional<CxwlDepthDeviceInfo> sessionDeviceInfo() const;
     static QList<Product> selectableProducts(const QJsonObject &snapshot);
     CxwlDepthResult listProducts(QList<Product> &products) const;
     bool selectProduct(const Product &product);
@@ -73,6 +78,7 @@ public:
     CxwlDepthResult recoverDevice(const QString &id);
     CxwlDepthResult connectViaUsb(quint64 checkId = 0);
     void scanUsb();
+    void confirmUsbNetwork(const QByteArray &serial, quint64 revision, bool approved);
 
 public slots:
     void start();
@@ -94,6 +100,8 @@ signals:
     void imagingSwitchAborted();
     void usbStatusChanged(const QJsonObject &status);
     void usbDiscovered(const QJsonObject &status);
+    void usbNetworkRequired(const QByteArray &serial, quint64 revision);
+    void usbNetworkFailed(const QString &message);
     void maintenanceChanged(const QJsonObject &status);
     void deviceRecoveryChanged(const QJsonObject &status);
     void boardFilesRequired(const QString &id);
@@ -101,7 +109,7 @@ signals:
     void closeReady();
 
 private:
-    friend int runPortSmokeTests(class SensorMainWindow &, const QString &);
+    friend int runPortSmokeTests(class SensorMainWindow &, class LanguageManager &, const QString &);
     friend int runLiveValidation(class SensorMainWindow &, const QString &);
     friend int runImagingSwitchValidation(class SensorMainWindow &, const QString &);
     friend int runUsbEnrollmentLiveValidation(class SensorMainWindow &, const QString &);
@@ -111,13 +119,24 @@ private:
         quint64 checkId;
         QString deviceId;
         QString scan;
+        QByteArray usbSerial;
     };
-    static void CXWL_DEPTH_CALL receiveFrame(void *user, const CxwlDepthFrame *frame);
-    static void CXWL_DEPTH_CALL receiveFrameEx(void *user, const CxwlDepthFrameEx *frame);
+    struct UsbNetworkResult {
+        CxwlDepthUsbResult code = CXWL_USB_SYSTEM_ERROR;
+        CxwlDepthUsbDevice device{};
+        std::optional<CxwlDepthUsbResult> readback;
+        bool applying = false;
+    };
+    void checkUsbNetwork(bool apply);
+    void usbNetworkFinished();
+    void rejectUsbNetwork(CxwlDepthUsbResult code, uint32_t systemError = 0,
+                          std::optional<CxwlDepthUsbResult> readback = std::nullopt);
+    void restoreUsbSelection();
+    static void CXWL_DEPTH_CALL receiveFrameEx(void *user, const CxwlDepthFrameEx *frame) noexcept;
+    void receive(const CxwlDepthFrameEx &extended);
     static void CXWL_DEPTH_CALL receiveImu(void *user, const CxwlDepthImuBatch *batch);
     void refreshMotionAvailability();
     bool negotiateMotion(const CxwlDepthSessionStatus &status);
-    void receive(const CxwlDepthFrame &frame, const CxwlDepthFrameEx *quality);
     static void CXWL_DEPTH_CALL captureEvent(void *user, uint32_t event);
     static void CXWL_DEPTH_CALL managerEvent(void *user, uint32_t event);
     CxwlDepthResult requestSelectedCamera();
@@ -142,6 +161,9 @@ private:
     QTimer m_dispatch;
     QTimer m_drain;
     std::optional<ConnectionRequest> m_request;
+    QFutureWatcher<UsbNetworkResult> m_usbWorker;
+    bool m_usbChecking = false, m_usbConfirming = false;
+    std::optional<QByteArray> m_previousUsbSerial;
     Product m_product;
     QJsonObject m_capture, m_managerState;
     QJsonObject m_lastCaptureFailure;
@@ -151,7 +173,7 @@ private:
     QImage m_video;
     quint64 m_videoSequence = 0, m_videoEpoch = 0;
     qint64 m_videoTime = 0;
-    QString m_videoGeneration;
+    QString m_videoGeneration, m_videoDevice, m_depthDevice;
     QString m_seenAttachment;
     QString m_pendingBoardRepair;
     CaptureStatus m_status = CaptureStatus::Idle;

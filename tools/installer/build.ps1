@@ -117,6 +117,18 @@ function Assert-DepthRuntime([string]$payload){
         (Digest $manifest) -cnotin $depthPin.Manifests.Values){
         throw 'The staged SDK must match a pinned Windows x64 Base or IMU SDK manifest.'
     }
+    $usbManifest=Join-Path $sdk 'usb/sdk-manifest.json'
+    if(!(Test-Path -LiteralPath $usbManifest -PathType Leaf) -or (Digest $usbManifest) -cne $depthPin.Usb.Manifest){
+        throw 'The standalone USB manifest does not match the pinned package.'
+    }
+    $usbHashes=(Get-Content -LiteralPath $usbManifest -Raw | ConvertFrom-Json -AsHashtable).sha256
+    foreach($file in @('LICENSE')+$depthPin.Usb.Runtime){
+        $path=if($file -eq 'LICENSE'){Join-Path $sdk 'usb/LICENSE'}else{Join-Path $payload $file}
+        $key=if($file -eq 'LICENSE'){'LICENSE'}else{"SDK/bin/$file"}
+        if(!(Test-Path -LiteralPath $path -PathType Leaf) -or (Digest $path) -cne $usbHashes[$key]){
+            throw "Missing or mismatched depth USB component: $file"
+        }
+    }
     $hashes=(Get-Content -LiteralPath $manifest -Raw | ConvertFrom-Json -AsHashtable).sha256
 
     foreach($entry in $hashes.GetEnumerator()){
@@ -171,6 +183,7 @@ function Stage-Desktop([int]$Mask){
     $notices=Join-Path $payload 'licenses'
     if($Mask -band 1){
         Copy-Relative $desktop $payload 'CxwlDepthSdk.dll'
+        foreach($file in $depthPin.Usb.Runtime){Copy-Relative $desktop $payload $file}
         Copy-Item -LiteralPath (Join-Path $desktop 'cxwl-depth-sdk') -Destination $payload -Recurse
         foreach($pluginDirectory in 'networkinformation','tls'){
             foreach($plugin in Get-ChildItem -LiteralPath (Join-Path $desktop $pluginDirectory) -File){
@@ -251,8 +264,8 @@ function Assert-Variant([int]$Mask,$Variant){
     foreach($module in Get-QtNotices $Mask){$required+="licenses/qt-sbom/$module-6.11.1.spdx"}
     if($Mask -band 1){
         Assert-DepthRuntime $payload
-        $required+=@('CxwlDepthSdk.dll','Qt6Multimedia.dll','licenses/COPYING.LGPLv2.1')+$depthPin.Decoders
-    } elseif($files.Keys -match '^(cxwl-depth-sdk/|CxwlDepthSdk\.dll|Qt6Multimedia|multimedia/|av(codec|util|format)-|sw(scale|resample)-|licenses/(COPYING|qt-sbom/qtmultimedia))'){
+        $required+=@('CxwlDepthSdk.dll','Qt6Multimedia.dll','licenses/COPYING.LGPLv2.1')+$depthPin.Decoders+$depthPin.Usb.Runtime
+    } elseif($files.Keys -match '^(cxwl-depth-sdk/|CxwlDepthSdk\.dll|CxwlDepthUsb|Qt6Multimedia|multimedia/|av(codec|util|format)-|sw(scale|resample)-|licenses/(COPYING|qt-sbom/qtmultimedia))'){
         throw "Unexpected depth runtime for $Mask."
     }
     foreach($name in 'Tactile','Glove'){
@@ -271,13 +284,14 @@ function Assert-Variant([int]$Mask,$Variant){
     elseif($files.Keys -match '^(Qt6SerialPort|licenses/qt-sbom/qtserialport)'){throw "Unexpected serial port dependency for $Mask."}
     foreach($name in $required){if(!$files[$name]){throw "Missing $name from $Mask."}}
     # The research model is prepared locally with tools/depthpro2/build.ps1.
-    $legacyInference = Get-ChildItem -LiteralPath $payload -Directory | Where-Object { $_.Name -match '^(UniDepthRuntime.*|DepthPro2Runtime)$' }
+    $legacyInference = Get-ChildItem -LiteralPath $payload -Directory -Recurse | Where-Object { $_.Name -match '^(UniDepthRuntime.*|DepthPro2Runtime|host-assist)$' }
     if ($legacyInference) { throw 'Build the installer from a fresh payload without local inference assets.' }
     $unexpected=Get-ChildItem -LiteralPath $payload -File -Recurse | Where-Object {
         $_.Name -match '^(README|AGENTS)(\..*)?$|^(PackModelCopy|DctsInferenceWorker|DctsDepthPro2Worker|RvControlWorker|adb)\.exe$|^libssh2\.dll$|model_key_material' -or
         $_.Name -match '^(onnxruntime_providers_cuda|cudnn.*|cublas.*|cufft.*|nvrtc.*|zlibwapi|RvAssistTensorRtRtx)\.(dll|exe)$' -or
         $_.Name -match '^(DctsDepthPro2Runtime|nvinfer.*|cudart64_.*)\.dll$' -or
-        $_.Extension -match '^\.(onnx|ovm|rknn|pt|pth|engine|safetensors|dctsm|pdb|ilk|lib|exp|vcxproj)$' -or
+        $_.Name -in 'CxwlDepthHost.dll','CxwlHostWorker.exe' -or
+        $_.Extension -match '^\.(onnx|ovm|rknn|pt|pth|engine|safetensors|dctsm|cxm|pdb|ilk|lib|exp|vcxproj)$' -or
         $_.Name -match '^python(w|3[0-9.]*)?\.(exe|dll|zip|_pth)$' -or $_.Extension -in '.pyd','.pyc' -or
         $_.Extension -eq '.py'
     }

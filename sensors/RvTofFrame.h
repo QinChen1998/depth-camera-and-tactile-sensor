@@ -5,6 +5,8 @@
 #include <QtCore/QMetaType>
 #include <QtCore/QtEndian>
 #include <QtCore/QRegularExpression>
+#include <QtCore/QVector>
+#include <array>
 #include <cmath>
 #include <cstring>
 #include "../tools/rv_capture/Contract.h"
@@ -21,11 +23,16 @@ inline bool boardImagingIdentity(const QJsonObject& m){
 
 // Native sensor grid, before projection, anchors, network and depth enhancement.
 // One cell: range_uq2 uint16 LE (0.25 mm), first-peak SNR uint8,
-// valid uint8 (0 or 1), copied from an unchanged native IPC measurement.
+// valid uint8 (0 or 1). SDK frames rebuild this layout from same-frame quality and range.
 // Native radial range, not camera-Z, a histogram, or all multiple peaks.
 struct RvTofFrame {
     QByteArray samples;
     QJsonObject metadata;
+    // Owned copy of GetFramePointCloud, in sensor metres and native raster order.
+    // Kept separate from the UQ2/SNR/valid recording and host fusion input.
+    using SensorPoint = std::array<float, 3>;
+    QVector<SensorPoint> sensorXyz;
+    bool fromSdk() const { return metadata["native_range_source"]=="sdk_radial_f32_and_quality"; }
     int columns() const { return metadata["dtof_width"].toInt(); }
     int rows() const { return metadata["dtof_height"].toInt(); }
     int sampleCount() const { return samples.size()/4; }
@@ -41,17 +48,21 @@ private:
         const bool m48=metadata["dtof_width"]==48&&metadata["dtof_height"]==32;
         const bool m8=metadata["dtof_width"]==8&&metadata["dtof_height"]==8;
         const bool m16=metadata["dtof_width"]==16&&metadata["dtof_height"]==16;
-        const bool sdkGrid=metadata["native_range_source"]=="sdk_radial_f32_and_quality"
-            && ((m8&&(mode==RvCaptureContract::Native8||mode==RvCaptureContract::Native8HighAccuracy))
+        const bool sdkGrid=fromSdk()
+            && ((m48&&(mode==RvCaptureContract::Native48||mode==RvCaptureContract::Native48HighAccuracy))
+                ||(m8&&(mode==RvCaptureContract::Native8||mode==RvCaptureContract::Native8HighAccuracy))
                 ||(m16&&(mode==RvCaptureContract::Native16||mode==RvCaptureContract::Native16HighAccuracy)));
         const bool protocol=(metadata["protocol"]=="DTF3"&&mode>=0&&mode<10)
             ||((metadata["protocol"]==RvCaptureContract::Protocol||metadata["protocol"]==RvCaptureContract::PairedProtocol)
-                &&(RvCaptureContract::supports(mode)||sdkGrid)&&metadata["engine"]==RvCaptureContract::NativeEngine
+                &&RvCaptureContract::supports(mode)&&metadata["engine"]==RvCaptureContract::NativeEngine
                 &&metadata["model_sha256"]==""&&metadata["capture_only"]==true&&metadata["depth_present"]==false&&metadata["photon_enabled"]==false);
-        const bool candidate = metadata["work_mode"]=="dtof_candidate" && protocol
-            && QRegularExpression("^[0-9a-f]{32}$").match(metadata["generation"].toString()).hasMatch()
-            && QRegularExpression("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$").match(metadata["boot_id"].toString()).hasMatch()
-            && metadata["candidate_mode"].isDouble() && integer("candidate_mode",0);
+        // The public SDK exposes an opaque generation. Legacy IPC receipts have
+        // a different contract and must still pass their protocol/boot checks.
+        const bool identity = fromSdk()
+            ? sdkGrid && !metadata["generation"].toString().isEmpty() && metadata["generation"]==metadata["source_generation"]
+            : protocol && QRegularExpression("^[0-9a-f]{32}$").match(metadata["generation"].toString()).hasMatch()
+                && QRegularExpression("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$").match(metadata["boot_id"].toString()).hasMatch();
+        const bool candidate = metadata["work_mode"]=="dtof_candidate" && identity && integer("candidate_mode",0);
         const auto fov=metadata.contains("dtof_fov_correction")?metadata["dtof_fov_correction"]:metadata["tof_fov_correction"];
         if((m8||m16)&&(!fov.isDouble()||fov.toDouble()<0||fov.toDouble()>255||std::floor(fov.toDouble())!=fov.toDouble()))return false;
         if(m16&&metadata.contains("dtof_fov_correction")&&metadata.contains("tof_fov_correction")&&metadata["dtof_fov_correction"]!=metadata["tof_fov_correction"])return false;

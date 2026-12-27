@@ -9,6 +9,7 @@
 #include <QDir>
 #include <QFile>
 #include <QSettings>
+#include <QSet>
 #include <optional>
 
 int runRvAssistRecoveryTests(const QString &);
@@ -110,6 +111,10 @@ std::optional<int> runCameraValidation(const QStringList &arguments, const QStri
         }
     }
     AppSettings::configureSettings(directory, false);
+    // Native-frame checks observe the independent tofFrameReady path.
+    // The separate motion validation owns SYN1. Only change the isolated test INI.
+    if (measurementLive || imagingSwitchLive || pointCloudLive || usbEnrollmentLive || flag == "--live-validation")
+        QSettings().setValue("motion/syncRgbHz", 0);
     if (usbEnrollmentLive) QSettings().setValue("depth/imagingScheme", AppEdition::imagingSchemes().constFirst());
     if (imagingSwitchLive && !AppEdition::Customer && qEnvironmentVariable("DCTS_LIVE_NATIVE_SENSOR") == "1")
         QSettings().setValue("depth/imagingScheme", QLatin1String(RvDtofCandidates::SensorDepthPresets[0].id));
@@ -130,10 +135,18 @@ std::optional<int> runCameraValidation(const QStringList &arguments, const QStri
         CxwlDepthCapabilities caps {};
         caps.size = sizeof(caps);
         const bool currentAbi = CxwlDepth_AbiVersion() == 3 && CxwlDepth_GetVersionInfo(&version) == CXWL_DEPTH_OK
-            && QByteArray(version.version_utf8) == "3.4.0" && version.abi_version == 3;
+            && QByteArray(version.version_utf8) == "3.4.0" && version.abi_version == 3
+            && version.major == 3 && version.minor == 4 && version.patch == 0;
         const bool quality = currentAbi && CxwlDepth_GetCapabilities(&caps) == CXWL_DEPTH_OK && caps.mode_count == 6
             && caps.depth_width == 48 && caps.depth_height == 32 && caps.video_width == 2304
-            && caps.video_height == 1296 && caps.has_snr && caps.has_valid_mask && caps.max_sessions == 1;
+            && caps.video_height == 1296 && caps.has_snr && caps.has_valid_mask && caps.max_sessions == 1
+            && caps.depth_pixel_format == CXWL_DEPTH_PIXEL_F32_LE && caps.video_pixel_format == CXWL_DEPTH_PIXEL_RGB8
+            && !caps.synchronized_rgb_depth;
+        QSet<int> modes;
+        if (quality) for (const auto mode : caps.modes) {
+            const auto candidate = RvDtofCandidates::modeForSdkMode(mode);
+            if (candidate >= 0 && RvDtofCandidates::sdkMode(candidate) == mode) modes.insert(candidate);
+        }
         RvDeviceProfile fixture;
         fixture.id = QStringLiteral("direct-test");
         fixture.name = QStringLiteral("USB direct test");
@@ -176,7 +189,8 @@ std::optional<int> runCameraValidation(const QStringList &arguments, const QStri
         }
         QList<DepthSdkClient::Product> offline;
         const QJsonObject checks { { "SDK_3_4_0_ABI_3", currentAbi },
-                                   { "SDK_SIX_MODES_AND_QUALITY", quality },
+                                   { "SDK_SIX_MODES_AND_QUALITY", quality && modes.size() == 6 },
+                                   { "SDK_USB_ABI_1", CXWL_USB_ABI_VERSION == 1 && sizeof(CxwlDepthUsbDevice) == 128 },
                                    { "SDK_DIRECT_PROFILE_ROUND_TRIP",
                                      loaded.json() == fixtureData && loaded.fingerprint().startsWith("SHA256:") },
                                    { "SDK_MALFORMED_DIRECT_PROFILE_REJECTED", rejected },

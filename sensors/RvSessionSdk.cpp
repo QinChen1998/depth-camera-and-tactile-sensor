@@ -5,18 +5,11 @@
 #include "RvAssistFusion.h"
 #include "RvCameraView.h"
 #include "RvHdVideoStream.h"
-#include <QRegularExpression>
 #include <QSettings>
 #include <cmath>
 #include <limits>
 
 namespace {
-bool sdkGeneration(const QString &value)
-{
-    static const QRegularExpression token("^[0-9a-f]{32}$");
-    return token.match(value).hasMatch();
-}
-
 QString orientationKey(const RvDeviceProfile &device)
 {
     if (device.serial.isEmpty()) return "depth/sdkProductRotation/" + device.id;
@@ -122,7 +115,20 @@ void RvSessionController::loadSdkDevice()
         RvDeviceProfile active;
         const auto &product=m_sdk->selectedProduct();
         if (product.id.isEmpty()) {
-            active = RvDeviceStore(m_deviceStorePath).active();
+            // The SDK registration ID is opaque. Match the identified CX2
+            // camera by USB serial, never by an unrelated active profile.
+            const RvDeviceStore store(m_deviceStorePath);
+            if (const auto info = m_sdk->sessionDeviceInfo(); info && info->profile_ready) {
+                const auto serial = QString::fromUtf8(info->serial_utf8);
+                for (const auto &profile : store.profiles()) {
+                    if (!serial.isEmpty() && profile.serial == serial) {
+                        active = profile;
+                        break;
+                    }
+                }
+            } else if (!store.activeId().isEmpty()) {
+                active = store.active();
+            }
         } else {
             // Presentation only. Never inherit a legacy device's connection
             // details, mount overrides or inference settings for a CX3 camera.
@@ -203,7 +209,7 @@ void RvSessionController::resetSdkPresentation(const QString &reason)
 bool RvSessionController::acceptSdkIdentity(const QString &generation, quint64 epoch)
 {
     if (benefitSelected() || !usesDepthSdk() || m_userStopped || m_sdk->stopping()
-        || !sdkGeneration(generation)) return false;
+        || generation.isEmpty()) return false;
     if (m_sdkGeneration != generation || m_sdkEpoch != epoch) {
         resetSdkPresentation(tr("Waiting for the current SDK capture generation..."));
         m_sdkGeneration = generation;
@@ -231,7 +237,8 @@ void RvSessionController::acceptSdkDepth(const QByteArray &depth, QJsonObject me
         setProperty("rvRawTofSequence", metadata["tof_sequence"].toVariant());
     } else {
         const auto boot = metadata["boot_id"].toString();
-        if (boot.isEmpty() || (!m_sdkBoot.isEmpty() && boot != m_sdkBoot)) return;
+        // Only the local host fusion path requires a board boot receipt.
+        if ((hostHdAssist() && boot.isEmpty()) || (!m_sdkBoot.isEmpty() && boot != m_sdkBoot)) return;
         m_sdkBoot = boot;
         m_dtofReceipt["boot_id"] = boot;
     }
@@ -245,6 +252,7 @@ void RvSessionController::acceptSdkDepth(const QByteArray &depth, QJsonObject me
         emit tofFrameReady(native);
     }
     if (m_userStopped || epoch != m_presentationEpoch || hostHdAssist()) return;
+    metadata["sdk_session_epoch"] = metadata["generation"];
     metadata["generation"] = qint64(epoch);
     metadata["imaging_scheme"] = currentImagingScheme();
     m_currentMetadata = metadata;

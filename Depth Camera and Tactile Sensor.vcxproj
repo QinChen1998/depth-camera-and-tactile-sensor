@@ -50,6 +50,8 @@
     <DepthImuCache>$(MSBuildProjectDirectory)\x64\sdk-dependencies\CXWL-Depth-SDK-3.4.0-IMU-Windows-x64</DepthImuCache>
     <CxwlDepthSdkRoot Condition="'$(CxwlDepthSdkRoot)' == '' and Exists('$(DepthBaseCache)\sdk-manifest.json') and ('$(DctsEdition)' == 'Customer' or !Exists('$(DepthImuCache)\sdk-manifest.json'))">$(DepthBaseCache)</CxwlDepthSdkRoot>
     <CxwlDepthSdkRoot Condition="'$(CxwlDepthSdkRoot)' == ''">$(DepthImuCache)</CxwlDepthSdkRoot>
+    <CxwlDepthUsbRoot Condition="'$(CxwlDepthUsbRoot)' == ''">$(DCTS_DEPTH_USB_DIR)</CxwlDepthUsbRoot>
+    <CxwlDepthUsbRoot Condition="'$(CxwlDepthUsbRoot)' == ''">$(MSBuildProjectDirectory)\x64\sdk-dependencies\Cxwl-Depth-Camera-SDK-v3.1.2-usb-1.0.0-windows-x64</CxwlDepthUsbRoot>
   </PropertyGroup>
   <Import Project="$(QtMsBuild)\qt_defaults.props"/>
   <PropertyGroup Label="QtSettings" Condition="'$(Configuration)' == 'Debug'">
@@ -82,8 +84,8 @@
     </Link>
   </ItemDefinitionGroup>
   <ItemDefinitionGroup Condition="'$(HasCamera)' == 'true'">
-    <ClCompile><AdditionalIncludeDirectories>$(CxwlDepthSdkRoot)\SDK\include;$(ProjectDir)third_party\ffmpeg_7_1_3;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories></ClCompile>
-    <Link><AdditionalDependencies>$(CxwlDepthSdkRoot)\SDK\lib\CxwlDepthSdk.lib;%(AdditionalDependencies)</AdditionalDependencies></Link>
+    <ClCompile><AdditionalIncludeDirectories>$(CxwlDepthSdkRoot)\SDK\include;$(CxwlDepthUsbRoot)\SDK\include;$(ProjectDir)third_party\ffmpeg_7_1_3;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories></ClCompile>
+    <Link><AdditionalDependencies>$(CxwlDepthSdkRoot)\SDK\lib\CxwlDepthSdk.lib;$(CxwlDepthUsbRoot)\SDK\lib\CxwlDepthUsb.lib;%(AdditionalDependencies)</AdditionalDependencies></Link>
   </ItemDefinitionGroup>
   <ItemDefinitionGroup Condition="'$(HasMagnetic)' == 'true'">
     <ClCompile><AdditionalIncludeDirectories>$(CxwlTactileSdkRoot)\SDK\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories></ClCompile>
@@ -333,10 +335,10 @@
     <Error Condition="'$(DctsEdition)' != 'Normal' and '$(DctsEdition)' != 'Customer'" Text="DctsEdition must be Normal or Customer."/>
   </Target>
   <Target Name="PrepareCxwlDepthSdk" BeforeTargets="PrepareForBuild" Condition="'$(HasCamera)' == 'true' and '$(DesignTimeBuild)' != 'true'">
-    <Exec Command="&quot;$(MSBuildProjectDirectory)\tools\prepare_depth_sdk.cmd&quot; -SdkRoot &quot;$(CxwlDepthSdkRoot)\.&quot;" />
+    <Exec Command="&quot;$(MSBuildProjectDirectory)\tools\prepare_depth_sdk.cmd&quot; -SdkRoot &quot;$(CxwlDepthSdkRoot)\.&quot; -UsbRoot &quot;$(CxwlDepthUsbRoot)\.&quot;" />
   </Target>
   <Target Name="DeployCxwlDepthSdk" AfterTargets="Build" Condition="'$(HasCamera)' == 'true' and '$(DesignTimeBuild)' != 'true'">
-    <Exec Command="&quot;$(MSBuildProjectDirectory)\tools\prepare_depth_sdk.cmd&quot; -SdkRoot &quot;$(CxwlDepthSdkRoot)\.&quot; -DeployDirectory &quot;$(TargetDir).&quot;" />
+    <Exec Command="&quot;$(MSBuildProjectDirectory)\tools\prepare_depth_sdk.cmd&quot; -SdkRoot &quot;$(CxwlDepthSdkRoot)\.&quot; -UsbRoot &quot;$(CxwlDepthUsbRoot)\.&quot; -DeployDirectory &quot;$(TargetDir).&quot;" />
   </Target>
   <Target Name="PrepareTouchSdks" BeforeTargets="PrepareForBuild" Condition="'$(DesignTimeBuild)' != 'true'">
     <Exec Condition="'$(HasGlove)' == 'true'" Command="powershell.exe -NoProfile -ExecutionPolicy Bypass -File &quot;$(MSBuildProjectDirectory)\tools\prepare_touch_sdk.ps1&quot; -Module Glove -SdkRoot &quot;$(CxwlGloveSdkRoot)\.&quot;"/>
