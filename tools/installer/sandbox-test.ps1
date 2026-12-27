@@ -43,6 +43,26 @@ function Run([string]$program,[string]$arguments,[int]$timeout=150){
     }
     return $p.ExitCode
 }
+function Wait-UninstallCleanup {
+    # Inno's launcher returns before its temporary copy removes unins000.*
+    # and _unins-done.tmp. Never start the next install during this interval.
+    $watch=[Diagnostics.Stopwatch]::StartNew()
+    do {
+        try {
+            $gone=!(Test-Path -LiteralPath $app) -or
+                @(Get-ChildItem -LiteralPath $app -File -Recurse -Force -ErrorAction Stop).Count -eq 0
+            if($gone -and !(Test-Path -LiteralPath $shortcut) -and
+                @($uninstallKeys | Where-Object {Test-Path -LiteralPath $_}).Count -eq 0){
+                Progress "Uninstall cleanup complete after $($watch.ElapsedMilliseconds) ms"
+                return $true
+            }
+        } catch {
+            # A directory may disappear between Test-Path and enumeration.
+        }
+        Start-Sleep -Milliseconds 150
+    } while($watch.ElapsedMilliseconds -lt 30000)
+    return $false
+}
 function InstallerArguments([string]$logName){
     return '/SP- /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /LOG="{0}"' -f (Join-Path $logs "$logName.log")
 }
@@ -205,6 +225,7 @@ try {
     }
     $uninstall=Join-Path $app 'unins000.exe'
     Check 'uninstall_exit_0' ((Run $uninstall (InstallerArguments 'uninstall') 300) -eq 0)
+    Check 'uninstall-cleanup' (Wait-UninstallCleanup)
     Check 'uninstalled_executable_removed' (-not (Test-Path -LiteralPath $exe))
     Check 'uninstalled_payload_removed' (@(Get-ChildItem -LiteralPath $app -File -Recurse -Force -ErrorAction SilentlyContinue).Count -eq 0)
     Check 'desktop_shortcut_removed' (-not (Test-Path -LiteralPath $shortcut))
@@ -229,6 +250,7 @@ try {
         Check 'legacy-upgrade' ((Run $setup ((InstallerArguments 'legacy-upgrade') + ' /COMPONENTS=magnetic_tactile') 300) -eq 0)
         Check-Selection 'legacy-upgraded' 2
         Check 'legacy-uninstall' ((Run $uninstall (InstallerArguments 'legacy-uninstall') 300) -eq 0)
+        Check 'legacy-uninstall-cleanup' (Wait-UninstallCleanup)
         Check 'legacy-uninstall-clean' (!(Test-Path -LiteralPath $exe) -and !(Test-Path -LiteralPath $shortcut) -and
             @(Get-ChildItem -LiteralPath $app -Recurse -File -Force -ErrorAction SilentlyContinue).Count -eq 0 -and
             @($uninstallKeys | Where-Object {Test-Path -LiteralPath $_}).Count -eq 0 -and (Test-Path -LiteralPath $prefs))
@@ -245,6 +267,7 @@ try {
     if($installAttempted -and $checks.passed -ne $true -and (Test-Path -LiteralPath $cleanupUninstaller)){
         try {
             $checks.failure_cleanup_uninstall_exit=Run $cleanupUninstaller (InstallerArguments 'failure-cleanup') 300
+            if($checks.failure_cleanup_uninstall_exit -eq 0){$checks.failure_cleanup_finished=Wait-UninstallCleanup}
             $checks.failure_cleanup_removed_executable=-not (Test-Path -LiteralPath $exe)
         } catch {$checks.failure_cleanup_error=$_.Exception.Message}
     }
