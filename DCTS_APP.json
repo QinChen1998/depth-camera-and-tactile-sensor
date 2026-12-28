@@ -24,7 +24,8 @@
   "customer": {
     "modules": [
       "depth_camera",
-      "magnetic_tactile"
+      "magnetic_tactile",
+      "tactile_glove"
     ],
     "imaging_schemes": [
       "board_native_tof48_1200k",

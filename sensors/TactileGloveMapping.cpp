@@ -48,8 +48,16 @@ InstallationMap InstallationMap::sequentialDefault(bool rightHand)
     QFile file(rightHand ? QStringLiteral(":/tactile-glove-data/mapping/right.json")
                          : QStringLiteral(":/tactile-glove-data/mapping/left.json"));
     if (!file.open(QIODevice::ReadOnly) || !result.load(file.readAll(), rightHand) ||
-        std::any_of(result.regions.begin(), result.regions.end(), [](const auto &r) { return r.slotsByPoint.isEmpty(); }))
+        std::any_of(result.regions.begin(), result.regions.begin() + FingerRegions,
+                    [](const auto &r) { return r.slotsByPoint.isEmpty(); }))
         return {};
+    // Only extend the SDK's embedded 13-patch profile. A user-supplied
+    // mapping must never enable a region that was deliberately omitted.
+    for (const int region : {ThumbPalm, LittlePalm}) {
+        auto &entry = result.regions[region];
+        for (int slot = 0; slot < PalmPoints; ++slot) entry.slotsByPoint.append(slot);
+        for (int axis = 0; axis < 3; ++axis) entry.axes[axis][axis] = 1.;
+    }
     return result;
 }
 
@@ -65,7 +73,7 @@ bool InstallationMap::load(const QJsonObject &root, bool rightHand)
         (root.contains("units") && root["units"].toString() != "counts"))
         return false;
     const auto entries = root["regions"].toArray();
-    if (entries.isEmpty() || entries.size() > GloveRegions)
+    if (entries.isEmpty() || entries.size() > RegionsPerHand)
         return false;
     InstallationMap result;
     result.version = root["version"].toString(QStringLiteral("custom"));
@@ -74,7 +82,7 @@ bool InstallationMap::load(const QJsonObject &root, bool rightHand)
     for (const auto &value : entries) {
         const auto record = value.toObject();
         const int pos = record["position_id"].toInt(-1);
-        if (pos < 0 || pos >= GloveRegions)
+        if (pos < 0 || pos >= RegionsPerHand)
             return false;
         const int region = SdkToRegion[pos];
         if (record.contains("row_widths")) {
@@ -122,7 +130,7 @@ bool InstallationMap::load(const QJsonObject &root, bool rightHand)
 QJsonObject InstallationMap::profile(bool rightHand) const
 {
     QJsonArray entries;
-    for (int pos = 0; pos < GloveRegions; ++pos) {
+    for (int pos = 0; pos < RegionsPerHand; ++pos) {
         const auto &entry = regions[SdkToRegion[pos]];
         if (entry.slotsByPoint.isEmpty())
             continue;

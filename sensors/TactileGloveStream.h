@@ -7,8 +7,7 @@
 #include <optional>
 
 namespace tactileGlove {
-inline constexpr int GloveRegions = CXG_REGION_COUNT, PacketBytes = CXG_PACKET_BYTES;
-static_assert(GloveRegions == 13 && WireSlots == CXG_SLOT_COUNT);
+inline constexpr int PacketBytes = CXG_PACKET_BYTES;
 inline constexpr qint64 StreamTimeoutUs = 1000000, PositionTimeoutUs = 300000;
 
 struct WirePosition {
@@ -19,7 +18,7 @@ struct WirePosition {
 struct WireFrame {
     quint32 seq = 0;
     quint64 publishedUs = 0;
-    std::array<WirePosition, GloveRegions> positions; // Indexed by anatomical model region.
+    std::array<WirePosition, RegionsPerHand> positions; // Indexed by anatomical model region.
 };
 bool decodeGloveFrame(const QByteArray &packet, WireFrame &frame);
 struct GloveSample {
@@ -47,7 +46,7 @@ class GloveStream {
   public:
     bool accept(const QByteArray &packet, qint64 localUs);
     bool accept(const CxgFrame &frame, qint64 localUs);
-    void restoreZero(const std::array<std::optional<ArrayReadings>, GloveRegions> &zero, bool wholeHand);
+    void restoreZero(const std::array<std::optional<ArrayReadings>, RegionsPerHand> &zero, bool wholeHand);
     void expire(qint64 localUs);
     bool available(qint64 localUs) const;
     quint64 ageUs(int region, qint64 localUs) const;
@@ -62,10 +61,7 @@ class GloveStream {
                                                        quint64 windowUs) const;
     std::optional<quint64> spanUs(qint64 localUs) const;
     GloveHealth health;
-    std::array<PositionState, GloveRegions> regions;
-    // Optional raw sensors do not take part in finger mapping, tare, or availability.
-    std::array<CxgRegion, 2> palms{};
-    std::array<quint64, 2> palmUpdateUs{};
+    std::array<PositionState, RegionsPerHand> regions;
     quint32 frameSeq = 0;
     quint64 publishedUs = 0, packets = 0, gaps = 0, duplicates = 0, unordered = 0, malformed = 0, restarts = 0;
     qint64 arrivalUs = -1;

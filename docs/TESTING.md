@@ -13,15 +13,15 @@ python -B tools/run_offline_tests.py --configuration Release --qt-root $qt --out
 python -B tools/run_offline_tests.py --configuration Debug --qt-root $qt --output "$run/Debug"
 ```
 
-运行器默认执行八组。`--flags` 可以选择下表中的子集，也可以追加模块专项。用 `--executable` 检查隔离构建，`--local-runtime` 让测试进程使用 EXE 目录部署的 Qt。正常版含手套时可运行以下命令，客户版只保留 `workspace-modules-test`。
+运行器默认执行八组。`--flags` 可以选择下表中的子集，也可以追加模块专项。用 `--executable` 检查隔离构建，`--local-runtime` 让测试进程使用 EXE 目录部署的 Qt。两版含手套模块时均可运行以下命令。
 
 ```powershell
 python -B tools/run_offline_tests.py --configuration Release --qt-root $qt --output "$run/modules" --flags workspace-modules-test glove-sdk-test
 ```
 
-完整构建的 [工作台模块专项](../tests/WorkspaceModuleTests.cpp) 逐个创建正常版七种、客户版三种非空组合。检查面板顺序和标题、菜单、相机会话、手套关联、布局预设和自动恢复、退出和资源释放。每种组合保留一张默认布局截图。安装构建仅验证所选设备的可用组合和缺失模块的拒绝路径。正常版还检查基础版与 IMU 相机切换时的菜单、录制、自动调平及离线 SYN1 配对。安装增减和卸载见 [按模块安装](MODULAR_INSTALLATION.md)。运行命令和[源码依赖检查](../tests/test_workspace_dependencies.py)见[工作台模块维护](WORKSPACE_MODULES.md#回归检查)。
+完整构建的 [工作台模块专项](../tests/WorkspaceModuleTests.cpp) 在正常版和客户版中分别创建七种非空组合。检查面板顺序和标题、菜单、相机会话、手套关联、布局预设和自动恢复、退出和资源释放。每种组合保留一张默认布局截图。安装构建仅验证所选设备的可用组合和缺失模块的拒绝路径。正常版还检查基础版与 IMU 相机切换时的菜单、录制、自动调平及离线 SYN1 配对。安装增减和卸载见 [按模块安装](MODULAR_INSTALLATION.md)。运行命令和[源码依赖检查](../tests/test_workspace_dependencies.py)见[工作台模块维护](WORKSPACE_MODULES.md#回归检查)。
 
-运行正常版 `port-ui-smoke-test` 前可将 `$env:CXWL_GLOVE_TEST_DIR` 设为含 `SDK/Mapping` 和 `Example/Data` 的 SDK 2.4.0 根目录。额外对照左右两份标准点表的 1004 个坐标、编号和权重，以及 `live.tglv`（1116 帧）、`holdout.tglv`（741 帧）、`five-demo.tglv`（250 帧）和 `five-recovery.tglv`（100 帧）中的原始槽和 SDK 样本推进结果。未设置时仍会运行项目内置的采集、回放和故障测试。合成按压序列输出在报告旁的 `.glove-press.tglv`，共 241 帧，食指指尖 P9 在第 151 帧达到 2400 counts。截图包括全手、定位和窄窗口，合成数据只用于核查显示和交互。全部专项均禁用硬件。Debug 的 `port-ui-smoke-test` 和 `tactile-visualization-test` 含未优化的软件渲染、动画和重连等待，单组上限 240 秒。其余各组和全部 Release 测试上限 150 秒。设置 `DCTS_GLOVE_SDK_DIR` 后，SDK UDP 发送器的回环回归可执行 `python -B tests/test_touchglove_capture.py tools/touchglove/capture.py`。
+两版运行 `port-ui-smoke-test` 前可将 `$env:CXWL_GLOVE_TEST_DIR` 设为含 `SDK/Mapping` 和 `Example/Data` 的 SDK 2.4.0 根目录。额外对照左右两份标准点表的 1004 个坐标、编号和权重，以及 `live.tglv`（1116 帧）、`holdout.tglv`（741 帧）、`five-demo.tglv`（250 帧）和 `five-recovery.tglv`（100 帧）中的原始槽和 SDK 样本推进结果。未设置时仍会运行项目内置的采集、回放和故障测试。合成按压序列输出在报告旁的 `.glove-press.tglv`，共 241 帧，食指指尖 P9 在第 151 帧达到 2400 counts。掌区回放 `.glove-palms.tglv` 共 251 帧，依次演示 A3、E3 单独受力和两区同时受力。截图包括全手、定位和窄窗口，合成数据只用于核查显示和交互。全部专项均禁用硬件。Debug 的 `port-ui-smoke-test` 和 `tactile-visualization-test` 含未优化的软件渲染、动画和重连等待，单组上限 240 秒。其余各组和全部 Release 测试上限 150 秒。设置 `DCTS_GLOVE_SDK_DIR` 后，SDK UDP 发送器的回环回归可执行 `python -B tests/test_touchglove_capture.py tools/touchglove/capture.py`。
 
 客户版先用 `tools/build_desktop.ps1 -Edition Customer` 构建，再将 `--executable` 指向 `x64/Customer/<配置>/触想工作台.exe`。客户版界面专项检查两个 48×32 档位、旧配置回落、主机推理及诊断入口的禁用、米制深度保存和设备管理。
 
@@ -41,7 +41,7 @@ Python 录制读取器另有无设备单元测试。使用已安装 NumPy 与 Op
 
 | 标志 | 覆盖范围 |
 |---|---|
-| `port-ui-smoke-test` | 核对正常版手套 ABI 2 的 338 槽快照、原生 SDK 录制会话、录制元数据和 CSV、回放跳转、峰值选点、2.4.0 通道与测点健康告警、13 区异步历史、回绕、无电、断流、端口占用／重连、绑定手别、安装映射及独立离线入口。三维专项检查每手 162 个 P 点、8 点贴片的 4×7 插值、18 点指尖顶排 4 点、26 点拇指尖标准插值 46 点，以及左右手各间隙的点距和边界。另检查热图在指尖的连续性、曲面覆盖、恢复和箭头。还覆盖模块入口、设置、B 策略、深度与点云等既有 UI 检查。 |
+| `port-ui-smoke-test` | 核对两版手套 ABI 2 的七路和五路快照、原生 SDK 录制会话、录制元数据和 CSV、回放跳转、峰值选点、2.4.0 通道与测点健康告警、13 个指部和 2 个掌区的异步历史、回绕、无电、断流、端口占用／重连、绑定手别、安装映射及独立离线入口。三维专项检查每手 162 个指部和 42 个掌部 P 点、A3 和 E3 镜像编号与各自 5×13 插值、热图隔离与失效清除、8 点贴片的 4×7 插值、18 点指尖顶排 4 点、26 点拇指尖标准插值 46 点，以及左右手各间隙的点距和边界。另检查热图在指尖的连续性、曲面覆盖、恢复和箭头。还覆盖模块入口、设置、B 策略、深度与点云等既有 UI 检查。 |
 | `rv-tuner-test` | 调参协议、互斥、异步停止、板端模式、Native16 分片、8×8 和 16×16 原生 ToF 的设置映射、米制帧与停止释放 |
 | `tactile-serial-test` | 串口协议、型号、零点、失败与恢复 |
 | `tactile-visualization-test` | 触觉显示、面板可见性、选择、曲线和断开 |

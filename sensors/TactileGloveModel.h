@@ -14,7 +14,6 @@ namespace tactileGlove {
 // Support mesh for camera/coverage geometry only. Physical P/I identities use PatchLayout.
 inline constexpr int FootprintSide = 5;
 inline constexpr int FootprintNodes = FootprintSide * FootprintSide;
-inline constexpr int RegionsPerHand = 13;
 inline constexpr int ArrayCount = 2 * RegionsPerHand;
 inline constexpr int FingersPerHand = 5;
 inline constexpr int MaximumSimulationHz = 50;
@@ -24,8 +23,10 @@ enum class Hand { Left, Right };
 enum class DisplayHands { Left, Right, Both };
 enum class DisplayMode { Xyz, DotMatrix, NormalShear, NormalHeatmapShear };
 constexpr bool isNormalForceMode(DisplayMode mode) { return mode == DisplayMode::NormalShear || mode == DisplayMode::NormalHeatmapShear; }
-enum class Finger { Thumb, Index, Middle, Ring, Little };
-enum class Segment { Proximal, Middle, Tip };
+// The two independent palm patches share one camera target, separate from the five digits.
+enum class Finger { Thumb, Index, Middle, Ring, Little, Palm };
+inline constexpr int FocusAreasPerHand = FingersPerHand + 1;
+enum class Segment { Proximal, Middle, Tip, Palm };
 enum class Preset { Rest, FingertipContact, Pinch, Grip };
 
 struct SensorPoint {
@@ -49,7 +50,7 @@ struct Region {
 };
 
 struct Bounds { QVector3D minimum, maximum; };
-struct FingerVertex { quint8 id = 0, emphasis = 0; };
+struct FingerVertex { quint8 id = 0, emphasis = 0, palmEmphasis = 0; };
 
 struct Model {
     bool valid = false;
@@ -57,9 +58,9 @@ struct Model {
     QVector<QVector3D> normals;
     QVector<quint32> indices;
     QVector<float> shades;
-    QVector<quint8> faceFingers; // Surface picking. Zero is the palm or cuff.
+    QVector<quint8> faceFingers; // Surface picking. Zero is unassigned housing.
     QVector<FingerVertex> vertexFingers; // Shared weights for shading across mesh edges.
-    std::array<Bounds, FingersPerHand> fingerBounds;
+    std::array<Bounds, FocusAreasPerHand> fingerBounds;
     QVector3D boundsSize;
     std::array<Region, RegionsPerHand> regions;
 };
@@ -68,7 +69,7 @@ struct Model {
 const Model &model(Hand hand);
 
 constexpr int arrayIndex(Hand hand, int region) { return static_cast<int>(hand) * RegionsPerHand + region; }
-constexpr int fingerId(Hand hand, Finger finger) { return 1 + int(hand) * FingersPerHand + int(finger); }
+constexpr int fingerId(Hand hand, Finger finger) { return 1 + int(hand) * FocusAreasPerHand + int(finger); }
 using Readings = std::array<ArrayReadings, ArrayCount>;
 // Each entry holds the lower and upper patch of one same-finger gap, in model order.
 using AlignedGapReadings = std::array<std::optional<std::array<ArrayReadings, 2>>, ArrayCount>;

@@ -11,7 +11,7 @@ struct InstallationMap {
         ArrayReadings map(const ArrayReadings &wire) const;
         ArrayReadings mapSample(const std::deque<GloveSample> &history, size_t index, int jumpLimit) const;
     };
-    std::array<RegionMap, GloveRegions> regions;
+    std::array<RegionMap, RegionsPerHand> regions;
     QString version;
     static InstallationMap sequentialDefault(bool rightHand = false);
     bool load(const QByteArray &json, bool rightHand);

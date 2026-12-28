@@ -3980,6 +3980,14 @@ SSH 指纹：%2
       <translation>SDK Fz／counts</translation>
     </message>
     <message>
+      <source>%1 · A3 · Thumb-side palm</source>
+      <translation>%1 · A3 · 拇指侧掌区</translation>
+    </message>
+    <message>
+      <source>%1 · E3 · Little-finger-side palm</source>
+      <translation>%1 · E3 · 小指侧掌区</translation>
+    </message>
+    <message>
       <source>Mapped SDK readings · counts</source>
       <translation>映射后的 SDK 读数 · counts</translation>
     </message>
@@ -4008,8 +4016,8 @@ SSH 指纹：%2
       <translation>UDP 端口</translation>
     </message>
     <message>
-      <source>Physical points (26 / 18 / 8)</source>
-      <translation>物理测点（26／18／8）</translation>
+      <source>Physical points (26 / 21 / 18 / 8)</source>
+      <translation>物理测点（26／21／18／8）</translation>
     </message>
     <message>
       <source>delta counts</source>

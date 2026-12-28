@@ -230,7 +230,7 @@ bool TactileGloveWidget::startRecording(const QString &directory)
     context.source = m_usbRequested ? QStringLiteral("usb") : QStringLiteral("udp");
     context.mapping = m_mapping;
     context.wholeHandZero = m_stream.handTared();
-    for (int r = 0; r < GloveRegions; ++r) context.zero[r] = m_stream.regions[r].zero;
+    for (int r = 0; r < RegionsPerHand; ++r) context.zero[r] = m_stream.regions[r].zero;
     QString error;
     if (m_writer.start(directory, context, error)) {
         m_recordStatusText.clear();

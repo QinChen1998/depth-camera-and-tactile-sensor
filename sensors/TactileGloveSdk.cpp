@@ -90,7 +90,7 @@ void GloveHealth::configure(const InstallationMap &mapping)
     config.size = sizeof(config);
     if (api().defaults(&config) != CXG_OK) return;
     config.stale_ms = PositionTimeoutUs / 1000;
-    for (int pos = 0; pos < GloveRegions; ++pos) {
+    for (int pos = 0; pos < FingerRegions; ++pos) {
         config.slot_masks[pos] = 0;
         for (int slot : mapping.regions[SdkToRegion[pos]].slotsByPoint)
             config.slot_masks[pos] |= 1u << slot;
@@ -119,7 +119,7 @@ void GloveHealth::observe(const CxgFrame &frame)
     }
     valid = true;
     lostChannels = snapshot.lost_channel_mask;
-    for (int pos = 0; pos < GloveRegions; ++pos) {
+    for (int pos = 0; pos < FingerRegions; ++pos) {
         const auto &r = snapshot.regions[pos];
         regions[SdkToRegion[pos]] = {r.stuck_mask, r.jump_mask, r.saturated_mask};
     }

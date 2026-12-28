@@ -11,11 +11,7 @@ class QMainWindow;
 class QMenu;
 
 namespace Workbench {
-#ifdef DCTS_CUSTOMER_BUILD
-#define DCTS_EDITION_MASK 3
-#else
 #define DCTS_EDITION_MASK 7
-#endif
 #ifndef DCTS_MODULE_MASK
 #define DCTS_MODULE_MASK DCTS_EDITION_MASK
 #endif
