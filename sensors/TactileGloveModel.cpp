@@ -37,6 +37,10 @@ const std::array<Patch, RegionsPerHand> Patches{{
     {Finger::Ring,   Segment::Tip,      {55, 230},    {.26f, .97f},  10, 14},
     {Finger::Little, Segment::Proximal, {64, 175},    {.52f, .85f},  10, 10},
     {Finger::Little, Segment::Tip,      {79, 203},    {.44f, .90f},   9, 13},
+    // Photo-based centres and axes towards P1..P3. A3 starts near the
+    // wrist, E3 near the little finger. Mirroring preserves P identities.
+    {Finger::Palm,   Segment::Palm,     {-3, 128},    { .58f,-.815f}, 12, 36},
+    {Finger::Palm,   Segment::Palm,     {33, 137},    { .54f, .84f},  12, 36},
 }};
 
 bool placeRegion(const Model &model, int index, Hand hand, Region &region)
@@ -107,6 +111,7 @@ void labelFingers(Model &model, Hand hand, const QVector3D &center)
     struct Digit { QVector2D root, tip, axis; float width = 0; };
     std::array<Digit, FingersPerHand> digits;
     for (const auto &patch : Patches) {
+        if (patch.finger == Finger::Palm) continue;
         auto &digit = digits[int(patch.finger)];
         if (patch.segment == Segment::Proximal) {
             digit.root = patch.center - patch.along.normalized() * 12.f;
@@ -118,8 +123,8 @@ void labelFingers(Model &model, Hand hand, const QVector3D &center)
     const float inf = std::numeric_limits<float>::infinity();
     for (int f = 0; f < FingersPerHand; ++f) {
         digits[f].axis = (digits[f].tip - digits[f].root).normalized();
-        model.fingerBounds[f] = {{inf, inf, inf}, {-inf, -inf, -inf}};
     }
+    for (auto &bounds : model.fingerBounds) bounds = {{inf, inf, inf}, {-inf, -inf, -inf}};
     const auto classify = [&](QVector3D p, const QVector3D &normal) -> FingerVertex {
         // At the web two opposing side walls can be closer to the other digit's
         // centreline. Probe just inside the wall to keep its heat and focus on its own finger.
@@ -141,7 +146,12 @@ void labelFingers(Model &model, Hand hand, const QVector3D &center)
                 depthAlongFinger = along;
             }
         }
-        if (finger < 0) return {};
+        if (finger < 0) {
+            // The flat palm has large triangles spanning both pads. Keep one
+            // front-facing owner and resolve each pad in its own UV frame.
+            if (p.z() < 5.f || normal.z() <= 0) return {};
+            return {quint8(fingerId(hand, Finger::Palm))};
+        }
         // Distance inside a rounded finger base, in millimetres. Widen the
         // transition at the palm and keep the free sides of the digit crisp.
         const float radius = digits[finger].width;
@@ -151,8 +161,17 @@ void labelFingers(Model &model, Hand hand, const QVector3D &center)
         return {quint8(fingerId(hand, Finger(finger))), quint8(qRound(255 * t * t * (3 - 2 * t)))};
     };
     model.vertexFingers.reserve(model.vertices.size());
-    for (qsizetype i = 0; i < model.vertices.size(); ++i)
-        model.vertexFingers.append(classify(model.vertices[i], model.normals[i]));
+    for (qsizetype i = 0; i < model.vertices.size(); ++i) {
+        auto vertex = classify(model.vertices[i], model.normals[i]);
+        // Shade across the web and cuff independently of per-triangle heatmap
+        // ownership so the edge stays smooth when the palm fills the viewport.
+        const auto p = model.vertices[i] + center;
+        const float x = hand == Hand::Left ? -p.x() : p.x();
+        const float margin = std::min({p.y() - 84.f, 174.f - p.y(), x + 40.f, 64.f - x});
+        const float t = std::clamp(margin / 20.f, 0.f, 1.f);
+        vertex.palmEmphasis = quint8(qRound(255 * t * t * (3 - 2 * t)));
+        model.vertexFingers.append(vertex);
+    }
     model.faceFingers.reserve(model.indices.size() / 3);
     for (qsizetype i = 0; i < model.indices.size(); i += 3) {
         const auto &a = model.vertices[model.indices[i]], &b = model.vertices[model.indices[i + 1]],
@@ -160,11 +179,21 @@ void labelFingers(Model &model, Hand hand, const QVector3D &center)
         const auto id = classify((a + b + c) / 3.f, QVector3D::normal(b - a, c - a)).id;
         model.faceFingers.append(id);
         if (!id) continue;
-        const int finger = (id - 1) % FingersPerHand;
+        const int finger = (id - 1) % FocusAreasPerHand;
+        if (finger == int(Finger::Palm)) continue;
         auto &bounds = model.fingerBounds[finger];
         for (int axis = 0; axis < 3; ++axis) {
             bounds.minimum[axis] = std::min({bounds.minimum[axis], a[axis], b[axis], c[axis]});
             bounds.maximum[axis] = std::max({bounds.maximum[axis], a[axis], b[axis], c[axis]});
+        }
+    }
+    auto &palm = model.fingerBounds[int(Finger::Palm)];
+    for (int index : {ThumbPalm, LittlePalm}) {
+        for (const auto &point : model.regions[index].footprint) {
+            for (int axis = 0; axis < 3; ++axis) {
+                palm.minimum[axis] = std::min(palm.minimum[axis], point.position[axis]);
+                palm.maximum[axis] = std::max(palm.maximum[axis], point.position[axis]);
+            }
         }
     }
 }
@@ -222,7 +251,7 @@ Model load(Hand hand)
 
 TangentBasis surfaceTangents(Hand hand, const QVector2D &columnDirection, const QVector3D &normal)
 {
-    // X follows increasing columns on each hand. Y points toward the fingertip in the tangent plane.
+    // X follows increasing columns on each hand. Y points towards the P1 end in the tangent plane.
     const float mirror = hand == Hand::Left ? -1.f : 1.f;
     const auto y = mirror * QVector3D::crossProduct(normal, QVector3D(columnDirection, 0)).normalized();
     return {mirror * QVector3D::crossProduct(y, normal), y};
@@ -252,8 +281,11 @@ ArrayReadings simulateArray(Preset preset, Hand hand, const Region &region, doub
         strength = pinchingFinger ? (tip ? 1. : .20) * (.51 + .46 * std::sin(phase)) : 0;
         break;
     case Preset::Grip:
-        strength = ((tip ? .91 : region.segment == Segment::Middle ? .82 : .72) - .06 * finger)
-            * (.57 + .39 * std::sin(phase - .22 * finger - .19 * static_cast<int>(region.segment)));
+        if (region.segment == Segment::Palm)
+            strength = (region.index == ThumbPalm ? .85 : .72) * (.57 + .39 * std::sin(phase - (region.index == ThumbPalm ? .6 : 1.2)));
+        else
+            strength = ((tip ? .91 : region.segment == Segment::Middle ? .82 : .72) - .06 * finger)
+                * (.57 + .39 * std::sin(phase - .22 * finger - .19 * static_cast<int>(region.segment)));
         break;
     }
     const double slide = std::sin(.68 * phase + .75 * finger);

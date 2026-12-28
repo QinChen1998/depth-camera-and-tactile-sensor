@@ -19,7 +19,7 @@ struct GloveDiagnostic {
     CxgResult result = CXG_OK;
     InstallationMap mapping;
     bool wholeHandZero = false;
-    std::array<std::optional<ArrayReadings>, GloveRegions> zero;
+    std::array<std::optional<ArrayReadings>, RegionsPerHand> zero;
     QJsonObject streamBefore;
     std::vector<GloveReader::Sample> frames;
     std::vector<Snapshot> snapshots;

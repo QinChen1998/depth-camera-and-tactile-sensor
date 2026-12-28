@@ -11,7 +11,7 @@ using namespace tactileGlove;
 
 namespace {
 constexpr int Pad = 12, Header = 34, Row = 19, Labels = 17, HandLabel = 20;
-constexpr int Start[] = {0, 2, 5, 8, 11, RegionsPerHand};
+constexpr int Start[] = {0, 2, 5, 8, 11, FingerRegions, RegionsPerHand};
 
 class RegionButton final : public QAbstractButton {
 public:
@@ -97,8 +97,8 @@ public:
     QRect column(int finger) const
     {
         const int w = std::max(1, width() - 2 * Pad - HandLabel);
-        const int left = w * finger / FingersPerHand;
-        return {Pad + HandLabel + left, Header, std::max(1, w * (finger + 1) / FingersPerHand - left), Labels};
+        const int left = w * finger / FocusAreasPerHand;
+        return {Pad + HandLabel + left, Header, std::max(1, w * (finger + 1) / FocusAreasPerHand - left), Labels};
     }
 
     void layoutControls()
@@ -134,10 +134,17 @@ public:
         small.setPixelSize(12);
         painter.setFont(small);
         painter.setPen(QColor("#b6c7da"));
-        for (int f = 0; f < FingersPerHand; ++f) {
+        for (int f = 0; f < FocusAreasPerHand; ++f) {
             const QRect box = column(f);
-            const auto &label = fingers.value(f);
-            painter.drawText(box, Qt::AlignCenter, box.width() > painter.fontMetrics().horizontalAdvance(label) ? label : label.left(1));
+            if (f == int(Finger::Palm)) {
+                const auto pads = box.adjusted(3, 0, -3, 0);
+                const int half = pads.width() / 2;
+                painter.drawText(pads.adjusted(0, 0, -half, 0), Qt::AlignCenter, QStringLiteral("A3"));
+                painter.drawText(pads.adjusted(half, 0, 0, 0), Qt::AlignCenter, QStringLiteral("E3"));
+            } else {
+                const auto &label = fingers.value(f);
+                painter.drawText(box, Qt::AlignCenter, box.width() > painter.fontMetrics().horizontalAdvance(label) ? label : label.left(1));
+            }
         }
         for (int i = 0; i < rows; ++i)
             painter.drawText(QRect(Pad, Header + Labels + Row * i, HandLabel, Row), Qt::AlignVCenter, hands.value(firstHand + i));
@@ -173,7 +180,7 @@ void TactileGloveWidget::updateOverview()
     view.hands = {tr("L"), tr("R")};
     const double gain = tactileGlyphs::PressureColorMaximum / m_canvas->pressureScaleMaximum();
     const bool receiving = !simulation && m_stream.available(streamNow());
-    int available = 0, winner = -1, alerts = 0;
+    int available = 0, winner = -1, alerts = 0, total = rows * FingerRegions;
     double maximum = 0;
     // Evaluate only the real sites of the mapped, filtered display. Interpolation and
     // coverage points must never win a peak or turn a missing region into a valid one.
@@ -183,8 +190,11 @@ void TactileGloveWidget::updateOverview()
         const auto *values = m_canvas->visibleValues(i);
         const auto &layout = patchLayout(region);
         bar->selected = i == m_selectedArray;
-        bar->fault = receiving && i / RegionsPerHand == binding && !values;
-        bar->warning = !simulation && values && m_stream.health.regions[region].warnings();
+        // Absent palm stations are optional, including on legacy recordings.
+        if (region >= FingerRegions && (values || m_stream.regions[region].observations)) ++total;
+        bar->fault = receiving && i / RegionsPerHand == binding && !values &&
+                     (region < FingerRegions || m_stream.regions[region].observations);
+        bar->warning = !simulation && values && region < FingerRegions && m_stream.health.regions[region].warnings();
         if (bar->warning) ++alerts;
         bar->setEnabled(values != nullptr);
         bar->point = layout.referencePoint;
@@ -216,7 +226,6 @@ void TactileGloveWidget::updateOverview()
     const QString sourceName = simulation ? tr("Simulation") : m_replay.isOpen() ? tr("Recording")
         : m_transport->currentIndex() == 0 ? QStringLiteral("USB") : QStringLiteral("UDP");
     const bool unbound = !simulation && binding != first;
-    const int total = rows * RegionsPerHand;
     view.status = sourceName + QStringLiteral("   ·   ") +
         (unbound ? tr("Unbound hand") : tr("%1/%2 active").arg(available).arg(total));
     if (alerts) view.status += tr(" · %1 with alerts").arg(alerts);

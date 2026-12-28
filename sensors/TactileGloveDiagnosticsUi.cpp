@@ -90,7 +90,7 @@ bool TactileGloveWidget::startDiagnostics(const QString &file)
     trace->offline = m_offlineOnly || !m_manageCapture || qEnvironmentVariable("RV_TEST_OFFLINE_ONLY") == "1";
     trace->mapping = m_mapping;
     trace->wholeHandZero = m_stream.handTared();
-    for (int i=0; i<GloveRegions; ++i) trace->zero[i] = m_stream.regions[i].zero;
+    for (int i=0; i<RegionsPerHand; ++i) trace->zero[i] = m_stream.regions[i].zero;
     trace->hand = m_binding->currentIndex();
     trace->strict = m_strictUsb->isChecked();
     trace->legacy = m_wiring->currentData().toUInt() == CXG_USB_LEGACY_7;

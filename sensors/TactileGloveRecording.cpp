@@ -28,7 +28,7 @@ QString message(const char *source)
 QJsonObject describeRecording(const RecordingContext &context)
 {
     QJsonArray zero;
-    for (int pos = 0; pos < GloveRegions; ++pos) {
+    for (int pos = 0; pos < RegionsPerHand; ++pos) {
         const auto &baseline = context.zero[SdkToRegion[pos]];
         if (!baseline)
             continue;
@@ -67,12 +67,24 @@ std::optional<RecordingContext> parseContext(const QJsonObject &json, int frames
     if (!context.mapping.load(json["mapping"].toObject(), context.rightHand) ||
         context.mapping.version != json["mapping_version"].toString() || !hasGapCount)
         return {};
+    // Older five-channel sessions saved the SDK's default finger map even
+    // when A3/E3 samples were present in the raw packets. Upgrade only that map.
+    auto &mapping = context.mapping;
+    if (version == 2 && !mapping.mapped(ThumbPalm) && !mapping.mapped(LittlePalm)) {
+        auto defaults = InstallationMap::sequentialDefault(context.rightHand);
+        const auto same = [](const auto &a, const auto &b) {
+            return a.slotsByPoint == b.slotsByPoint && a.axes == b.axes;
+        };
+        if (mapping.version == defaults.version && std::equal(mapping.regions.begin(),
+            mapping.regions.begin() + FingerRegions, defaults.regions.begin(), same))
+            mapping = std::move(defaults);
+    }
     context.wholeHandZero = json["whole_hand_zero"].toBool();
     for (const auto &item : json["zero"].toArray()) {
         const auto entry = item.toObject();
         const int pos = entry["position_id"].toInt(-1);
         const auto raw = entry["raw_xyz_counts"].toArray();
-        if (pos < 0 || pos >= GloveRegions || raw.size() != WireSlots || context.zero[SdkToRegion[pos]])
+        if (pos < 0 || pos >= RegionsPerHand || raw.size() != WireSlots || context.zero[SdkToRegion[pos]])
             return {};
         auto &baseline = context.zero[SdkToRegion[pos]].emplace();
         for (int i = 0; i < WireSlots; ++i) {
@@ -87,7 +99,7 @@ std::optional<RecordingContext> parseContext(const QJsonObject &json, int frames
             baseline[i] = {double(x), double(y), double(z)};
         }
     }
-    if (context.wholeHandZero && std::any_of(context.zero.cbegin(), context.zero.cend(),
+    if (context.wholeHandZero && std::any_of(context.zero.cbegin(), context.zero.cbegin() + FingerRegions,
                                            [](const auto &z) { return !z; }))
         return {};
     return context;
@@ -276,9 +288,9 @@ bool exportGloveRecording(const QString &recording, const QString &csv, bool fal
     stream.setRealNumberPrecision(16);
     stream << "frame_seq,published_us,hand,position_id,point_id,slot_id,status,sample_seq,"
               "x_counts,y_counts,z_counts,delta_x_counts,delta_y_counts,delta_z_counts\n";
-    std::array<std::optional<ArrayReadings>, GloveRegions> baseline;
+    std::array<std::optional<ArrayReadings>, RegionsPerHand> baseline;
     if (input.context())
-        for (int region = 0; region < GloveRegions; ++region)
+        for (int region = 0; region < RegionsPerHand; ++region)
             if (input.context()->zero[region])
                 baseline[region] = map.regions[region].map(*input.context()->zero[region]);
     quint64 previousUs = input.firstUs();
@@ -295,10 +307,11 @@ bool exportGloveRecording(const QString &recording, const QString &csv, bool fal
         }
         previousUs = frame.publishedUs;
         previousSeq = frame.seq;
-        for (int pos = 0; pos < GloveRegions; ++pos) {
+        for (int pos = 0; pos < RegionsPerHand; ++pos) {
             const int region = SdkToRegion[pos];
             const auto &layout = map.regions[region];
             const auto &data = frame.positions[region];
+            if (region >= FingerRegions && data.status == CXG_RESERVED) continue; // TGLV v1
             const auto readings = layout.map(data.raw);
             for (int point = 0; point < layout.slotsByPoint.size(); ++point) {
                 const int slot = layout.slotsByPoint[point];

@@ -4,7 +4,7 @@
 
 | 模块 | 版本与 ABI | 环境变量 | 缓存目录 |
 | --- | --- | --- | --- |
-| 触觉手套，仅正常版 | 2.4.0，ABI 2 | `DCTS_GLOVE_SDK_DIR` | `Cxwl-Touch-Glove-SDK-v2.4.0-windows-x64` |
+| 触觉手套，两版可选 | 2.4.0，ABI 2 | `DCTS_GLOVE_SDK_DIR` | `Cxwl-Touch-Glove-SDK-v2.4.0-windows-x64` |
 | 磁触觉传感器 | 1.1.1，ABI 1 | `DCTS_TACTILE_SDK_DIR` | `Cxwl-Tactile-Sensor-SDK-v1.1.1-windows-x64` |
 | 深度相机 | 3.4.0，ABI 3 | `DCTS_DEPTH_SDK_DIR` | `CXWL-Depth-SDK-3.4.0-Base-Windows-x64` 或 `CXWL-Depth-SDK-3.4.0-IMU-Windows-x64` |
 | 相机 USB 网卡扩展 | 1.0.0，ABI 1 | `DCTS_DEPTH_USB_DIR` | `Cxwl-Depth-Camera-SDK-v3.1.2-usb-1.0.0-windows-x64` |
@@ -20,7 +20,7 @@
 
 [固定清单](tools/touch_sdk.psd1) 和 [准备脚本](tools/prepare_touch_sdk.ps1) 验证各自的 SDK 版本、ABI、清单和所用文件，部署运行库及第三方声明。可用 `--edition-info` 检查当前程序的模块、SDK 版本和 ABI。更换 SDK 时同时核实下列边界。
 
-- 手套通过 SDK 枚举、USB 采集、TGLV 解码、样本跟踪及健康检查。SDK 的安装点表和标准插值表决定区域点位与权重。工作台保留手别绑定、表面渲染、显示置零和 UDP 来源管理。A3、E3 掌部可在原始快照和诊断中查看，当前 SDK 没有对应的手形安装点，三维界面不推算其位置。离线工具使用同版本 Python 包。
+- 手套通过 SDK 枚举、USB 采集、TGLV 解码、样本跟踪及健康检查。SDK 的安装点表和标准插值表决定指部点位与权重。工作台保留手别绑定、表面渲染、显示置零和 UDP 来源管理。SDK 提供 A3、E3 原始槽，工作台按实物编号补充两块 3×7 掌贴的点位与 5×13 标准插值。SDK 原始点表及指部健康掩码保持不变。离线工具使用同版本 Python 包。
 - 磁触觉通过 SDK 独占串口，识别 F、G、S 型，执行 CRC、采集、置零、配置及显示点计算。Qt 仅辅助识别串口设备信息。诊断只能显示 SDK 提供的最近一次收发。
 
 ### 磁触觉参数保存

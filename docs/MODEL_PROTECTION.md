@@ -4,11 +4,11 @@
 
 `tools/installer/build.ps1` 使用根目录 Release 工程构建各模块组合。安装器部署所选组合的 `触想工作台.exe`、Qt 6.11.1、VC++ x64 运行库、对应的 SDK 及许可。深度相机使用 SDK 3.4.0（ABI v3）、配套 FFmpeg 和单独校验的 USB 1.0.0 扩展（含网卡配置助手），打包时按固定清单核对两份解码器、插件及许可的 SHA-256。
 
-磁触觉部署 `CxwlTactile.dll` 和 `cxwl-tactile-sdk/Third-Party-Notices.txt`。正常版勾选手套时另部署 `cxwl-glove-sdk/CxwlGlove.dll` 和同目录的声明文件。手套的 Python 工具只用于开发。模块清单与测试方法见[按模块安装](MODULAR_INSTALLATION.md)。
+磁触觉部署 `CxwlTactile.dll` 和 `cxwl-tactile-sdk/Third-Party-Notices.txt`。两版勾选手套时另部署 `cxwl-glove-sdk/CxwlGlove.dll` 和同目录的声明文件。手套的 Python 工具只用于开发。模块清单与测试方法见[按模块安装](MODULAR_INSTALLATION.md)。
 
 构建检查会拒绝暂存目录内的模型运行包、伴随推理程序、模型文件和编译中间产物。Depth Pro 2-S 研究运行包使用 `tools/depthpro2/build.ps1` 独立组装，模型许可随 `DepthPro2Runtime/` 保存。`-Edition Normal` 是默认值，主机推理不可用时，首次实际选档为普通板端档，配置保存 `host_assisted_depth` 偏好。`-Edition Customer` 只提供 48×32 板端普通及高精度两个档位，首次使用普通档。两种安装版分别使用 `%LOCALAPPDATA%/DepthCameraAndTactileSensor/config` 和 `%LOCALAPPDATA%/DepthCameraAndTactileSensorCustomer/config`。
 
-在 PowerShell 7 中从项目根目录运行。需要 VS 2022 v143、Qt 6.11.1 MSVC x64、Inno Setup 和简体中文消息文件。按 [SDK 依赖表](../SDK_SYNC_CHECKLIST.md) 配置相机、磁触觉和正常版所需的手套 SDK。若 Qt 缺少 LGPL 许可或图像格式清单，脚本可使用同版本深度 SDK 已核对的许可材料。每版使用独立的新构建目录。
+在 PowerShell 7 中从项目根目录运行。需要 VS 2022 v143、Qt 6.11.1 MSVC x64、Inno Setup 和简体中文消息文件。按 [SDK 依赖表](../SDK_SYNC_CHECKLIST.md) 配置相机、磁触觉和手套 SDK。若 Qt 缺少 LGPL 许可或图像格式清单，脚本可使用同版本深度 SDK 已核对的许可材料。每版使用独立的新构建目录。
 
 ```powershell
 $work = Join-Path $PWD ('x64/validation/installer-' + (Get-Date -Format 'yyyyMMdd-HHmmss'))

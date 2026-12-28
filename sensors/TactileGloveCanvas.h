@@ -107,7 +107,7 @@ private:
     void beginManualNavigation();
     void invalidateView();
     void ensureHousing();
-    void rasterize(const tactileGlove::Model &glove);
+    void rasterize(const tactileGlove::Model &glove, tactileGlove::Hand hand);
     void mapPressureSurface(HousingLayer &layer, const TactileProjection &projection, bool focusedLayer);
     void drawPressureSurface(QPainter &painter, HousingLayer &layer);
     void drawForces(QPainter &painter, const TactileProjection &projection, bool focusedLayer,

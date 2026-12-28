@@ -225,7 +225,12 @@ struct FingerPad {
     QVector<PressureRow> rows;
     QVector<ArrayBand> bands;
 };
+struct PalmPad {
+    QVector2D origin, u, v;
+    float width, length;
+};
 struct HandLayout {
+    std::array<PalmPad, 2> palms{};
     FingerCoverage nativeCoverage, standardCoverage;
     std::array<FingerPad, FingersPerHand> pads;
 };
@@ -366,9 +371,17 @@ HandLayout buildLayout(Hand hand)
     HandLayout layout;
     const auto &mesh = model(hand);
     if (!mesh.valid) return layout;
+    for (int r : {ThumbPalm, LittlePalm}) {
+        const auto &p = mesh.regions[r].footprint;
+        const auto base = p.front().position;
+        const auto across = (p[FootprintSide - 1].position - base).toVector2D();
+        const auto along = (p[FootprintNodes - FootprintSide].position - base).toVector2D();
+        layout.palms[r - ThumbPalm] = {base.toVector2D(), across / across.lengthSquared(),
+                                      along / along.lengthSquared(), across.length(), along.length()};
+    }
     for (int finger = 0; finger < FingersPerHand; ++finger) {
         QVector<ArrayGrid> patches;
-        for (int i = 0; i < RegionsPerHand; ++i) {
+        for (int i = 0; i < FingerRegions; ++i) {
             const auto &region = mesh.regions[i];
             if (int(region.finger) != finger) continue;
             const auto &p = region.footprint;
@@ -459,7 +472,32 @@ tactile::Force CoveragePoint::measuredForce(const ArrayReadings &nearValues, con
 
 bool locatePressureSample(Hand hand, Finger finger, const QVector3D &surface, bool fullCoverage, PressureSample &sample)
 {
-    return samplePadSurface(handLayout(hand).pads[int(finger)], model(hand), finger, surface, fullCoverage, sample);
+    const auto &layout = handLayout(hand);
+    if (finger != Finger::Palm)
+        return samplePadSurface(layout.pads[int(finger)], model(hand), finger, surface, fullCoverage, sample);
+
+    // The pads are independent even with full-finger coverage enabled. Project
+    // the visible palm surface into each rotated footprint, with a short soft rim.
+    if (surface.z() <= 0) return false;
+    constexpr float rimMm = 4.5f;
+    for (int r : {ThumbPalm, LittlePalm}) {
+        const auto &pad = layout.palms[r - ThumbPalm];
+        const auto delta = surface.toVector2D() - pad.origin;
+        const QVector2D uv(QVector2D::dotProduct(delta, pad.u), QVector2D::dotProduct(delta, pad.v));
+        const float dx = (std::abs(uv.x() - .5f) - .5f) * pad.width;
+        const float dy = (std::abs(uv.y() - .5f) - .5f) * pad.length;
+        if (dx >= rimMm || dy >= rimMm) continue;
+        // Fade in millimetres outside the outermost taxels, rounding the pad corners.
+        constexpr float radius = 1.5f;
+        const float distance = std::hypot(std::max(0.f, dx + radius), std::max(0.f, dy + radius)) - radius;
+        if (distance >= rimMm) continue;
+        sample = {};
+        if (!patchLayout(r).weightsAt(uv, sample.nearPoints, true)) continue;
+        sample.nearRegion = sample.farRegion = r;
+        sample.opacity = quint8(qRound(255 * smoothStep(1 - distance / rimMm)));
+        return true;
+    }
+    return false;
 }
 
 float PressureSample::heatValue(const HandNormalReadings &z) const

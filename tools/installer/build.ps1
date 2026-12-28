@@ -20,7 +20,7 @@ if(-not $work.StartsWith($validation+'\',[StringComparison]::OrdinalIgnoreCase))
     throw 'Use an isolated subdirectory of x64/validation.'
 }
 $Edition=if($Edition -eq 'Customer'){'Customer'}else{'Normal'}
-$full=if($Edition -eq 'Customer'){3}else{7}
+$full=7
 $inventory='workbench-modules.ini'
 $exe='触想工作台.exe'
 $product=Get-Content -LiteralPath (Join-Path $project 'DCTS_APP.json') -Raw | ConvertFrom-Json -AsHashtable

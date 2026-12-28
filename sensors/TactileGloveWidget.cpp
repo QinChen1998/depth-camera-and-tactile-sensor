@@ -544,7 +544,7 @@ QWidget *TactileGloveWidget::createReadings()
     layout->setSpacing(7);
     m_arrayChoice = new TactileSettingsCombo;
     m_arrayChoice->setObjectName("gloveArraySelection");
-    m_arrayChoice->setMaxVisibleItems(13);
+    m_arrayChoice->setMaxVisibleItems(RegionsPerHand);
     m_arrayChoice->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
     m_arrayChoice->setMinimumContentsLength(12);
     layout->addWidget(tactileSettingRow(m_arrayChoice));
@@ -689,8 +689,10 @@ void TactileGloveWidget::rebuildArrays()
         const auto &regions = model(hand).regions;
         for (int index = 0; index < RegionsPerHand; ++index) {
             const auto &region = regions[index];
-            m_arrayChoice->addItem(tr("%1 · %2 · %3").arg(hands[int(hand)], fingers[int(region.finger)], segments[int(region.segment)]),
-                                   arrayIndex(hand, index));
+            const auto label = index == ThumbPalm ? tr("%1 · A3 · Thumb-side palm").arg(hands[int(hand)])
+                             : index == LittlePalm ? tr("%1 · E3 · Little-finger-side palm").arg(hands[int(hand)])
+                             : tr("%1 · %2 · %3").arg(hands[int(hand)], fingers[int(region.finger)], segments[int(region.segment)]);
+            m_arrayChoice->addItem(label, arrayIndex(hand, index));
         }
     }
     const int index = m_arrayChoice->findData(m_selectedArray);
@@ -1078,7 +1080,7 @@ void TactileGloveWidget::retranslate()
     tactileSettingCaption(m_noiseThreshold, tr("Noise threshold"), tr("counts"));
     translateTactileGains(m_gain, m_arrowWidth, m_resultantSize);
     tactileSettingCaption(m_density, tr("Display method"));
-    m_density->setItemText(0, tr("Physical points (26 / 18 / 8)"));
+    m_density->setItemText(0, tr("Physical points (26 / 21 / 18 / 8)"));
     m_density->setItemText(1, tr("Standard interpolation"));
     m_density->setItemText(2, tr("Dense interpolation"));
     tactileSettingCaption(m_fullFingerCoverage, tr("Full finger coverage"));
@@ -1135,11 +1137,12 @@ void TactileGloveWidget::updateHardwarePlots(bool appendFrame)
     QString tableLabel;
     if (!bound) tableLabel=tr("Unbound hand · offline");
     else if (!mapped) tableLabel=tr("Physical layout · slot mapping unverified");
+    else if (m_stream.packets && p.last.status == CXG_RESERVED) tableLabel=tr("Not detected");
     else if (!p.last.count) tableLabel=tr("Waiting for the first valid sample");
     else if (!m_stream.fresh(region,streamNow())) tableLabel=tr("Last valid reading · stale");
     else if (p.zero) tableLabel=m_stream.handTared() ? tr("Whole-hand zero set") : tr("Software zero · selected region");
     else tableLabel = tr("Mapped SDK readings · counts");
-    const auto flags = data && m_stream.fresh(region, streamNow()) ? m_stream.health.regions[region] : GloveHealth::Region{};
+    const auto flags = region < FingerRegions && data && m_stream.fresh(region, streamNow()) ? m_stream.health.regions[region] : GloveHealth::Region{};
     const auto describe = [&](quint32 mask) {
         QStringList warnings;
         if (mask & flags.saturated) warnings << tr("Saturated");

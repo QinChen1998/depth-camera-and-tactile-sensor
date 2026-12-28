@@ -14,7 +14,7 @@ This project retains the provenance and license material belonging to its sensor
 | CXWL USB 1.0.0 extension (ABI 1) | Camera builds use only the standalone USB library and configuration helper from the Windows 3.1.2 package. Its license and manifest are installed under `cxwl-depth-sdk/usb/`. |
 | Adapted CXWL SDK Qt Viewer examples | The MIT notice in `third_party/cxwl-depth-sdk-example/LICENSE` applies to the adapted capture client, device manager, point-cloud canvas and the RGB-D reference calibration in `assets/camera/tof_to_rgb_sdk330.json`. |
 | Orbbec SDK v2 (Gemini 335 measurement) | Uses the separately installed Windows SDK and its own license materials |
-| CXWL Touch Glove SDK 2.4.0 (Normal edition) | The glove module loads the Windows x64 ABI 2 library from `cxwl-glove-sdk/`. The package provides `Third-Party-Notices.txt`, the hand mapping profiles and interpolation tables. The optional Python tools use the SDK package. |
+| CXWL Touch Glove SDK 2.4.0 | The glove module loads the Windows x64 ABI 2 library from `cxwl-glove-sdk/`. The package provides `Third-Party-Notices.txt`, the finger mapping profiles and interpolation tables. The workbench defines the two palm grids. The optional Python tools use the SDK package. |
 | CXWL Tactile Sensor SDK 1.1.1 | Magnetic tactile builds link `CxwlTactile.dll` (ABI 1) and install `cxwl-tactile-sdk/Third-Party-Notices.txt`. |
 
 Retired UniDepth model, ONNX Runtime, DirectML and OpenVINO notices remain with their historical runtime copies. The desktop installer stages SDK capture components. The local Depth Pro 2-S engine is subject to the Apple research model license.
