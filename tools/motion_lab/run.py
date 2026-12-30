@@ -92,6 +92,8 @@ def observe(recording, pairs):
         require(bias.shape == (3,) and np.linalg.norm(bias)<.20, "Invalid gyro bias")
         if prior is not None:
             bias = prior.T @ bias
+    elif recording.meta.get("imu_correction"):
+        bias = np.array(recording.meta["imu_correction"]["gyro_bias_rad_s"])
     else:
         bias = stationary_bias(t, gyro, acc, spans)
     shift = 0

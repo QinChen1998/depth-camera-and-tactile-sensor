@@ -9,6 +9,7 @@
 #include "../RvSessionController.h"
 #include "../RvTunerController.h"
 #include "../motion/MotionWindow.h"
+#include "../motion/MotionCalibrationDialog.h"
 
 #include <QApplication>
 #include <QDockWidget>
@@ -161,25 +162,45 @@ void DepthCameraModule::addActions(QMenu &file, QMenu &view, QMenu &settings)
         });
         file.addSeparator();
     }
+    QAction *separator=nullptr;
     if (!AppEdition::Customer) {
         m_recordAction = file.addAction(QString());
         m_recordAction->setObjectName("motionRecordingAction");
         connect(m_recordAction, &QAction::triggered, this, [this] { showMotion(2); });
-        auto *separator = file.addSeparator();
-        m_motionAction = view.addAction(QString());
-        m_motionAction->setObjectName("motionDisplayAction");
-        connect(m_motionAction, &QAction::triggered, this, [this] { showMotion(0); });
-        auto *sdk = m_session->depthSdk();
-        auto update = [this, separator](bool available) {
-            for (auto *action : {m_motionAction, m_recordAction, separator}) {
-                action->setVisible(available);
-                action->setEnabled(available);
-            }
-            if (!available && m_motionWindow) m_motionWindow->detachCamera();
-        };
-        connect(sdk, &DepthSdkClient::motionAvailabilityChanged, this, update);
-        update(sdk->motionToolsAvailable());
+#ifndef DCTS_CUSTOMER_BUILD
+        auto *video=qobject_cast<RtspCameraPage *>(m_cameraDock->widget());
+        video->setMotionAction(m_recordAction);
+        m_playbackAction = file.addAction(QString());
+        m_playbackAction->setObjectName("motionPlaybackAction");
+        connect(m_playbackAction,&QAction::triggered,this,[this]{showPlayback({},2);});
+#endif
+        separator = file.addSeparator();
     }
+    m_motionAction = view.addAction(QString());
+    m_motionAction->setObjectName("motionDisplayAction");
+    connect(m_motionAction, &QAction::triggered, this, [this] { showMotion(0); });
+    auto *sdk=m_session->depthSdk();
+    m_facesAction=view.addAction(QString());
+    m_facesAction->setObjectName("motionFacesAction");
+    connect(m_facesAction,&QAction::triggered,this,[this,sdk] {
+        if (!m_closing && sdk->motionToolsAvailable())
+            Motion::CalibrationDialog::showFor(sdk->motion(),&m_window);
+    });
+    auto update=[this,separator,sdk] {
+        const bool available=sdk->motionToolsAvailable();
+        for (auto *action:{m_motionAction,m_recordAction,separator,m_facesAction}) {
+            if (!action) continue;
+            action->setVisible(available);
+            action->setEnabled(available && (action!=m_facesAction || !sdk->motion()->recorder().open()));
+        }
+        if (!available) {
+            if (m_motionWindow) m_motionWindow->detachCamera();
+            if (auto *dialog=m_window.findChild<Motion::CalibrationDialog *>()) dialog->reject();
+        }
+    };
+    connect(sdk,&DepthSdkClient::motionAvailabilityChanged,this,update);
+    connect(sdk->motion(),&Motion::Session::updated,this,update);
+    update();
     m_deviceAction = settings.addAction(QString());
     m_deviceAction->setObjectName("rvDeviceManagerAction");
     connect(m_deviceAction, &QAction::triggered, this, [this] { showDeviceManager(); });
@@ -250,9 +271,34 @@ void DepthCameraModule::offerUsbSetup(const QJsonObject &status)
 void DepthCameraModule::showMotion(int page)
 {
     if (m_closing || !m_session->depthSdk()->motionToolsAvailable()) return;
-    if (!m_motionWindow) m_motionWindow = new Motion::Window(m_session, &m_window, m_contacts);
+    if (!m_motionWindow) {
+        m_motionWindow = new Motion::Window(m_session, &m_window, m_contacts);
+#ifndef DCTS_CUSTOMER_BUILD
+        connect(m_motionWindow,&Motion::Window::playbackRequested,this,&DepthCameraModule::showPlayback);
+#endif
+    }
     m_motionWindow->showPage(page);
 }
+
+#ifndef DCTS_CUSTOMER_BUILD
+void DepthCameraModule::showPlayback(const QString &path,int page)
+{
+    if (m_closing) return;
+    if (!m_playbackWindow) {
+        m_playbackWindow = new Motion::Window(nullptr,&m_window,m_contacts);
+        m_playbackWindow->setAttribute(Qt::WA_DeleteOnClose);
+        m_playbackWindow->setCameraAction(m_recordAction);
+    }
+    if (!path.isEmpty() && m_playbackWindow->processing()) {
+        m_window.statusBar()->showMessage(tr("Finish or cancel the current analysis before opening another recording."),7000);
+        m_playbackWindow->raise();
+        m_playbackWindow->activateWindow();
+        return;
+    }
+    if (!path.isEmpty() && !m_playbackWindow->play(path)) page=2;
+    m_playbackWindow->showPage(page);
+}
+#endif
 
 void DepthCameraModule::layoutRestored()
 {
@@ -268,7 +314,9 @@ void DepthCameraModule::retranslate()
     m_deviceAction->setText(tr("Device Manager..."));
     if (m_measurementAction) m_measurementAction->setText(tr("Measurement Capture..."));
     if (m_motionAction) m_motionAction->setText(tr("IMU orientation and level..."));
-    if (m_recordAction) m_recordAction->setText(tr("RGB, ToF and IMU recording..."));
+    if (m_facesAction) m_facesAction->setText(tr("IMU multi-position calibration..."));
+    if (m_recordAction) m_recordAction->setText(tr("Record live RGB, ToF and IMU…"));
+    if (m_playbackAction) m_playbackAction->setText(tr("Recording playback and SLAM…"));
     m_session->retranslateState();
 }
 
@@ -300,6 +348,8 @@ void DepthCameraModule::stop()
 DepthCameraModule::~DepthCameraModule()
 {
     // The controller must outlive all subscribers, including modeless dialogs.
+    delete m_window.findChild<Motion::CalibrationDialog *>();
+    delete m_playbackWindow.data();
     delete m_motionWindow.data();
     delete m_measurement.data();
     delete m_depthDock;
@@ -314,7 +364,7 @@ int DepthCameraModule::runOffline(QApplication &app, const QStringList &argument
 {
     Motion::Window window(nullptr, nullptr, contacts);
     app.setQuitOnLastWindowClosed(true);
-    window.show();
+    window.showPage(2);
     if (arguments.size() >= 3 && window.play(arguments.at(2)) && arguments.size() == 4)
         window.openSlam(arguments.at(3));
     return app.exec();

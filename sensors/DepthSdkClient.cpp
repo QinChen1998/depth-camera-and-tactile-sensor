@@ -95,8 +95,14 @@ bool DepthSdkFrames::synchronizedDepth(QJsonObject &metadata, const Motion::Pack
 
 QByteArray DepthSdkFrames::synchronizedSamples(QJsonObject metadata, const Motion::Packet &depth, const Motion::Packet &color)
 {
-    if (depth.grid!=QSize(48,32) || !synchronizedDepth(metadata,depth,color)) return {};
-    return packRanges(depth.radial,48,32,depth.snr.constData(),48,depth.mask.constData(),48,true);
+    const bool allowed=depth.grid==QSize(48,32)
+#ifndef DCTS_CUSTOMER_BUILD
+        || depth.grid==QSize(16,16)
+#endif
+        ;
+    if (!allowed || !synchronizedDepth(metadata,depth,color)) return {};
+    const auto width=uint32_t(depth.grid.width()), height=uint32_t(depth.grid.height());
+    return packRanges(depth.radial,width,height,depth.snr.constData(),width,depth.mask.constData(),width,true);
 }
 
 QByteArray DepthSdkFrames::radialDepth(const CxwlDepthFrameEx &extended, bool synchronized)
@@ -209,7 +215,8 @@ DepthSdkClient::DepthSdkClient(const QString &deviceStore, QObject *parent)
     m_dispatch.setSingleShot(true);
     m_drain.setSingleShot(true);
     m_drain.setInterval(30);
-    m_motionRequested = !AppEdition::Customer && QSettings().value("motion/enable",true).toBool();
+    // Customer calibration uses the independent IMU stream on capable cameras.
+    m_motionRequested = AppEdition::Customer || QSettings().value("motion/enable",true).toBool();
     const int hz=QSettings().value("motion/syncRgbHz",0).toInt();
     if (!AppEdition::Customer && (hz==15 || hz==30)) m_requestedSyncHz=hz;
     if (!m_motionRequested) m_motion.setLink(Motion::Session::Link::Disabled);
@@ -277,7 +284,7 @@ bool DepthSdkClient::setMode(uint32_t mode, bool hostAssisted)
 
 bool DepthSdkClient::motionToolsAvailable() const
 {
-    return !AppEdition::Customer && !m_stopping && !m_shuttingDown && !m_externalCapture
+    return !m_stopping && !m_shuttingDown && !m_externalCapture
         && m_motion.link()!=Motion::Session::Link::Unsupported && m_motion.hasImu(m_mode);
 }
 
@@ -299,7 +306,7 @@ bool DepthSdkClient::setMotionRequested(bool enable)
 
 bool DepthSdkClient::setRequestedSyncHz(int hz)
 {
-    if (!motionToolsAvailable() || busy() || (hz!=0 && hz!=15 && hz!=30)) return false;
+    if (AppEdition::Customer || !motionToolsAvailable() || busy() || (hz!=0 && hz!=15 && hz!=30)) return false;
     m_requestedSyncHz=hz;
     QSettings().setValue("motion/syncRgbHz",hz);
     return true;
@@ -833,7 +840,7 @@ bool DepthSdkClient::negotiateMotion(const CxwlDepthSessionStatus &status)
 {
     using Phase=Motion::Startup::Phase;
     using Link=Motion::Session::Link;
-    if (AppEdition::Customer || m_stopping || m_shuttingDown) return false;
+    if (m_stopping || m_shuttingDown) return false;
     if (status.device_id_utf8[0]) m_motion.selectDevice(QString::fromUtf8(status.device_id_utf8));
     const bool stable=status.state==CXWL_DEPTH_STATE_STREAMING && !status.busy && !status.switch_active;
     if (!stable || status.session_epoch!=m_capabilityEpoch) {

@@ -6,6 +6,7 @@
 #include <QtCore/QSignalBlocker>
 #include <chrono>
 #include <QtGui/QPainter>
+#include <QAction>
 #include <QtWidgets/QHBoxLayout>
 #include <QtWidgets/QComboBox>
 #include <QtWidgets/QLabel>
@@ -67,6 +68,12 @@ RtspCameraPage::RtspCameraPage(QWidget *parent) : QWidget(parent)
         return layout;
     };
     auto *settingsRow = makeRow("imageSettingsRow", ImagePresentation::ToolbarHeight);
+#ifndef DCTS_CUSTOMER_BUILD
+    m_recordButton = new QPushButton(this);
+    m_recordButton->setObjectName("cameraRecordMotion");
+    m_recordButton->hide();
+    settingsRow->addWidget(m_recordButton);
+#endif
     settingsRow->addStretch();
     m_startButton = new QPushButton(this); m_startButton->setObjectName("rtspCameraStart");
     m_stopButton = new QPushButton(this); m_stopButton->setObjectName("rtspCameraStop");
@@ -134,6 +141,19 @@ RtspCameraPage::RtspCameraPage(QWidget *parent) : QWidget(parent)
 }
 
 RtspCameraPage::~RtspCameraPage() = default;
+#ifndef DCTS_CUSTOMER_BUILD
+void RtspCameraPage::setMotionAction(QAction *action)
+{
+    const auto sync=[this,action] {
+        m_recordButton->setVisible(action->isVisible());
+        m_recordButton->setEnabled(action->isEnabled());
+        m_recordButton->setToolTip(action->text());
+    };
+    connect(action,&QAction::changed,this,sync);
+    connect(m_recordButton,&QPushButton::clicked,action,&QAction::trigger);
+    sync();
+}
+#endif
 QImage RtspCameraPage::currentFrameImage() const { return m_video->image(); }
 
 void RtspCameraPage::setSessionController(RvSessionController *session)
@@ -195,6 +215,7 @@ void RtspCameraPage::changeEvent(QEvent *event)
 
 void RtspCameraPage::retranslateUi()
 {
+    if (m_recordButton) m_recordButton->setText(tr("Record camera…"));
     if (m_session) m_session->retranslateState();
     m_rotationLabel->setText(tr("Display rotation"));
     m_rotation->setToolTip(tr("Rotate the camera video and depth display together."));

@@ -13,6 +13,7 @@
 #include <deque>
 #include <memory>
 #include "RvTofFrame.h"
+#include "Fusion640.h"
 #include "RvPhotonFrame.h"
 #include "RvDtofCandidates.h"
 #include "RvDeviceStore.h"
@@ -74,7 +75,12 @@ public:
     QString depthInfoText() const { return m_depthInfoText; }
     quint64 presentationEpoch() const {return m_presentationEpoch;}
     bool assistDepthEnabled() const;
-    bool hostHdAssist() const {return !m_hostAssistScheme.isEmpty()&&m_dtofMode==RvDtofCandidates::Native48&&m_config.cameraWidth==2304;}
+    bool fusion640Selected() const { return Fusion640::find(m_hostAssistScheme)!=nullptr; }
+    bool hostHdAssist() const {
+        const auto *profile=Fusion640::find(m_hostAssistScheme);
+        return !m_hostAssistScheme.isEmpty() && m_config.cameraWidth==2304
+            && m_dtofMode==(profile?profile->mode():RvDtofCandidates::Native48);
+    }
     static constexpr char HostAssistImagingScheme[]="host_assisted_depth";
     static constexpr char GlobalRgbImagingScheme[]="host_unidepth_rgb672_vga_fp16_tof48_g";
     static constexpr char ReuseLatestTofImagingScheme[]="host_unidepth_rgb672_vga_fp16_tof48_b";
@@ -85,9 +91,12 @@ public:
     static constexpr char Native48ExtendedIntegrationScheme[]="board_native_tof48_1200k";
     static constexpr char Native48HighAccuracy1200KScheme[]="board_native_tof48_high_accuracy_1200k";
     bool native48ExtendedIntegration() const { return m_native48ExtendedIntegration; }
-    bool lowResolutionTofSelected() const { return RvDtofCandidates::sensorDepthPreset(m_dtofMode) != nullptr; }
+    bool lowResolutionTofSelected() const { return !hostHdAssist() && RvDtofCandidates::sensorDepthPreset(m_dtofMode) != nullptr; }
     bool monocularDisplay() const {return m_monocularDisplay;}
     void setMonocularDisplay(bool enabled);
+    bool fusionUnitAvailable() const { return m_fusionView.available(); }
+    bool fusionUnitEnabled() const { return fusionUnitAvailable() && m_fusionViewEnabled; }
+    void setFusionUnitEnabled(bool enabled);
     QPoint tofProjectionOffset() const;
     void setTofProjectionOffset(QPoint offset);
     QString assistExperiment() const;
@@ -201,7 +210,8 @@ private:
     bool startVlc(const QUrl &source);
     void presentHostHdVideo();
     void takeHostHdPrepared();
-    void prepareHostHdFrame(const QImage &image,const QJsonObject &source,quint64 epoch,const QByteArray &native);
+    void prepareHostHdFrame(const QImage &image,const QJsonObject &source,quint64 epoch,const QByteArray &native,
+                            const QVector<RvTofFrame::SensorPoint> &xyz={});
     void observeHostHdClock(const QJsonObject& metadata);
     const RvTofFrame *pairedHostTof(qint64 rgbBoardNs,qint64 nowNs) const;
     bool prepareManagedVlc();
@@ -223,6 +233,7 @@ private:
     void updateSdkState();
     void resetSdkPresentation(const QString &reason);
     bool acceptSdkIdentity(const QString &generation, quint64 epoch);
+    void acceptFusionSync(QJsonObject metadata);
     void acceptSdkDepth(const QByteArray &depth, QJsonObject metadata, const RvTofFrame &native);
     void acceptSdkVideo(const QImage &image, quint64 sequence, qint64 decodedNs,
                         quint64 epoch, const QString &generation);
@@ -281,6 +292,9 @@ private:
     RvAssistDepth *m_assist = nullptr;
     QString m_tofProjectionSettingsKey;
     QPoint m_loadedTofProjectionOffset;
+    Fusion640::UnitView m_fusionView;
+    bool m_fusionViewEnabled = true;
+    QPoint m_fusionNearManual, m_fusionReachManual;
     QString m_confirmedBoot;
     QString m_assistInfo;
     int m_assistLoadingState=0;

@@ -33,9 +33,9 @@ bool standardMap(const QDir &root, const QString &hand)
 {
     const auto json = QJsonDocument::fromJson(readAll(root.filePath("SDK/Mapping/" + hand + "-standard.json"))).object();
     const auto regions = json["regions"].toArray();
-    if (regions.size() != GloveRegions || json["hand"].toString() != hand) return false;
+    if (regions.size() != FingerRegions || json["hand"].toString() != hand) return false;
     int total = 0, physical = 0;
-    for (int pos = 0; pos < GloveRegions; ++pos) {
+    for (int pos = 0; pos < FingerRegions; ++pos) {
         const auto region = regions[pos].toObject();
         const auto &patch = patchLayout(SdkToRegion[pos]);
         const auto points = region["points"].toArray();
@@ -79,11 +79,12 @@ bool compareRecording(const QDir &root, const QString &name, int expected)
         if (name.startsWith("five-")) {
             for (int k = 0; k < 2; ++k) {
                 const auto &palm = native.regions[k ? CXG_PALM_LITTLE : CXG_PALM_THUMB];
-                const auto &stored = stream.palms[k];
+                const auto &stored = frame.positions[ThumbPalm + k];
                 if (palm.status == CXG_RESERVED || stored.status != palm.status ||
-                    stored.sample_seq != palm.sample_seq || stored.point_count != palm.point_count) return false;
+                    stored.seq != palm.sample_seq || stored.count != palm.point_count) return false;
                 for (int n = 0; n < palm.point_count; ++n) {
-                    const auto &a = stored.points[n], &b = palm.points[n];
+                    const auto &a = stored.raw[n];
+                    const auto &b = palm.points[n];
                     if (a.x != b.x || a.y != b.y || a.z != b.z) return false;
                 }
             }
@@ -94,7 +95,7 @@ bool compareRecording(const QDir &root, const QString &name, int expected)
             const auto &p = frame.positions[SdkToRegion[4]];
             if (p.seq != seq[i] || p.raw[0].x != xs[i] || p.raw[0].y != ys[i] || p.raw[0].z != 0) return false;
         }
-        for (int pos = 0; pos < GloveRegions; ++pos) {
+        for (int pos = 0; pos < RegionsPerHand; ++pos) {
             const auto &region = native.regions[pos];
             const auto update = tracker.observe(region);
             const bool unavailable = update == cxwl::glove::SampleUpdate::unavailable;
@@ -200,7 +201,7 @@ void checkGloveRecordings(const std::function<void(const QString &, bool)> &chec
     context.mapping = InstallationMap::sequentialDefault(true);
     context.source = "usb";
     context.wholeHandZero = true;
-    for (int r = 0; r < GloveRegions; ++r) context.zero[r] = first.positions[r].raw;
+    for (int r = 0; r < FingerRegions; ++r) context.zero[r] = first.positions[r].raw;
     (*context.zero[1])[0] = {-11, 12, 20};
     auto second = fixture;
     qToLittleEndian(first.seq + 2, second.data() + 8);
@@ -269,7 +270,7 @@ void checkGloveRecordings(const std::function<void(const QString &, bool)> &chec
         ok = timeline && exit && binding && arrays && table && sources && timeline->maximum() == 1 &&
             binding->currentIndex() == 2 && !binding->isEnabled();
         if (ok) {
-            arrays->setCurrentIndex(arrays->findData(GloveRegions + 1));
+            arrays->setCurrentIndex(arrays->findData(RegionsPerHand + 1));
             timeline->setValue(1);
             ok = table->item(0, 3)->text() == "-8";
             timeline->setValue(0);

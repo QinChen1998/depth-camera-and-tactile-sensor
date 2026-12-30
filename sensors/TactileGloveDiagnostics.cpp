@@ -344,7 +344,7 @@ QMap<QString,QByteArray> GloveDiagnostic::files(QString &summary) const
             agg.observe(s,frame.published_us);
             csv << v.arrivalUs-startUs << ',' << frame.published_us << ',' << frame.frame_seq << ','
                 << wiring[i] << ',' << i << ',' << statusNames[s.status] << ',' << s.sample_seq << ',' << int(s.point_count);
-            if (health.valid && i < GloveRegions) {
+            if (health.valid && i < FingerRegions) {
                 const auto &r = health.regions[SdkToRegion[i]];
                 agg.stuck |= r.stuck;
                 agg.jump |= r.jump;
@@ -375,7 +375,7 @@ QMap<QString,QByteArray> GloveDiagnostic::files(QString &summary) const
         const double rate = span ? r.updates * 1.e6 / span : 0.;
         const auto age = r.seen ? frames.back().frame.published_us - r.lastChangeUs : 0;
         const bool usable = r.status == CXG_VALID && r.seen && age <= PositionTimeoutUs;
-        if (usable) (i < GloveRegions ? current : optional)++;
+        if (usable) (i < FingerRegions ? current : optional)++;
         const auto *stats = last ? &last->slaves[i] : nullptr;
         const CxgSlaveStats empty{};
         const auto &base = last && !probe ? snapshots.front().stats.slaves[i] : empty;
@@ -383,19 +383,19 @@ QMap<QString,QByteArray> GloveDiagnostic::files(QString &summary) const
                                         stats->header > base.header || stats->crc > base.crc);
         const bool frameError = r.counts[CXG_NO_REPLY] || r.counts[CXG_BAD_REPLY] || r.counts[CXG_PORT_LOST];
         const bool alert = frameError || busError || (r.status == CXG_VALID && !usable);
-        if (i < GloveRegions && alert) fingerAlerts.append(QString::fromLatin1(wiring[i]));
+        if (i < FingerRegions && alert) fingerAlerts.append(QString::fromLatin1(wiring[i]));
         QJsonObject states;
         for (int s = 1; s <= CXG_PORT_LOST; ++s) states[statusNames[s]] = r.counts[s];
         QJsonObject row{{"id",i},{"station",wiring[i]},{"name",QString::fromUtf8(names[i])},
-            {"optional",i>=GloveRegions},{"status",statusNames[r.status]},{"usable_at_last_frame",usable},
+            {"optional",i>=FingerRegions},{"status",statusNames[r.status]},{"usable_at_last_frame",usable},
             {"observed_hz",rate},{"held",qint64(r.held)},{"unseen_samples",qint64(r.missed)},
             {"frame_counts",states},{"transaction_error_in_window",busError},{"valid_interval_p50_us",r.percentile(50)},
             {"valid_interval_p95_us",r.percentile(95)},{"valid_interval_max_us",r.percentile(100)},
             {"stuck_mask",qint64(r.stuck)},{"jump_mask",qint64(r.jump)},{"saturation_mask",qint64(r.saturated)}};
-        out << wiring[i] << ' ' << QString::fromUtf8(names[i]) << (i>=GloveRegions ? "（可选）" : "") << "    ";
+        out << wiring[i] << ' ' << QString::fromUtf8(names[i]) << (i>=FingerRegions ? "（可选）" : "") << "    ";
         if (!encoded) out << "没有状态帧";
         else if (usable) out << "有效";
-        else if (r.status == CXG_NO_REPLY) out << (i>=GloveRegions ? "预留位无响应，不影响指部" : "无响应，检查地址、接线和供电");
+        else if (r.status == CXG_NO_REPLY) out << (i>=FingerRegions ? "预留位无响应，不影响指部" : "无响应，检查地址、接线和供电");
         else if (r.status == CXG_BAD_REPLY) out << "异常回包，检查短包、地址、CRC 和总线干扰";
         else if (r.status == CXG_PORT_LOST) out << "所属串口不可用";
         else if (r.status == CXG_VALID) out << "数据超过 300 ms 未更新";

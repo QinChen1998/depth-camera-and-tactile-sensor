@@ -28,13 +28,15 @@ int runUsbEnrollmentLiveValidation(SensorMainWindow &, const QString &);
 std::optional<int> runCameraValidation(const QStringList &arguments, const QString &directory)
 {
     const QString flag = arguments.value(1), report = arguments.value(2);
+    const bool fusionLive = flag == "--fusion640-live-validation";
+    const bool fusionPath = flag == "--fusion640-path-test";
     const bool motionLive = flag == "--motion-live-validation";
     const bool motionReplay = flag == "--motion-replay-test";
 #if defined(DCTS_CUSTOMER_BUILD) || defined(DCTS_INSTALLER_BUILD)
-    if (motionLive || motionReplay) return 3;
+    if (motionLive || motionReplay || fusionLive || fusionPath) return 3;
 #else
-    if ((motionLive || motionReplay) && (arguments.size() != 3 || report.isEmpty())) return 3;
-    if (motionReplay && qEnvironmentVariable("RV_TEST_OFFLINE_ONLY") != "1") return 3;
+    if ((motionLive || motionReplay || fusionLive || fusionPath) && (arguments.size() != 3 || report.isEmpty())) return 3;
+    if ((motionReplay || fusionPath) && qEnvironmentVariable("RV_TEST_OFFLINE_ONLY") != "1") return 3;
 #endif
     const bool benefitLive = flag == "--benefit-live-validation";
     if (benefitLive && AppEdition::Customer) return 3;
@@ -47,7 +49,7 @@ std::optional<int> runCameraValidation(const QStringList &arguments, const QStri
     if ((AppEdition::Customer && (hostAssistLive || hostThermalLive))
         || (measurementLive && !AppEdition::measurementCaptureEnabled()))
         return 3;
-    const bool live = motionLive || benefitLive || usbEnrollmentLive || hostAssistLive || hostThermalLive
+    const bool live = fusionLive || motionLive || benefitLive || usbEnrollmentLive || hostAssistLive || hostThermalLive
         || imagingSwitchLive || pointCloudLive || measurementLive || flag == "--live-validation";
     if (live
         && (qEnvironmentVariable("DCTS_LIVE_ENABLE") != "1" || qEnvironmentVariable("DCTS_LIVE_SERIAL").isEmpty()
@@ -59,7 +61,7 @@ std::optional<int> runCameraValidation(const QStringList &arguments, const QStri
         return 3;
     }
 
-    if (!live && !motionReplay && flag != "--rv-assist-recovery-test" && flag != "--rv-tuner-test"
+    if (!live && !motionReplay && !fusionPath && flag != "--rv-assist-recovery-test" && flag != "--rv-tuner-test"
         && flag != "--rv-usb-enrollment-test")
         return std::nullopt;
 
@@ -85,9 +87,9 @@ std::optional<int> runCameraValidation(const QStringList &arguments, const QStri
             QString selected;
             for (const auto &device : store.profiles()) {
                 if (device.serial != qEnvironmentVariable("DCTS_LIVE_SERIAL")) continue;
-                if (motionLive && !selected.isEmpty()) return 3;
+                if ((motionLive || fusionLive) && !selected.isEmpty()) return 3;
                 selected = device.id;
-                if (motionLive && !device.serviceInstance.isEmpty()) {
+                if ((motionLive || fusionLive) && !device.serviceInstance.isEmpty()) {
                     // Mirror only this camera's optional SDK mount record. The
                     // SDK validates the binding and prefers device declarations.
                     const auto binding = QCryptographicHash::hash(device.serial.toUtf8() + '\0'
@@ -120,6 +122,10 @@ std::optional<int> runCameraValidation(const QStringList &arguments, const QStri
         QSettings().setValue("depth/imagingScheme", QLatin1String(RvDtofCandidates::SensorDepthPresets[0].id));
     LanguageManager language;
 #if !defined(DCTS_CUSTOMER_BUILD) && !defined(DCTS_INSTALLER_BUILD)
+    if (fusionLive || fusionPath) {
+        extern int runFusion640Validation(const QString &, bool);
+        return runFusion640Validation(report, fusionLive);
+    }
     // The motion checks use an isolated session, without starting other peripherals.
     if (motionLive || motionReplay) {
         extern int runMotionValidation(const QString &, bool);

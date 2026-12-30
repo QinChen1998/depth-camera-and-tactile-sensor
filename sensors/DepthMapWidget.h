@@ -70,6 +70,7 @@ private:
     QWidget *m_diagnosticsRow = nullptr;
     QPushButton *m_tofPointsButton = nullptr, *m_pairedRgbButton = nullptr;
     QWidget *m_projectionControls = nullptr;
+    QCheckBox *m_fusionUnit = nullptr;
     QLabel *m_projectionOffsetLabel = nullptr;
     QPushButton *m_resetProjectionOffset = nullptr;
     QPushButton *m_recordButton = nullptr, *m_openRecording = nullptr;

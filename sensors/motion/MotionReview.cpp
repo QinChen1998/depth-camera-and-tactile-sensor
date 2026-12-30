@@ -107,7 +107,8 @@ Review::Review(Player *player,QWidget *parent,std::unique_ptr<Workbench::Contact
         connect(m_glove,&QPushButton::clicked,this,[this]{
             if (m_contact->isOpen()) m_contact->close();
             else {
-                auto path=QFileDialog::getOpenFileName(this,tr("Link a glove recording"),{},tr("Glove recording (capture.tglv)"));
+                auto path=QFileDialog::getOpenFileName(this,tr("Link a glove recording"),{},tr("Glove recording (capture.tglv)"),
+                    nullptr,QFileDialog::DontUseNativeDialog);
                 if (path.isEmpty()) return;
                 QString error;
                 if (!m_contact->open(path,error)) { feedback(error); return; }
@@ -120,10 +121,12 @@ Review::Review(Player *player,QWidget *parent,std::unique_ptr<Workbench::Contact
     }
     connect(m_selector,&QComboBox::currentIndexChanged,this,[this]{ m_index=-2; refresh(); });
     connect(m_load,&QPushButton::clicked,this,[this]{
-        const auto path=QFileDialog::getOpenFileName(this,tr("Open analysis"),{},tr("Analysis (analysis.json)"));
+        const auto path=QFileDialog::getOpenFileName(this,tr("Open analysis"),{},tr("Analysis (analysis.json)"),
+            nullptr,QFileDialog::DontUseNativeDialog);
         if (!path.isEmpty()) load(path);
     });
     connect(m_run,&QPushButton::clicked,this,&Review::launch);
+    connect(m_process,&QProcess::stateChanged,this,&Review::processingChanged);
     connect(m_process,&QProcess::readyReadStandardOutput,this,[this]{
         while (m_process->canReadLine()) {
             const auto line=QString::fromUtf8(m_process->readLine()).trimmed();
@@ -195,10 +198,14 @@ void Review::launch() {
     QString python=qEnvironmentVariable("DCTS_MOTION_PYTHON");
     if (python.isEmpty()) python=QStandardPaths::findExecutable("python.exe");
     if (!QFileInfo(python).isFile()) {
-        python=QFileDialog::getOpenFileName(this,tr("Choose Python with NumPy and OpenCV"),{},tr("Python (python.exe)"));
+        python=QFileDialog::getOpenFileName(this,tr("Choose Python with NumPy and OpenCV"),{},tr("Python (python.exe)"),
+            nullptr,QFileDialog::DontUseNativeDialog);
         if (python.isEmpty()) return;
     }
-    const auto output=QFileDialog::getExistingDirectory(this,tr("Choose the parent folder for new results"));
+    auto parent=QFileInfo(m_source).absoluteDir();
+    parent.cdUp();
+    const auto output=QFileDialog::getExistingDirectory(this,tr("Choose the parent folder for new results"),
+        parent.absolutePath(),QFileDialog::ShowDirsOnly|QFileDialog::DontUseNativeDialog);
     if (output.isEmpty()) return;
     m_player->pause(true);
     QStringList args={"-B","-E","-s","-X","utf8",script,m_source,"--output",output};
@@ -206,6 +213,10 @@ void Review::launch() {
     if (m_marker->value()) args<<"--tag-mm"<<QString::number(m_marker->value());
     m_runningSource=m_source; m_cancel=false; m_output.clear();
     m_process->setWorkingDirectory(QFileInfo(script).absolutePath());
+    auto env=QProcessEnvironment::systemEnvironment();
+    env.insert("RV_TEST_OFFLINE_ONLY","1");
+    env.insert("DCTS_LIVE_ENABLE","0");
+    m_process->setProcessEnvironment(env);
     feedback(tr("Starting offline analysis…"));
     m_process->start(python,args);
     refresh();
@@ -243,7 +254,8 @@ void Review::refresh() {
         if (!running()) feedback({});
     }
     const bool hasFile=!m_source.isEmpty() && m_player->recording();
-    const bool available=hasFile && m_player->recording()->info().referenceProjectionAllowed(), busy=running();
+    const bool grid=hasFile && m_player->recording()->info().mode<=2;
+    const bool available=grid && m_player->recording()->info().referenceProjectionAllowed(), busy=running();
     m_run->setText(busy?tr("Cancel analysis"):tr("Analyse…"));
     m_run->setEnabled(busy || (available && !m_player->seeking() && !scriptPath().isEmpty()));
     m_load->setEnabled(available && !busy);
@@ -252,10 +264,12 @@ void Review::refresh() {
     m_selector->setEnabled(m_analysis.loaded());
     if (!m_analysis.loaded()) {
         m_stack->setCurrentWidget(m_preview);
-        m_preview->setFrame({});
-        m_hint->setText(!hasFile?tr("Open a recorded session.json first. The offline demo can also be recorded."):
+        m_preview->setFrame(m_player->previewFrame());
+        m_hint->setText(!hasFile?tr("Open a camera recording to analyse the scene."):
+            !grid?tr("Replay only. Analysis requires a 48 × 32 recording."):
+            available && scriptPath().isEmpty()?tr("This build can display saved results only.") :
             !available?tr("No matching ToF calibration. Use RGB + IMU in the SLAM tab.") :
-            tr("Analyse a 48 × 32 recording or open its analysis.json. The original data stays unchanged."));
+            tr("Recording loaded. Select Analyse or open its analysis.json."));
         m_info->setText(tr("Experimental · camera coordinates only. Verify alignment and object identity before interpreting the results."));
     } else {
         const auto index=m_player->seeking()?-1:m_analysis.nearest(m_player->positionNs());

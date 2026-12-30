@@ -18,6 +18,7 @@ struct RecordingInfo {
     quint32 mode = 0;
     bool simulated = false, calibrated = false, lossless = false;
     QQuaternion mount;
+    std::optional<ImuCorrection> correction;
     AttitudeSeed initial;
     bool gaps=false;
     int tofMount=CXWL_TOF_MOUNT_UNKNOWN;
@@ -70,6 +71,8 @@ public:
     const RecordingInfo &info() const { return m_info; }
     const QByteArray &sessionHash() const { return m_sessionHash; }
     qsizetype size() const { return m_index.size(); }
+    qint64 rgbFrames() const { return m_rgbFrames; }
+    qint64 invalidImuTimes() const { return m_invalidImuTimes; }
     quint64 sequence(qsizetype index) const { return m_index.at(index).sequence; }
     Stream stream(qsizetype index) const { return m_index.at(index).stream; }
     qint64 elapsed(qsizetype index) const { return m_index.at(index).elapsedNs; }
@@ -89,7 +92,7 @@ private:
     QVector<Entry> m_index;
     QByteArray m_sessionHash;
     std::array<QFile,3> m_files;
-    qint64 m_start = 0;
+    qint64 m_start = 0, m_rgbFrames = 0, m_invalidImuTimes = 0;
     QSize m_rgbSize;
 };
 

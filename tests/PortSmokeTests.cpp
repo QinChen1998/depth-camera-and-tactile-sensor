@@ -24,14 +24,12 @@
 #include "../sensors/DepthSdkClient.h"
 #include "../sensors/RvPointCloudCanvas.h"
 #include "../sensors/TactileCanvas.h"
-#ifndef DCTS_CUSTOMER_BUILD
 #include "../sensors/shared/TactileGlyphs.h"
 #include "../sensors/TactileGloveCanvas.h"
 #include "../sensors/TactileGloveWidget.h"
 #include "TactileGloveSdkTests.h"
 #include "../sensors/shared/TactileProjection.h"
 #include "../sensors/TactileSceneAdapter.h"
-#endif
 #include "../sensors/RvCaptureCalibration.h"
 #include "../sensors/RvTunerWidget.h"
 #include <QApplication>
@@ -84,7 +82,6 @@
 namespace {
 void settle(int milliseconds){QElapsedTimer timer;timer.start();while(timer.elapsed()<milliseconds){QApplication::processEvents();QThread::msleep(5);}}
 
-#ifndef DCTS_CUSTOMER_BUILD
 void dragGlove(TactileGloveCanvas *scene, const QPoint &displacement, Qt::MouseButton button = Qt::LeftButton)
 {
     const QPoint start = scene->rect().center();
@@ -120,7 +117,7 @@ bool gloveInterpolatesOriginalReadings()
     using namespace tactileGlove;
     ArrayReadings raw{}, baseline{};
     for (int i=0; i<WireSlots; ++i) { raw[i]={i*100.,-i*50.,double(i-5)}; baseline[i]={100,-50,10}; }
-    for (int region : {0,1,4}) {
+    for (int region : {0,1,4,ThumbPalm,LittlePalm}) {
         const auto &layout=patchLayout(region);
         for (int i=0; i<layout.sites.size(); ++i) {
             PointWeights w;
@@ -130,7 +127,7 @@ bool gloveInterpolatesOriginalReadings()
             if (std::max({std::abs(actual.x-expected.x),std::abs(actual.y-expected.y),std::abs(actual.z-expected.z)})>.001
                 || (i<layout.nativeCount && !tactile::sameForce(raw[i],samplePoint(region,raw,i)))) return false;
         }
-        if (region != 0) {
+        if (region != 0 && region < FingerRegions) {
             QVector<LayoutSite> top;
             for (const auto &site : layout.sites)
                 if (std::abs(site.uv.y()-1.f) < 1e-6f) top.append(site);
@@ -1164,7 +1161,7 @@ void checkGloveShearMode(const std::function<void(const QString &, bool)> &check
     const auto single = marks().size();
     options.interpolated = options.fullFingerCoverage = true;
     view.setOptions(options);
-    check("GLOVE_SHEAR_OVERVIEW_ONE_ARROW_PER_NATIVE_ARRAY", pair == 26 && single == 13 && marks().size() == single);
+    check("GLOVE_SHEAR_OVERVIEW_ONE_ARROW_PER_NATIVE_ARRAY", pair == ArrayCount && single == RegionsPerHand && marks().size() == single);
     checkEachMode(QStringLiteral("OVERVIEW"));
 
     const auto &glove = model(Hand::Right);
@@ -1213,7 +1210,7 @@ void checkGloveShearMode(const std::function<void(const QString &, bool)> &check
     clickGlove(view, {2, 2});
     settle(600);
     view.setReadings(load, {}, 0);
-    check("GLOVE_SHEAR_RESTORE_RETURNS_TO_ARRAY_ARROWS", marks().size() == 13);
+    check("GLOVE_SHEAR_RESTORE_RETURNS_TO_ARRAY_ARROWS", marks().size() == RegionsPerHand);
 }
 
 bool gloveShearChoicesMatch(TactileGloveWidget &widget, const std::array<bool, 4> &choices)
@@ -1232,6 +1229,57 @@ bool gloveShearChoicesMatch(TactileGloveWidget &widget, const std::array<bool, 4
             || width->isEnabled() != hasArrows || size->isEnabled() != hasArrows) return false;
     }
     return true;
+}
+
+void checkPalmSurfaces(const std::function<void(const QString &, bool)> &check)
+{
+    using namespace tactileGlove;
+    bool numbered = true, isolated = true, cleared = true;
+    for (const auto hand : {Hand::Left, Hand::Right}) {
+        const auto &glove = model(hand);
+        TactileGloveCanvas view;
+        view.resize(800, 760);
+        view.setHands(hand == Hand::Left ? DisplayHands::Left : DisplayHands::Right);
+        view.frontView();
+        TactileGloveCanvas::Options options;
+        options.mode = DisplayMode::NormalHeatmapShear;
+        options.measuredCounts = options.fullFingerCoverage = true;
+        view.setOptions(options);
+        const TactileProjection front(view.size(), {}, view.cameraDistance(), 0, 0);
+        const auto atCenter = [&](const QImage &image, int region) {
+            const auto &p = glove.regions[region].points[10].position;
+            return image.pixelColor((front.project(p).toPointF() * image.devicePixelRatio()).toPoint());
+        };
+        std::array<quint64, ArrayCount> times{};
+        view.setReadings({}, {}, 0, &times);
+        const auto bare = view.grab().toImage();
+        for (int r : {ThumbPalm, LittlePalm}) {
+            const auto &points = glove.regions[r].points;
+            const int other = r == ThumbPalm ? LittlePalm : ThumbPalm;
+            const float mirror = hand == Hand::Right ? 1.f : -1.f;
+            const float direction = r == ThumbPalm ? 1.f : -1.f;
+            // In the labelled photo A3 starts by the wrist, E3 by the fingers.
+            numbered &= direction * (points[18].position.y() - points[0].position.y()) > 0
+                && direction * mirror * (points[0].position.x() - points[2].position.x()) > 0;
+            for (int i = 0; i < PalmPoints; ++i) {
+                const auto &uv = patchLayout(r).sites[i].uv;
+                numbered &= std::abs(uv.x() * 2 - i % 3) < .001f && std::abs((1 - uv.y()) * 6 - i / 3) < .001f;
+            }
+            const auto index = arrayIndex(hand, r);
+            Readings load{};
+            load[index].fill({0, 0, 2200});
+            times[index] = 1;
+            view.setReadings(load, {}, 0, &times);
+            const auto image = view.grab().toImage();
+            isolated &= atCenter(image, r).saturation() > 100 && atCenter(image, other) == atCenter(bare, other);
+            times[index] = 0;
+            view.setReadings(load, {}, 0, &times);
+            cleared &= view.grab().toImage() == bare;
+        }
+    }
+    check("GLOVE_PALMS_OPPOSITE_P1_ENDS_AND_MIRRORED_3_BY_7_NUMBERING", numbered);
+    check("GLOVE_PALMS_HEAT_STAYS_ON_LOADED_PAD_BOTH_HANDS", isolated);
+    check("GLOVE_PALMS_STALE_LOAD_CLEARS_BOTH_HANDS", cleared);
 }
 
 void checkGlovePressureSurface(const std::function<void(const QString &, bool)> &check, const QString &path)
@@ -1388,7 +1436,7 @@ void checkGlovePressureSurface(const std::function<void(const QString &, bool)> 
         }
         return corePixels > expected && gloveShearMarks(points).size() == expected;
     };
-    check("GLOVE_HEATMAP_USES_THE_SAME_13_OVERVIEW_ARROWS", sameArrows(13));
+    check("GLOVE_HEATMAP_USES_THE_SAME_15_OVERVIEW_ARROWS", sameArrows(RegionsPerHand));
     Simulation sim;
     sim.setPreset(Preset::Pinch, 0);
     sim.tick(800'000'000, 5000);
@@ -1779,7 +1827,6 @@ void orbitUnderGlove(TactileGloveCanvas *scene)
     scene->frontView();
     dragGlove(scene, {0, -188});
 }
-#endif
 }
 
 int runPortSmokeTests(SensorMainWindow &window,LanguageManager &language,const QString &path)
@@ -1890,7 +1937,7 @@ int runPortSmokeTests(SensorMainWindow &window,LanguageManager &language,const Q
     }
     settle(900);
     const auto docks=window.findChildren<QDockWidget *>(QString(),Qt::FindDirectChildrenOnly);
-    check("MODULE_COUNT_BY_EDITION",docks.size()==(AppEdition::Customer ? 4 : 5));
+    check("MODULE_COUNT_BY_EDITION",docks.size()==5);
     check("NO_INFERENCE_BACKEND_SELECTOR",!window.findChild<QAction *>("inferenceDeviceAction"));
     check("NO_TENSORRT_PREVIEW_MENU",!window.findChild<QAction *>("tensorRtPreviewAction"));
     check("NO_DTOF_TUNER_UI",!window.findChild<RvTunerWidget *>());
@@ -1909,10 +1956,7 @@ int runPortSmokeTests(SensorMainWindow &window,LanguageManager &language,const Q
         check(QString("DOCK_")+name,window.findChild<QDockWidget *>(name)!=nullptr);
     auto *gloveDock = window.findChild<QDockWidget *>("tactileGloveDock");
     const auto gloveMeshes = QDir(":/tactile-glove").entryList(QDir::Files, QDir::Name);
-    check("GLOVE_MODULE_AND_RESOURCES_BY_EDITION", AppEdition::Customer
-        ? !gloveDock && gloveMeshes.isEmpty()
-        : gloveDock && gloveMeshes == QStringList{QStringLiteral("left_glove_hollow.ply"), QStringLiteral("right_glove_hollow.ply")});
-#ifndef DCTS_CUSTOMER_BUILD
+    check("GLOVE_MODULE_AND_RESOURCES_BY_EDITION", gloveDock && gloveMeshes == QStringList{QStringLiteral("left_glove_hollow.ply"), QStringLiteral("right_glove_hollow.ply")});
     {
         using namespace tactileGlove;
         checkTactileGloveSdk(check,path);
@@ -1925,10 +1969,14 @@ int runPortSmokeTests(SensorMainWindow &window,LanguageManager &language,const Q
             layoutValid &= glove.valid && !glove.indices.isEmpty();
             for (const auto &region : glove.regions) {
                 const auto &layout=tactileGlove::patchLayout(region.index);
-                segments[int(region.finger)] |= 1 << int(region.segment);
-                pointCount+=layout.nativeCount;
-                layoutValid &= region.points.size()==layout.sites.size()
-                    && layout.nativeCount==(region.segment==Segment::Tip ? region.finger==Finger::Thumb ? 26 : 18 : 8);
+                layoutValid &= region.points.size()==layout.sites.size();
+                if (region.finger == Finger::Palm) {
+                    layoutValid &= layout.nativeCount == 21 && layout.sites.size() == 65;
+                } else {
+                    segments[int(region.finger)] |= 1 << int(region.segment);
+                    pointCount+=layout.nativeCount;
+                    layoutValid &= layout.nativeCount==(region.segment==Segment::Tip ? region.finger==Finger::Thumb ? 26 : 18 : 8);
+                }
                 if (layout.nativeCount == 8 && region.points.size() >= 8) {
                     const auto root = region.footprint.front().position.toVector2D();
                     const auto across = region.footprint[FootprintSide - 1].position.toVector2D() - root;
@@ -1985,6 +2033,7 @@ int runPortSmokeTests(SensorMainWindow &window,LanguageManager &language,const Q
         check("GLOVE_PALM_RESTORES_MANUAL_ORBIT_PAN_ZOOM_AND_HAND_SWITCH_CANCELS_FOCUS", gloveRestoresManualView());
         checkGloveTransitionOverlays(check, path);
         checkGloveShearMode(check, path, out);
+        checkPalmSurfaces(check);
         checkGlovePressureSurface(check, path);
         Simulation playable;
         playable.setPreset(Preset::Grip, 0);
@@ -2031,8 +2080,8 @@ int runPortSmokeTests(SensorMainWindow &window,LanguageManager &language,const Q
                 && connection && connection->isChecked() && connectButton && !connectButton->isEnabled());
             check("GLOVE_HAND_CARDS_AND_PRESET_CONTROLS", hands && hands->buttons().size() == 3 && hands->checkedId() == int(DisplayHands::Both)
                 && fold && preset && preset->count() == 4 && preset->currentIndex() == int(Preset::FingertipContact));
-            check("GLOVE_DEFAULT_INDEX_TIP_HAS_18_PHYSICAL_POINTS", arrays && arrays->count() == 26
-                && arrays->itemData(0) == arrayIndex(Hand::Left, 0) && arrays->itemData(13) == arrayIndex(Hand::Right, 0)
+            check("GLOVE_DEFAULT_INDEX_TIP_HAS_18_PHYSICAL_POINTS", arrays && arrays->count() == ArrayCount
+                && arrays->itemData(0) == arrayIndex(Hand::Left, 0) && arrays->itemData(RegionsPerHand) == arrayIndex(Hand::Right, 0)
                 && table && table->rowCount() == 18 && table->item(17, 0)->text() == QStringLiteral("P18") && curve && curveTotal);
             if (gloveWidget && scene && display && connection && hands && fold && preset && arrays && table && curve && curveTotal) {
                 const auto previousLanguage = language.language();
@@ -2098,20 +2147,20 @@ int runPortSmokeTests(SensorMainWindow &window,LanguageManager &language,const Q
                 settle(180);
                 const double leftDistance = scene->cameraDistance();
                 const auto left = scene->grab().toImage();
-                check("GLOVE_LEFT_CARD_SHOWS_13_LEFT_ARRAYS", arrays->count() == 13
+                check("GLOVE_LEFT_CARD_SHOWS_15_LEFT_ARRAYS", arrays->count() == RegionsPerHand
                     && arrays->currentData().toInt() == arrayIndex(Hand::Left, 5));
                 check("GLOVE_LEFT_HAND_SCREENSHOT", gloveDock->grab().save(path + ".glove-left.png"));
                 rightButton->click();
                 settle(180);
                 const double rightDistance = scene->cameraDistance();
                 const auto right = scene->grab().toImage();
-                check("GLOVE_RIGHT_CARD_SHOWS_13_RIGHT_ARRAYS", arrays->count() == 13
+                check("GLOVE_RIGHT_CARD_SHOWS_15_RIGHT_ARRAYS", arrays->count() == RegionsPerHand
                     && arrays->currentData().toInt() == arrayIndex(Hand::Right, 5));
                 preset->setCurrentIndex(int(Preset::Pinch));
                 check("GLOVE_RIGHT_HAND_SCREENSHOT", gloveDock->grab().save(path + ".glove-right.png"));
                 bothButton->click();
                 check("GLOVE_HAND_SWITCH_REFITS_VIEW", pairDistance > leftDistance && pairDistance > rightDistance
-                    && arrays->count() == 26 && std::abs(scene->cameraDistance() - pairDistance) < 1.
+                    && arrays->count() == ArrayCount && std::abs(scene->cameraDistance() - pairDistance) < 1.
                     && !left.isNull() && !right.isNull() && left != right);
 
                 auto *mode = gloveDock->findChild<QComboBox *>("gloveDisplayMode");
@@ -2187,7 +2236,7 @@ int runPortSmokeTests(SensorMainWindow &window,LanguageManager &language,const Q
                     coverage->setChecked(true);
                     const auto fullStandard = scene->grab().toImage();
                     check("GLOVE_COVERAGE_ONLY_ADDS_DISPLAY_POINTS", scene->options().fullFingerCoverage && fullStandard != arrayOnly
-                          && table->rowCount() == int(patchLayout(5).sites.size()) && arrays->count() == 26 && nativeResultant == chartValues()
+                          && table->rowCount() == int(patchLayout(5).sites.size()) && arrays->count() == ArrayCount && nativeResultant == chartValues()
                           && QSettings().value("tactileGlove/display/gloveFullFingerCoverage").toBool());
                     fullStandard.save(path + ".glove-full-standard.png");
                     density->setCurrentIndex(0);
@@ -2388,7 +2437,6 @@ int runPortSmokeTests(SensorMainWindow &window,LanguageManager &language,const Q
             window.restoreState(dockState, 1);
         }
     }
-#endif
     auto *models=window.findChild<QComboBox *>("rvDepthModel");
     const QString visibleHostModel=QLatin1String(RvCameraView::DepthPro2Model);
     const QString visibleHostScheme=QLatin1String(RvSessionController::HostAssistImagingScheme);
@@ -2477,13 +2525,23 @@ int runPortSmokeTests(SensorMainWindow &window,LanguageManager &language,const Q
         out<<"RESULT "<<(pass?"PASS":"FAIL")<<Qt::endl;
         return pass?0:1;
     }
-    check("EXACT_IMAGING_SCHEMES",models&&models->count()==10&&models->itemData(0)==visibleHostScheme
+    check("EXACT_IMAGING_SCHEMES",models&&models->count()==19&&models->itemData(0)==visibleHostScheme
         &&models->itemData(1)==uniDepthG&&models->itemData(2)==uniDepthB
         &&models->itemData(3)==QLatin1String(RvSessionController::Native48ExtendedIntegrationScheme)
         &&models->itemData(4)==QLatin1String(RvSessionController::Native48HighAccuracy1200KScheme)
         &&models->itemData(5)=="board_native_tof8"&&models->itemData(6)=="board_native_tof8_high_accuracy"
         &&models->itemData(7)=="board_native_tof16"&&models->itemData(8)=="board_native_tof16_high_accuracy"
-        &&models->itemData(9)==QLatin1String(RvSessionController::BenefitScheme));
+        &&models->itemData(9)==QLatin1String(RvSessionController::BenefitScheme)
+        &&models->itemData(10)=="host_fusion640_s_1m"&&models->itemText(10)==QStringLiteral("Fusion640 Small · 0.05–1 m")
+        &&models->itemData(11)=="host_fusion640_s_3m"&&models->itemText(11)==QStringLiteral("Fusion640 Small · 0.05–3 m")
+        &&models->itemData(12)=="host_fusion640_m_1m"&&models->itemText(12)==QStringLiteral("Fusion640 Medium · 0.05–1 m")
+        &&models->itemData(13)=="host_fusion640_m_3m"&&models->itemText(13)==QStringLiteral("Fusion640 Medium · 0.05–3 m")
+        &&models->itemData(14)=="host_fusion640_l_1m"&&models->itemText(14)==QStringLiteral("Fusion640 Large · 0.05–1 m")
+        &&models->itemData(15)=="host_fusion640_l_3m"&&models->itemText(15)==QStringLiteral("Fusion640 Large · 0.05–3 m")
+        &&models->itemData(16)=="host_uni16_uplus_3m"&&models->itemText(16)==QStringLiteral("UniDepth U+ · 0.05–3 m")
+        &&models->itemData(17)=="host_uni16_h_3m"&&models->itemText(17)==QStringLiteral("UniDepth H · 0.05–3 m")
+        &&models->itemData(18)=="host_depthor_16_3m"&&models->itemText(18)==QStringLiteral("DEPTHOR · 0.05–3 m")
+        &&models->maxVisibleItems()>=models->count());
     check("OTHER_IMAGING_SCHEMES_ABSENT",models
         &&models->findData("host_unidepth_wide_576_fp16_tof16")==-1
         &&models->findData("board_litesr_near_full_host_contour_hd")==-1
@@ -3701,7 +3759,7 @@ int runPortSmokeTests(SensorMainWindow &window,LanguageManager &language,const Q
     check("ABOUT_BRANDING",aboutDialog && aboutDialog->windowTitle()==QStringLiteral("关于")
         && aboutName && aboutVersion && aboutLogo && !window.windowIcon().isNull());
     if(aboutDialog)aboutDialog->reject();
-    check("CHINESE_IMAGING_SCHEMES",models&&models->count()==10&&models->itemText(9)==QStringLiteral("双距离 Benefit（预览）")&&models->itemText(0)==QStringLiteral("上位机辅助推理")
+    check("CHINESE_IMAGING_SCHEMES",models&&models->count()==19&&models->itemText(9)==QStringLiteral("双距离 Benefit（预览）")&&models->itemText(0)==QStringLiteral("上位机辅助推理")
         &&models->itemText(1)==QStringLiteral("上位机辅助推理G")&&models->itemText(2)==QStringLiteral("上位机辅助推理B")
         &&models->itemText(3)==QStringLiteral("板端推理")&&models->itemText(4)==QStringLiteral("板端推理高精度")
         &&models->itemText(5)==QStringLiteral("原生 ToF 8×8 普通")&&models->itemText(6)==QStringLiteral("原生 ToF 8×8 高精度")
@@ -4097,7 +4155,7 @@ int runPortSmokeTests(SensorMainWindow &window,LanguageManager &language,const Q
     language.setLanguage(LanguageManager::Language::English);settle(100);
     check("ENGLISH_WINDOW",window.windowTitle()==QStringLiteral("触想工作台（内测版）"));
     check("ENGLISH_ABOUT_MENU",about && about->text()=="About");
-    check("ENGLISH_IMAGING_SCHEMES",models&&models->count()==10&&models->itemText(9)=="Dual ToF Benefit (preview)"&&models->itemText(0)=="Host-assisted inference"
+    check("ENGLISH_IMAGING_SCHEMES",models&&models->count()==19&&models->itemText(9)=="Dual ToF Benefit (preview)"&&models->itemText(0)=="Host-assisted inference"
         &&models->itemText(1)=="Host-assisted inference G"&&models->itemText(2)=="Host-assisted inference B"
         &&models->itemText(3)=="Board inference"&&models->itemText(4)=="Board inference high accuracy"
         &&models->itemText(5)==QStringLiteral("8×8 ToF standard")&&models->itemText(6)==QStringLiteral("8×8 ToF high accuracy")

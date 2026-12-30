@@ -186,7 +186,7 @@ NativeProjectionSettings::NativeProjectionSettings(const QJsonObject &metadata)
         offset = {xy[0].toInt(view.outputWidth), xy[1].toInt(view.outputHeight)};
     }
     const auto model=metadata["assist_host_model"].toString();
-    const bool portrait = model == QLatin1String(RvCameraView::DepthPro2Model)
+    const bool portrait = Fusion640::find(model) || model == QLatin1String(RvCameraView::DepthPro2Model)
         || (RvCameraView::isUniDepth(model) && RvCameraView::isPortrait(metadata));
     valid = xy.size() == 2 && offset == boundedProjectionOffset(offset) && portrait;
 }

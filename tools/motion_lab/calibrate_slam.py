@@ -109,7 +109,8 @@ def fit_board(rec, seconds, columns, rows, square_mm):
     query, origin, info = clock(rec, video, {})
     if "reason" in info:
         return dict(accepted=False, reason=info["reason"], alignment=info, total_frames=len(video)), None
-    t, w, a, spans = rec.imu(seconds, origin_ns=origin)
+    # The exported rig bias is defined on the raw accelerometer axes.
+    t, w, a, spans = rec.imu(seconds, origin_ns=origin, correct_accel=False)
     views = []
     for i, event in enumerate(video):
         gray = cv.cvtColor(rec.rgb(event), cv.COLOR_BGR2GRAY)

@@ -107,6 +107,9 @@ DepthMapWidget::DepthMapWidget(QWidget *parent)
     m_rvModel->setObjectName("rvDepthModel");
     for (const auto &scheme : AppEdition::imagingSchemes())
         m_rvModel->addItem(QString(), scheme);
+#ifndef DCTS_CUSTOMER_BUILD
+    m_rvModel->setMaxVisibleItems(m_rvModel->count());
+#endif
     m_rvModel->setMinimumWidth(0);
     m_rvModel->setSizeAdjustPolicy(QComboBox::AdjustToContents);
     m_rvModel->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Preferred);
@@ -351,6 +354,13 @@ QWidget *DepthMapWidget::createProjectionControls()
     auto *row = new QHBoxLayout(group);
     row->setContentsMargins(0, 0, 0, 0);
     row->setSpacing(ImagePresentation::Spacing);
+    m_fusionUnit = new QCheckBox(group);
+    m_fusionUnit->setObjectName("fusion640UnitAlignment");
+    row->addWidget(m_fusionUnit);
+    connect(m_fusionUnit,&QCheckBox::toggled,this,[this](bool enabled) {
+        if (m_session) m_session->setFusionUnitEnabled(enabled);
+        syncProjectionOffset();
+    });
     m_projectionOffsetLabel = new QLabel(group);
     m_projectionOffsetLabel->setObjectName("tofProjectionOffset");
     row->addWidget(m_projectionOffsetLabel);
@@ -380,6 +390,10 @@ void DepthMapWidget::syncProjectionOffset()
 {
     if (!m_projectionControls) return;
     const auto offset = m_session ? m_session->tofProjectionOffset() : QPoint{};
+    const QSignalBlocker block(m_fusionUnit);
+    const bool available=m_session && m_session->fusion640Selected() && m_session->fusionUnitAvailable();
+    m_fusionUnit->setVisible(available);
+    m_fusionUnit->setChecked(available && m_session->fusionUnitEnabled());
     if (m_session && m_session->benefitSelected()) {
         m_projectionOffsetLabel->setText(tr("Fixed calibration"));
         return;
@@ -459,6 +473,8 @@ void DepthMapWidget::retranslateUi()
     m_applyColorRange->setText(tr("Apply"));
     m_saveButton->setText(tr("Save depth map"));
     if (m_recordButton) {
+        m_fusionUnit->setText(tr("Unit alignment"));
+        m_fusionUnit->setToolTip(tr("Apply this camera’s measured offset and shared RGB crop. Disable for the SDK reference. Reset the manual offset separately."));
         m_projectionControls->setToolTip(tr("Move by one grid pixel, or five with Shift. Δx and Δy use the unrotated 480×640 grid. The depth map and point cloud use this alignment."));
         for (const auto &direction : ProjectionDirections)
             m_projectionControls->findChild<QToolButton *>(QLatin1String(direction.name))->setAccessibleName(tr(direction.description));
@@ -489,6 +505,11 @@ void DepthMapWidget::retranslateUi()
     label(RvSessionController::GlobalRgbImagingScheme,tr("Host-assisted inference G"));
     label(RvSessionController::ReuseLatestTofImagingScheme,tr("Host-assisted inference B"));
     label(RvSessionController::BenefitScheme,tr("Dual ToF Benefit (preview)"));
+#ifndef DCTS_CUSTOMER_BUILD
+    for (const auto &p:Fusion640::Profiles)
+        label(p.id,p.depthor()?QStringLiteral("DEPTHOR · 0.05–3 m"):QStringLiteral("%1 %2 · 0.05–%3 m").arg(p.prior?QStringLiteral("UniDepth"):QStringLiteral("Fusion640"),
+            QLatin1String(p.engine->name)).arg(p.limit));
+#endif
     label(RvSessionController::Native48ExtendedIntegrationScheme,tr("Board inference"));
     label(RvSessionController::Native48HighAccuracy1200KScheme,tr("Board inference high accuracy"));
     for (const auto &preset : RvDtofCandidates::SensorDepthPresets)
@@ -640,7 +661,7 @@ void DepthMapWidget::setSessionController(RvSessionController *controller)
         connect(m_session,&RvSessionController::assistStateChanged,this,&DepthMapWidget::syncSessionControls);
         connect(m_session, &RvSessionController::tofProjectionOffsetChanged, this, [this] {
             m_assistSnapshot = {};
-            if (m_session->monocularDisplay() || m_session->userStopped())
+            if (m_session->monocularDisplay() || m_session->userStopped() || m_session->fusion640Selected())
                 m_assistCanvas->clear(tr("Waiting for the next aligned frame..."));
             syncProjectionOffset();
             updateRvPresentation();
@@ -693,14 +714,15 @@ void DepthMapWidget::syncSessionControls()
     const bool assisting=m_session&&m_session->hostHdAssist()&&m_session->assistDepthEnabled();
     if (m_benefitStatus) {
         const bool preview = m_session && m_session->benefitSelected();
-        m_benefitStatus->setVisible(preview);
-        if (preview) m_benefitStatus->setText(m_session->assistDepthInfoText());
+        const bool status=preview || (assisting && m_session->fusion640Selected());
+        m_benefitStatus->setVisible(status);
+        if (status) m_benefitStatus->setText(m_session->assistDepthInfoText());
         if (preview && m_pairedRgbButton->isChecked()) m_pairedRgbButton->setChecked(false);
         if (preview && m_tofPointsButton->isChecked()) m_tofPointsButton->setChecked(false);
     }
     const bool monocular=m_session&&m_session->monocularDisplay();
     if (m_monocularButton) {
-        m_monocularButton->setVisible(assisting);
+        m_monocularButton->setVisible(assisting && !m_session->fusion640Selected());
         if(monocular!=m_monocularButton->isChecked()){
             const QSignalBlocker block(m_monocularButton);
             m_monocularButton->setChecked(monocular);
@@ -750,7 +772,16 @@ void DepthMapWidget::syncSessionControls()
                 const auto error=m_session?m_session->hostInferencePreflightError(id):QString();
                 items->item(i)->setEnabled(offerAssist&&error.isEmpty());
                 QString description = tr("Depth Pro 2-S uses 480×640 RGB and the latest eligible ToF measurement.");
-                if (id == QLatin1String(RvSessionController::GlobalRgbImagingScheme))
+                if (const auto *p=Fusion640::find(id)) {
+                    if (p->depthor())
+                        description=tr("DEPTHOR · PyTorch FP32 · RGB + 16×16 ToF → 480×640 camera Z. Depth between samples is predicted.");
+                    else if (p->prior)
+                        description=tr("RTX 3080 Ti · %1 + 16×16 ToF → 480×640 camera Z. May predict beyond local ToF support.")
+                            .arg(p->large ? QStringLiteral("UniDepthV2 + Fusion640 Large") : QStringLiteral("UniDepthV2"));
+                    else description=tr("RTX 3080 Ti · FP32 · %1×%2 ToF + RGB → 480×640 camera Z. Missing depth remains invalid.")
+                        .arg(p->columns()).arg(p->rows());
+                }
+                else if (id == QLatin1String(RvSessionController::GlobalRgbImagingScheme))
                     description = tr("UniDepth V2 uses each eligible ToF measurement once.");
                 else if (id == QLatin1String(RvSessionController::ReuseLatestTofImagingScheme))
                     description = tr("UniDepth V2 reuses the latest eligible ToF measurement.");
@@ -818,12 +849,15 @@ void DepthMapWidget::updateRvPresentation()
         const bool hasFreshRgb=diagnosticsReady&&!m_assistSnapshot.metresFloat32LE.isEmpty()&&m_assistCanvas->hasPairedRgb();
         const bool viewingRgb=m_pairedRgbButton->isChecked();
         m_diagnosticsRow->setVisible(assisting);
+        const bool fusion=assisting && m_session->fusion640Selected();
         m_projectionControls->setEnabled(diagnosticsReady && !m_session->retainingRecoveryDisplay());
+        m_recordButton->setVisible(!fusion);
+        m_openRecording->setVisible(!fusion);
         m_recordStatus->setVisible(assisting&&!m_recordStatus->text().isEmpty());
         m_pairedRgbButton->setEnabled(hasFreshRgb||(assisting&&viewingRgb));
         m_tofPointsButton->setEnabled(hasFreshRgb&&!viewingRgb);
-        m_recordButton->setEnabled(hasFreshRgb&&!m_recorder&&!m_session->retainingRecoveryDisplay());
-        m_monocularButton->setEnabled(m_depthTabs->currentIndex()==1&&!m_switchUiActive&&!viewingRgb
+        m_recordButton->setEnabled(!fusion&&hasFreshRgb&&!m_recorder&&!m_session->retainingRecoveryDisplay());
+        m_monocularButton->setEnabled(!fusion&&m_depthTabs->currentIndex()==1&&!m_switchUiActive&&!viewingRgb
             &&(m_monocularButton->isChecked()||!m_assistSnapshot.metresFloat32LE.isEmpty()));
     }
     m_saveCamera->setEnabled(!m_session||m_session->hostHdAssist()

@@ -7,6 +7,7 @@
 #include "RvHdVideoStream.h"
 #include <QSettings>
 #include <cmath>
+#include <cstring>
 #include <limits>
 
 namespace {
@@ -90,7 +91,9 @@ void RvSessionController::initializeDepthSdk()
         }
     }
     m_sdk = new DepthSdkClient(m_deviceStorePath, this);
-    if (const auto mode = RvDtofCandidates::sdkMode(m_dtofMode)) m_sdk->setMode(mode, hostHdAssist());
+    // The SDK's host-assisted flag suppresses SYN1 for legacy models only.
+    if (const auto mode = RvDtofCandidates::sdkMode(m_dtofMode))
+        m_sdk->setMode(mode, hostHdAssist() && !fusion640Selected());
     connect(m_sdk, &DepthSdkClient::deviceChanged, this, &RvSessionController::loadSdkDevice);
     connect(m_sdk, &DepthSdkClient::stateChanged, this, &RvSessionController::updateSdkState);
     connect(m_sdk, &DepthSdkClient::depthFrameReady, this, &RvSessionController::acceptSdkDepth);
@@ -231,10 +234,14 @@ void RvSessionController::acceptSdkDepth(const QByteArray &depth, QJsonObject me
     if (metadata["protocol"]=="SYN1") {
         const auto *motion=m_sdk->motion();
         const auto &packet=motion->depth();
-        if (hostHdAssist() || !m_sdk->activeSyncHz() || packet.syncRgbHz!=m_sdk->activeSyncHz()
+        if ((hostHdAssist() && !fusion640Selected()) || !m_sdk->activeSyncHz() || packet.syncRgbHz!=m_sdk->activeSyncHz()
             || packet.sessionEpoch!=m_sdkEpoch || packet.generation!=generation || packet.radial!=depth
             || packet.sync!=metadata["sync"].toObject() || !packet.pairedWith(motion->pairedVideo())) return;
         setProperty("rvRawTofSequence", metadata["tof_sequence"].toVariant());
+        if (fusion640Selected()) {
+            acceptFusionSync(metadata);
+            return;
+        }
     } else {
         const auto boot = metadata["boot_id"].toString();
         // Only the local host fusion path requires a board boot receipt.
@@ -262,6 +269,82 @@ void RvSessionController::acceptSdkDepth(const QByteArray &depth, QJsonObject me
     if (!m_userStopped && epoch == m_presentationEpoch) emit depthSnapshotReady(depth, metadata, {});
 }
 
+// SYN1 groups have two board-clock timestamps. Consume the owned RGB paired
+// with this exact ToF frame. A 30 Hz intermediate frame is for video only.
+void RvSessionController::acceptFusionSync(QJsonObject metadata)
+{
+    if (!fusion640Selected() || !hostHdAssist() || !assistDepthEnabled()) return;
+    const auto *motion=m_sdk->motion();
+    const auto caps=motion->deviceCapabilities();
+    if (!caps.size || caps.tof_mount_degrees!=CXWL_TOF_MOUNT_90
+        || metadata["tof_index"]!=0 || metadata["tof_mount_degrees"]!=90) {
+        if (caps.size && m_assistInfo!=tr("Fusion640 needs a verified 90° ToF mount.")) {
+            m_assistInfo=tr("Fusion640 needs a verified 90° ToF mount.");
+            emit assistStateChanged();
+        }
+        return;
+    }
+    const auto &d=motion->depth(), &color=motion->pairedVideo();
+    const auto samples=DepthSdkFrames::synchronizedSamples(metadata,d,color);
+    if (samples.isEmpty() || d.xyz.size()!=3*samples.size() || d.sync["warning"]!=0
+        || d.mode!=RvDtofCandidates::sdkMode(m_dtofMode) || color.rgb.size()!=QSize(2304,1296)
+        || d.sessionEpoch!=m_sdkEpoch || d.generation!=m_sdkGeneration) return;
+    QVector<RvTofFrame::SensorPoint> xyz(samples.size()/4);
+    static_assert(sizeof(RvTofFrame::SensorPoint)==12);
+    std::memcpy(xyz.data(),d.xyz.constData(),size_t(d.xyz.size()));
+    const auto now=RvHdVideoStream::nowNs();
+    if (d.arrivalNs>now || color.arrivalNs>now || now-std::min(d.arrivalNs,color.arrivalNs)>1000000000) return;
+    const auto epoch=m_presentationEpoch;
+    // Keep the sync receipt. SYN1 does not publish a legacy boot_id or
+    // transport-delay estimate. Host age here measures time since delivery.
+    metadata["source_protocol"]="SYN1";
+    metadata["source_transport"]="cxwl_depth_sdk";
+    metadata["device_transport"]="cx2_usb";
+    metadata["source_rgb_width"]=color.rgb.width();
+    metadata["source_rgb_height"]=color.rgb.height();
+    metadata["rgb_width"]=Fusion640::Width;
+    metadata["rgb_height"]=Fusion640::Height;
+    metadata["model"]="Native";
+    metadata["width"]=0;
+    metadata["height"]=0;
+    metadata["work_mode"]="rgb_tof";
+    metadata["dtof_present"]=true;
+    metadata["assist_experiment"]=assistExperiment();
+    metadata["generation"]=qint64(epoch);
+    metadata["generation_source"]="host_presentation_epoch";
+    metadata["source_candidate_mode"]=m_dtofMode;
+    metadata["frame_id"]=qint64(color.sequence);
+    metadata["video_decoder_sequence"]=qint64(color.sequence);
+    metadata["host_decoded_monotonic_ns"]=color.arrivalNs;
+    metadata["frame_age_origin"]="sdk_callback_arrival";
+    metadata["rectify_map_sha256"]=Fusion640::Map;
+    metadata["assist_camera_profile"]="fusion640";
+    metadata["assist_tof_fov_correction"]=RvCalibration::Fov;
+    metadata["tof_mount_source"]=int(caps.mount_source);
+    metadata["fusion_calibration_sha256"]=Fusion640::Calibration;
+    metadata["camera_coordinate_frame"]="sdk_rgb_rectified_right_down_forward";
+    metadata["rgb_readout_reflection"]=true;
+    metadata["dtof_width"]=d.grid.width();
+    metadata["dtof_height"]=d.grid.height();
+    metadata["dtof_bytes"]=int(samples.size());
+    metadata["dtof_format"]="range_uq2_u16le_snr_u8_valid_u8";
+    metadata["dtof_range_unit"]="0.25_mm";
+    metadata["dtof_source"]="tmf8829_ipc_first_peak";
+    metadata["dtof_coordinate"]="sensor_radial_native";
+    metadata["native_range_source"]="sdk_radial_f32_and_quality";
+    metadata["tof_warning_flags"]=d.sync["warning"];
+    metadata["rgb_timestamp_ns"]=qint64(color.sourceNs);
+    metadata["pair_delta_ms"]=(qint64(d.sourceNs)-qint64(color.sourceNs))/1e6;
+    metadata["pair_clock_uncertainty_ms"]=d.sync["bound_ns"].toDouble()/1e6;
+    metadata["pair_clock_source"]=Fusion640::SyncClock;
+    metadata["pairing_policy"]=Fusion640::SyncPolicy;
+    metadata["measurement_age_at_pair_ms"]=(now-d.arrivalNs)/1e6;
+    if (!Fusion640::synchronizedPair(metadata)) return;
+    m_currentMetadata=metadata;
+    setProperty("rvFrameId",qulonglong(color.sequence));
+    prepareHostHdFrame(color.rgb,metadata,epoch,samples,xyz);
+}
+
 void RvSessionController::acceptSdkVideo(const QImage &image, quint64 sequence, qint64 decodedNs,
                                         quint64 epoch, const QString &generation)
 {
@@ -277,6 +360,7 @@ void RvSessionController::acceptSdkVideo(const QImage &image, quint64 sequence, 
         || !assistDepthEnabled() || m_sdkBoot.isEmpty() || decodedNs <= 0) return;
 
     const auto model = assistHostModel();
+    const auto *fusion = Fusion640::find(model);
     const auto &view = RvCameraView::profile(model);
     QJsonObject source{{"source_protocol", "HDA1"}, {"source_transport", "cxwl_depth_sdk"},
         {"sdk_version", CXWL_DEPTH_VERSION}, {"device_transport", "cx2_usb"},
@@ -293,7 +377,30 @@ void RvSessionController::acceptSdkVideo(const QImage &image, quint64 sequence, 
         {"assist_tof_fov_correction", RvCalibration::Fov}};
 
     const auto pair = selectSdkPair(m_hdNativeFrames, decodedNs, RvHdVideoStream::nowNs(),
-                                    assistExperiment() == "B", m_assist->lastPairedTofSequence());
+                                    fusion || assistExperiment() == "B", m_assist->lastPairedTofSequence());
+    if (fusion) {
+        const auto caps=m_sdk->motion()->deviceCapabilities();
+        if (!caps.size || caps.tof_mount_degrees!=CXWL_TOF_MOUNT_90) {
+            if (caps.size && m_assistInfo!=tr("Fusion640 needs a verified 90° ToF mount.")) {
+                m_assistInfo=tr("Fusion640 needs a verified 90° ToF mount.");
+                emit assistStateChanged();
+            }
+            return;
+        }
+        if (!pair.tof || pair.tof->sensorXyz.size()!=pair.tof->sampleCount()
+            || pair.tof->metadata["source_generation"]!=generation
+            || pair.tof->metadata["sdk_session_epoch"]!=qint64(epoch)
+            || pair.tof->metadata["boot_id"]!=m_sdkBoot) return;
+        source["tof_mount_degrees"]=caps.tof_mount_degrees;
+        source["tof_mount_source"]=int(caps.mount_source);
+        source["fusion_calibration_sha256"]=Fusion640::Calibration;
+        source["assist_camera_profile"]="fusion640";
+        source["camera_coordinate_frame"]="sdk_rgb_rectified_right_down_forward";
+        source["rgb_readout_reflection"]=true;
+        source["sdk_session_epoch"]=qint64(epoch);
+        for (const auto *key:{"sensor_mode","sdk_mode","tof_frame_status","native_order","sensor_fov_correction"})
+            source[key]=pair.tof->metadata.value(key);
+    }
     QByteArray samples;
     if (pair.tof && pair.tof->metadata["tof_timestamp_ns"].toInteger() > pair.deltaNs) {
         const auto &measurement = pair.tof->metadata;
@@ -312,5 +419,6 @@ void RvSessionController::acceptSdkVideo(const QImage &image, quint64 sequence, 
     }
     m_currentMetadata = source;
     setProperty("rvFrameId", sequence);
-    prepareHostHdFrame(image, source, presentation, samples);
+    if (fusion && samples.isEmpty()) return;
+    prepareHostHdFrame(image, source, presentation, samples, fusion ? pair.tof->sensorXyz : QVector<RvTofFrame::SensorPoint>{});
 }

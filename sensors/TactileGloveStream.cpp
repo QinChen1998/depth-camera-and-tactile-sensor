@@ -13,7 +13,7 @@ WireFrame mapFrame(const CxgFrame &snapshot)
     WireFrame frame;
     frame.seq = snapshot.frame_seq;
     frame.publishedUs = snapshot.published_us;
-    for (int pos = 0; pos < GloveRegions; ++pos) {
+    for (int pos = 0; pos < RegionsPerHand; ++pos) {
         const auto &r = snapshot.regions[pos];
         auto &dst = frame.positions[SdkToRegion[pos]];
         dst.status = r.status;
@@ -59,7 +59,7 @@ bool GloveStream::fresh(int region, qint64 now) const
 
 void GloveStream::expire(qint64 now)
 {
-    for (int i = 0; i < GloveRegions; ++i) {
+    for (int i = 0; i < RegionsPerHand; ++i) {
         if (!fresh(i, now)) {
             regions[i].currentValid=false;
             if (!m_handTared && !regions[i].recordedZero) regions[i].zero.reset();
@@ -87,7 +87,7 @@ bool GloveStream::accept(const CxgFrame &snapshot, qint64 now)
     const auto frame = mapFrame(snapshot);
     if (arrivalUs >= 0) {
         const quint32 step = frame.seq - frameSeq; // Unsigned arithmetic includes natural wrap.
-        const bool changedWiring = (palms[0].status == CXG_RESERVED) !=
+        const bool changedWiring = (regions[ThumbPalm].last.status == CXG_RESERVED) !=
                                    (snapshot.regions[CXG_PALM_THUMB].status == CXG_RESERVED);
         const bool restart = (changedWiring && (frame.publishedUs > publishedUs || !available(now))) ||
                              (frame.publishedUs > publishedUs && frame.seq <= frameSeq &&
@@ -95,8 +95,6 @@ bool GloveStream::accept(const CxgFrame &snapshot, qint64 now)
         if (changedWiring && !restart) { ++unordered; return false; }
         if (restart) {
             regions = {};
-            palms = {};
-            palmUpdateUs = {};
             m_handTared = false;
             health.reset();
             m_samples.reset();
@@ -116,17 +114,11 @@ bool GloveStream::accept(const CxgFrame &snapshot, qint64 now)
         expire(now);
     }
     health.observe(snapshot);
-    for (size_t i = 0; i < palms.size(); ++i) {
-        const auto &next = snapshot.regions[i ? CXG_PALM_LITTLE : CXG_PALM_THUMB];
-        if (!packets || next.sample_seq != palms[i].sample_seq || palms[i].status != CXG_VALID)
-            palmUpdateUs[i] = frame.publishedUs;
-        palms[i] = next;
-    }
     ++packets;
     frameSeq = frame.seq;
     publishedUs = frame.publishedUs;
     arrivalUs = now;
-    for (int pos = 0; pos < GloveRegions; ++pos) {
+    for (int pos = 0; pos < RegionsPerHand; ++pos) {
         const int i = SdkToRegion[pos];
         auto &state = regions[i];
         const auto &v = frame.positions[i];
@@ -192,9 +184,9 @@ quint64 PositionState::intervalPercentile(double q) const
     return sorted[n];
 }
 
-void GloveStream::restoreZero(const std::array<std::optional<ArrayReadings>, GloveRegions> &zero, bool wholeHand)
+void GloveStream::restoreZero(const std::array<std::optional<ArrayReadings>, RegionsPerHand> &zero, bool wholeHand)
 {
-    for (int i = 0; i < GloveRegions; ++i) {
+    for (int i = 0; i < RegionsPerHand; ++i) {
         regions[i].zero = zero[i];
         regions[i].recordedZero = bool(zero[i]);
     }
@@ -226,17 +218,21 @@ void PositionState::setZero()
 
 bool GloveStream::canTareHand(qint64 now) const
 {
-    return spanUs(now).has_value() && (!m_handTared || std::any_of(regions.cbegin(), regions.cend(), [](const auto &p) {
-        return !p.zero || p.recordedZero || p.zeroSeq != p.last.seq;
-    }));
+    if (!spanUs(now)) return false;
+    for (int i = 0; i < RegionsPerHand; ++i)
+        if (canTare(i, now)) return true;
+    return !m_handTared;
 }
 
 bool GloveStream::tareHand(qint64 now)
 {
     if (!canTareHand(now))
         return false;
-    for (auto &position : regions)
-        position.setZero();
+    // All fingers are mandatory. Only take a palm baseline from a fresh reading.
+    for (int i = 0; i < RegionsPerHand; ++i) {
+        if (fresh(i, now)) regions[i].setZero();
+        else regions[i].zero.reset();
+    }
     m_handTared = true;
     return true;
 }
@@ -271,7 +267,7 @@ std::optional<std::array<size_t, 2>> GloveStream::pairedSamples(int first, int s
 std::optional<quint64> GloveStream::spanUs(qint64 now) const
 {
     quint64 oldest = publishedUs, newest = 0;
-    for (int i = 0; i < GloveRegions; ++i) {
+    for (int i = 0; i < FingerRegions; ++i) {
         if (!fresh(i, now))
             return {};
         oldest = std::min(oldest, regions[i].lastUpdateUs);

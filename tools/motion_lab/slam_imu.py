@@ -181,7 +181,9 @@ def integrate(rec, frames, origin, cfg, seconds=None, gray_at=None, bias_correct
     if clock_rejection:
         out.info.update(reason=clock_rejection, covered_rgb=0)
         return out
-    t, gyro, acc, spans = rec.imu(seconds, origin_ns=origin)
+    # An explicitly supplied rig bias is expressed on the raw chip axes.
+    kwargs = {"correct_accel": False} if "accel_bias_m_s2" in cfg else {}
+    t, gyro, acc, spans = rec.imu(seconds, origin_ns=origin, **kwargs)
     mount = rotation(cfg["camera_from_imu_wxyz"]) if cfg else rec.mount
     lever = np.asarray(cfg.get("imu_in_camera_m", [0.]*3))
     out.info.update(valid_samples=len(t), mount="rig" if cfg else "recorded" if mount is not None else "missing",
@@ -194,6 +196,8 @@ def integrate(rec, frames, origin, cfg, seconds=None, gray_at=None, bias_correct
         bias, source = np.array(cfg["gyro_bias_rad_s"]), "rig"
     elif seed and rec.mount is not None:
         bias, source = rec.mount.T @ np.array(seed["gyro_bias_rad_s"]), "recorded"
+    elif rec.meta.get("imu_correction"):
+        bias, source = np.array(rec.meta["imu_correction"]["gyro_bias_rad_s"]), "multi_position"
     elif initial_camera_bias is not None:
         bias, source = mount.T @ initial_camera_bias, "visual_motion_candidate"
     elif gray_at is not None:

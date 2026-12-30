@@ -11,7 +11,7 @@ namespace tactileGlove {
 struct RecordingContext {
     bool rightHand = false;
     InstallationMap mapping;
-    std::array<std::optional<ArrayReadings>, GloveRegions> zero;
+    std::array<std::optional<ArrayReadings>, RegionsPerHand> zero;
     bool wholeHandZero = false;
     QString source;
     quint64 missingPublishedFrames = 0;

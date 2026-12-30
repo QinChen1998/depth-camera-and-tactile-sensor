@@ -272,7 +272,7 @@ RvPointCloudWidget::RvPointCloudWidget(RvSessionController *session, QWidget *pa
     connect(m_session, &RvSessionController::assistDepthSnapshotReady, this, &RvPointCloudWidget::acceptAssistedDepth);
     connect(m_session, &RvSessionController::assistDepthStreamCleared, this, &RvPointCloudWidget::clearAssistedDepth);
     connect(m_session, &RvSessionController::tofProjectionOffsetChanged, this, [this] {
-        if (m_session->monocularDisplay() || m_session->userStopped())
+        if (m_session->monocularDisplay() || m_session->userStopped() || m_session->fusion640Selected())
             clearAssistedDepth();
     });
     connect(m_session, &RvSessionController::monocularDisplayChanged, this, [this] {
@@ -498,7 +498,7 @@ void RvPointCloudWidget::acceptAssistedDepth(const QByteArray &depth, const QJso
     if (m_pause->isChecked() || !capturesAssistedDepth(*m_session))
         return;
     const auto model = m_session->assistHostModel();
-    const auto &camera = RvCameraView::outputProfile(model);
+    const auto camera = RvCameraView::forFrame(RvCameraView::outputProfile(model),metadata);
     if (metadata["assist_host_model"] != model || metadata["depth_unit"] != "camera-Z_m_float32"
         || !RvCameraView::validOutputGrid(metadata)
         || metadata["depth_K"].toArray() != RvCameraView::intrinsics(camera)
@@ -513,11 +513,13 @@ void RvPointCloudWidget::acceptAssistedDepth(const QByteArray &depth, const QJso
         return;
     const bool current = fit["dtof_corrected"] == true;
     const bool held = fit["fusion_mode"] == "held_scale" && fit["scale_reference_frame_id"].toInteger() > 0;
+    m_latestDepthWindow = camera.windowOrigin;
     m_latestDepth = current || held || RvCameraView::isBenefit(model) ? depth : QByteArray{};
     const auto rgbNs=metadata["rgb_timestamp_ns"].toInteger();
     const auto uncertainty=metadata["pair_clock_uncertainty_ms"].toDouble(-1);
     const bool paired=current && metadata["dtof_present"].toBool() && rgbNs>0 && uncertainty>=0
-        && uncertainty<=RvTofFrame::PairClockUncertaintyMs && metadata["pair_clock_source"]==RvTofFrame::SdkPairClock;
+        && uncertainty<=RvTofFrame::PairClockUncertaintyMs && (metadata["pair_clock_source"]==RvTofFrame::SdkPairClock
+            || (Fusion640::find(model) && Fusion640::synchronizedPair(metadata)));
     m_latestDepthTime=paired ? FrameTime{metadata["source_generation"].toString(),quint64(rgbNs)} : FrameTime{};
     m_latestMonocularDepth = RvDepthDiagnostic::monocularDepth(diagnostic, metadata);
     if (displayedDepth().isEmpty()) {
@@ -552,6 +554,7 @@ void RvPointCloudWidget::clearAssistedDepth()
     if (m_depthConverting)
         m_depthConversion.cancel();
     m_latestDepth.clear();
+    m_latestDepthWindow={};
     m_latestMonocularDepth.clear();
     m_depthDirty = false;
     m_hasDepthFrame = false;
@@ -719,7 +722,8 @@ void RvPointCloudWidget::startDepthConversion()
     m_conversionEpoch = m_depthEpoch;
     m_conversionTime = m_latestDepthTime;
     m_conversionStep = m_resolution ? m_resolution->currentData().toInt() : 1;
-    const auto camera = RvCameraView::outputProfile(m_session->assistHostModel());
+    auto camera = RvCameraView::outputProfile(m_session->assistHostModel());
+    camera.windowOrigin = m_latestDepthWindow;
     const double minimum = m_depthColorMinimum;
     const double maximum = m_depthColorMaximum;
     const bool dynamic = m_colorMode->currentIndex() == DynamicColor;

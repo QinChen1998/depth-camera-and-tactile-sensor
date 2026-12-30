@@ -50,6 +50,16 @@ QString applicationRoot() {
     return QCoreApplication::applicationDirPath();
 }
 QString rvAssistModelRoot(const QString &model){
+#ifndef DCTS_CUSTOMER_BUILD
+    if (const auto *profile=Fusion640::find(model)) {
+        if (profile->depthor()) {
+            const auto path=overrideValue("RV_DEPTHOR_ROOT");
+            return path.isEmpty()?QDir(applicationRoot()).filePath("DepthorRuntime"):path;
+        }
+        const auto path=overrideValue("RV_FUSION640_ROOT");
+        return path.isEmpty()?QDir(applicationRoot()).filePath("Fusion640Runtime"):path;
+    }
+#endif
     if (RvCameraView::isUniDepth(model)) {
         const auto path = overrideValue("RV_ASSIST_RGB672_VGA_FP16_ROOT");
         return path.isEmpty() ? QDir(applicationRoot()).filePath("UniDepthRuntimeRgb672VgaFP16RTX") : path;

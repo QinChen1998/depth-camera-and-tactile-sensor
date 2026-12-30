@@ -1,5 +1,6 @@
 #pragma once
 #include "RvCalibration.h"
+#include "Fusion640.h"
 #include <QtCore/QString>
 #include <QtCore/QJsonArray>
 #include <QtCore/QSize>
@@ -26,10 +27,10 @@ inline constexpr const char *DepthPro2TensorRt="10.16.1.11";
 inline constexpr const char *LegacyNative16Model="unidepth_rgb672_vga_fp16_tof16";
 inline bool isUniDepthNative48(const QString &model){return model==QLatin1String(UniDepthVgaNative48);}
 inline bool isUniDepthVga(const QString &model){return isUniDepthNative48(model);}
-inline int nativeColumns(const QString &){return 48;}
-inline int nativeRows(const QString &){return 32;}
+inline int nativeColumns(const QString &model){const auto *p=Fusion640::find(model);return p?p->columns():48;}
+inline int nativeRows(const QString &model){const auto *p=Fusion640::find(model);return p?p->rows():32;}
 inline int nativeCount(const QString &model){return nativeColumns(model)*nativeRows(model);}
-inline int captureMode(const QString &){return 24;}
+inline int captureMode(const QString &model){const auto *p=Fusion640::find(model);return p?p->mode():24;}
 struct Profile {double focal;const char *mapSha,*sourceSha,*graphSha,*name,*conversion;
     const char *weightsSha="93705cb3295dd7476b44911b8a55f5215bf74e8d5eccd27cecdb1b338270a648";
     const char *precision="fp16-mixed-trial",*modelName="UniDepthV2-Small",*graphFile="unidepthv2-small-rgb672-vga.onnx";
@@ -38,12 +39,13 @@ struct Profile {double focal;const char *mapSha,*sourceSha,*graphSha,*name,*conv
     double parityMeanLimit=.0025,parityMaxLimit=.01;
     bool provisional=true;
     int inputWidth=672,inputHeight=504,outputWidth=640,outputHeight=480;
+    QPoint windowOrigin{};
     QSize inputSize() const {return {inputWidth,inputHeight};}
     QSize outputSize() const {return {outputWidth,outputHeight};}
     constexpr int rgbBytes() const {return inputWidth*inputHeight*3;}
     constexpr int depthBytes() const {return outputWidth*outputHeight*4;}
-    double cx() const {return (outputWidth-1)*.5;}
-    double cy() const {return (outputHeight-1)*.5;}
+    double cx() const {return (outputWidth-1)*.5-windowOrigin.x();}
+    double cy() const {return (outputHeight-1)*.5-windowOrigin.y();}
 };
 inline constexpr Profile Rgb672VgaFp16{260.*480/324,
     RvCalibration::MapSha,
@@ -100,12 +102,29 @@ inline const DepthPro2Runtime *recordedDepthPro2Runtime(const QString &model){
 }
 inline bool isDepthPro2(const QString &model){return recordedDepthPro2Runtime(model)!=nullptr;}
 inline bool isUniDepth(const QString &model){return isUniDepthVga(model);}
-inline bool isHostDepth(const QString &model){return isBenefit(model)||isUniDepthVga(model)||isDepthPro2(model);}
+inline bool isHostDepth(const QString &model){return Fusion640::find(model)||isBenefit(model)||isUniDepthVga(model)||isDepthPro2(model);}
 inline bool isWide(const QString &model){return isUniDepthVga(model);}
 inline bool supportsNativeGrid(const QString &model,int columns,int rows){
     return isHostDepth(model)&&columns==nativeColumns(model)&&rows==nativeRows(model);
 }
+inline constexpr Profile FusionPortrait=[] {
+    auto p=DepthPro2Portrait;
+    p.focal=Fusion640::Focal;
+    p.inputWidth=p.networkWidth=p.outputWidth=Fusion640::Width;
+    p.inputHeight=p.networkHeight=p.outputHeight=Fusion640::Height;
+    p.mapSha=Fusion640::Map;
+    p.name="fusion640";
+    p.modelName="Fusion640";
+    p.networkProfile=Fusion640::Grid;
+    p.conversion="portrait-fp32";
+    p.precision="fp32";
+    p.provisional=true;
+    // Engine fingerprints vary by tier and are supplied by Fusion640::Profile.
+    p.graphFile=p.sourceSha=p.graphSha=p.weightsSha="";
+    return p;
+}();
 inline const Profile &profile(const QString &model){
+    if(Fusion640::find(model))return FusionPortrait;
     if(isBenefit(model))return BenefitCamera;
     const auto *runtime=recordedDepthPro2Runtime(model);
     return runtime?runtime->view:Rgb672VgaFp16;
@@ -116,12 +135,21 @@ inline constexpr char PortraitGrid[]="tof_portrait_crop_v1";
 inline constexpr int PortraitCropX=140,PortraitCropY=0,PortraitCropWidth=360,PortraitCropHeight=480;
 inline constexpr Profile Portrait=[] {auto p=Rgb672VgaFp16;p.focal*=4./3.;p.outputWidth=480;p.outputHeight=640;return p;}();
 inline const Profile &outputProfile(const QString &model){
+    if(Fusion640::find(model))return FusionPortrait;
     if(isBenefit(model))return BenefitCamera;
     const auto *runtime=recordedDepthPro2Runtime(model);
     return runtime?runtime->view:Portrait;
 }
+inline Profile forFrame(Profile view,const QJsonObject &metadata) {
+    if (Fusion640::find(metadata["assist_host_model"].toString())) {
+        view.windowOrigin=Fusion640::window(metadata);
+        view.mapSha=Fusion640::mapFor(view.windowOrigin);
+    }
+    return view;
+}
 inline bool isPortrait(const QJsonObject &metadata){return metadata["assist_output_grid"]==QLatin1String(PortraitGrid);}
 inline bool validOutputGrid(const QJsonObject &m){
+    if(const auto *p=Fusion640::find(m["assist_host_model"].toString()))return p->matchesResult(m);
     if(isBenefit(m["assist_host_model"].toString()))
         return m["assist_output_grid"]==QLatin1String(BenefitCamera.networkProfile)
             &&m["width"]==640&&m["height"]==480&&m["depth_stride"]==2560
@@ -142,6 +170,8 @@ inline QPointF inputPixel(QPointF output,const QSize &size){
     return {output.x()+16,output.y()+12};
 }
 inline QImage pairedImage(const QImage &input,const QJsonObject &metadata){
+    if(Fusion640::find(metadata["assist_host_model"].toString()))
+        return input.size()==FusionPortrait.inputSize()?input:QImage();
     if(const auto *runtime=recordedDepthPro2Runtime(metadata["assist_host_model"].toString()))
         return input.size()==runtime->view.inputSize()?input:QImage();
     return isPortrait(metadata)?input.copy(16+PortraitCropX,12+PortraitCropY,PortraitCropWidth,PortraitCropHeight)

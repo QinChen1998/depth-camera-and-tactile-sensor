@@ -1,5 +1,6 @@
 #pragma once
 
+#include "MotionCalibration.h"
 #include <DepthSdk.h>
 #include <QByteArray>
 #include <QImage>
@@ -41,6 +42,10 @@ struct Packet {
     qsizetype memoryCost() const;
 };
 
+// Display choice shared by the level and the spatial cloud. The measured
+// pose, camera model, RGB projection and recorded optical axes stay physical.
+enum class LevelReference { UsbUp, Landscape };
+
 struct Pose {
     QQuaternion orientation; // optical axes (right, down, forward) to a gravity-aligned frame
     QVector3D acceleration, angularRate, rawGravity;
@@ -49,6 +54,8 @@ struct Pose {
     double roll() const;
     double pitch() const;
     double heading() const;
+    QVector3D levelUp(LevelReference reference) const;
+    QQuaternion cloudLevelRotation(LevelReference reference) const;
     QQuaternion levelRotation() const;
 };
 
@@ -56,6 +63,8 @@ struct Pose {
 // Inputs are raw specific force on the chip axes, not gravity-compensated data.
 std::optional<QQuaternion> solveMount(QVector3D forwardPose, QVector3D upwardPose);
 bool validRotation(const QQuaternion &q);
+bool validImuTime(const CxwlDepthImuSample &sample);
+bool rawImuLimit(const CxwlDepthImuSample &sample);
 
 struct AttitudeSeed {
     QQuaternion orientation;
@@ -70,7 +79,7 @@ public:
     void reset();
     // Invalidate the current solution, retaining diagnostics for this capture.
     void loseContinuity();
-    void setMount(QQuaternion sensorToOptical);
+    void setMount(QQuaternion sensorToOptical, std::optional<ImuCorrection> correction={});
     AttitudeSeed snapshot() const;
     void restore(const AttitudeSeed &seed);
     void zeroHeading();
@@ -87,6 +96,7 @@ private:
     void clearRest();
     bool updateRest(const QVector3D &rawAccel, const QVector3D &gyro, double dt);
     QQuaternion m_mount;
+    std::optional<ImuCorrection> m_correction;
     QVector3D m_bias, m_restGyro, m_restAccel;
     Pose m_pose;
     std::deque<Pose> m_history;
@@ -94,6 +104,7 @@ private:
     quint64 m_isolatedTicks = 0;
     quint32 m_lastEpoch = 0, m_lastTick = 0;
     bool m_pendingTick = false;
+    bool m_tiltReady = false;
     float m_gyroVariance = 0, m_accelVariance = 0;
     double m_quietSeconds = 0;
     int m_quietCount = 0;

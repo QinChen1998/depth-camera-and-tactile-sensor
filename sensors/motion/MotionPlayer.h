@@ -29,6 +29,9 @@ public:
     bool seeking() const { return m_seekTimer.isActive(); }
     QString sourceFile() const { return m_file; }
     const Reader *recording() const { return m_reader.get(); }
+    QImage previewFrame() const {
+        return m_reader && !seeking() && m_session->rgbFresh()?m_session->video().rgb:QImage();
+    }
     QByteArray sessionHash() const { return m_reader ? m_reader->sessionHash() : QByteArray{}; }
     void pause(bool paused);
     bool paused() const { return !m_timer.isActive(); }

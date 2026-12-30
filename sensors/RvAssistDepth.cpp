@@ -1,6 +1,8 @@
 #include "RvAssistDepth.h"
 #include "../AppEdition.h"
 #include "RvCameraView.h"
+#include "Fusion640Geometry.h"
+#include <QCryptographicHash>
 #include "RvDepthDiagnostic.h"
 #include "RvInferenceRuntime.h"
 #include "../RuntimeDiscovery.h"
@@ -33,6 +35,38 @@ constexpr int HostWorkerLoadTimeoutMs = 90000;
 constexpr int FrameLifetimeMs = 1000;
 constexpr int InferenceTimeoutMs = 1500;
 
+#ifndef DCTS_CUSTOMER_BUILD
+QString depthorWorker()
+{
+    return QDir(RuntimeDiscovery::applicationRoot()).filePath("tools/depthor/worker.py");
+}
+
+// An explicit development runtime, never a fallback for other models.
+QString depthorPython(const QDir &dir,const Fusion640::Profile &profile,bool verifyWorker)
+{
+    QFile file(dir.filePath("runtime.json"));
+    if (!file.open(QIODevice::ReadOnly) || file.size()>65536) return {};
+    const auto config=QJsonDocument::fromJson(file.readAll()).object();
+    const QFileInfo python(config["python"].toString());
+    if (!python.isAbsolute() || !python.isFile() || python.fileName().compare("python.exe",Qt::CaseInsensitive)
+        || config["schema"]!=1 || config["identity"].toObject()!=profile.identity()
+        || config["backend"]!=profile.backend() || config["worker_sha256"].toString().size()!=64)
+        return {};
+    for (const auto &path:{depthorWorker(),config["weights"].toString(),config["backbone"].toString(),
+                          QDir(config["source"].toString()).filePath("src/models/depthor.py")}) {
+        const QFileInfo info(path);
+        if (!info.isAbsolute() || !info.isFile() || !info.isReadable() || !info.size()) return {};
+    }
+    if (verifyWorker) {
+        QFile worker(depthorWorker());
+        if (!worker.open(QIODevice::ReadOnly) || worker.size()>1024*1024
+            || QString::fromLatin1(QCryptographicHash::hash(worker.readAll(),QCryptographicHash::Sha256).toHex())
+                !=config["worker_sha256"].toString()) return {};
+    }
+    return python.absoluteFilePath();
+}
+#endif
+
 bool hasNvidiaAdapter()
 {
     HMODULE dxgi=LoadLibraryExW(L"dxgi.dll",nullptr,LOAD_LIBRARY_SEARCH_SYSTEM32);
@@ -55,25 +89,27 @@ bool hasNvidiaAdapter()
     }
 }
 
-bool hdSource(const QJsonObject &m,const RvCameraView::Profile &view) {
+bool hdSource(const QJsonObject &m,const RvCameraView::Profile &view,int mode=RvCaptureContract::Native48) {
     const auto integer=[&](const char *key){const double n=m[key].toDouble(-1);return m[key].isDouble()&&n>0&&n<=9007199254740991.0&&std::floor(n)==n;};
-    if(m["source_protocol"]!="HDA1"||(m["source_transport"]!="rtsp_h265"&&m["source_transport"]!="cxwl_depth_sdk")
-        ||m["source_candidate_mode"]!=RvCaptureContract::Native48
+    const bool syn1=m["source_protocol"]=="SYN1";
+    if(syn1 && (!Fusion640::find(m["assist_host_model"].toString()) || !Fusion640::synchronizedPair(m)))return false;
+    if((!syn1 && m["source_protocol"]!="HDA1")||(m["source_transport"]!="rtsp_h265"&&m["source_transport"]!="cxwl_depth_sdk")
+        ||m["source_candidate_mode"]!=mode
         ||m["model"]!="Native"||m["source_rgb_width"]!=2304||m["source_rgb_height"]!=1296
         ||m["rgb_width"]!=view.inputWidth||m["rgb_height"]!=view.inputHeight||!m["dtof_present"].isBool()
         ||m["rectify_map_sha256"]!=QLatin1String(view.mapSha)
         ||(QLatin1String(view.name)=="wide"&&m["assist_camera_profile"]!="wide")
         ||!integer("frame_id")||!integer("generation")||!integer("host_decoded_monotonic_ns")
-        ||!QRegularExpression("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$").match(m["boot_id"].toString()).hasMatch())return false;
+        ||(!syn1&&!QRegularExpression("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$").match(m["boot_id"].toString()).hasMatch()))return false;
     if(m["dtof_present"].toBool()) {
         const double delta=m["pair_delta_ms"].toDouble(1000),bound=m["pair_clock_uncertainty_ms"].toDouble(-1);
         if(m["work_mode"]!="rgb_tof"||!integer("tof_sequence")||!integer("tof_timestamp_ns")||!integer("rgb_timestamp_ns")
             ||!m["tof_reused"].isBool()
             ||!std::isfinite(delta)||!std::isfinite(bound)||bound<0||bound>35||std::abs(delta)+bound>200
             ||std::abs((m["tof_timestamp_ns"].toDouble()-m["rgb_timestamp_ns"].toDouble())/1e6-delta)>.001
-            ||(m["pair_clock_source"]!="rtcp_prft_board_realtime_monotonic"
+            ||(!syn1&&m["pair_clock_source"]!="rtcp_prft_board_realtime_monotonic"
                 &&!(m["source_transport"]=="cxwl_depth_sdk"&&m["pair_clock_source"]==QLatin1String(RvTofFrame::SdkPairClock)))
-            ||m["source_engine"]!="native-hd-capture-v1"||m["generation_source"]!="host_presentation_epoch"
+            ||(!syn1&&m["source_engine"]!="native-hd-capture-v1")||m["generation_source"]!="host_presentation_epoch"
             ||(m["source_transport"]=="cxwl_depth_sdk" ? m["source_generation"].toString().isEmpty()
                 : !QRegularExpression("^[0-9a-f]{32}$").match(m["source_generation"].toString()).hasMatch()))return false;
     }else {
@@ -122,21 +158,24 @@ QByteArray planarRgb(const QImage &source) {
     return out;
 }
 
-QByteArray packet(const QJsonObject &request, const QByteArray &rgb)
+QByteArray packet(const QJsonObject &request, const QByteArray &rgb, const QByteArray &anchors={})
 {
     const auto metadata = QJsonDocument(request).toJson(QJsonDocument::Compact);
-    QByteArray result(12 + metadata.size() + rgb.size(), Qt::Uninitialized);
+    QByteArray result(12 + metadata.size() + rgb.size()+anchors.size(), Qt::Uninitialized);
     qToLittleEndian<quint32>(quint32(metadata.size()), result.data());
     qToLittleEndian<quint32>(quint32(rgb.size()), result.data() + 4);
-    qToLittleEndian<quint32>(0, result.data() + 8);
+    qToLittleEndian<quint32>(quint32(anchors.size()), result.data() + 8);
     std::memcpy(result.data() + 12, metadata.constData(), size_t(metadata.size()));
     std::memcpy(result.data() + 12 + metadata.size(), rgb.constData(), size_t(rgb.size()));
+    if (!anchors.isEmpty()) std::memcpy(result.data()+12+metadata.size()+rgb.size(),
+                                         anchors.constData(),size_t(anchors.size()));
     return result;
 }
 
 bool matchesIdentity(const QJsonObject &value, const QString &model, const QString &prefix = {})
 {
-    const auto identity = RvCameraView::isUniDepth(model) ? RvInferenceRuntime::uniDepthRtxIdentity()
+    const auto *fusion=Fusion640::find(model);
+    const auto identity = fusion ? fusion->identity() : RvCameraView::isUniDepth(model) ? RvInferenceRuntime::uniDepthRtxIdentity()
         : RvCameraView::depthPro2Identity(model, RvCameraView::DepthPro2SRuntime);
     for (auto field = identity.begin(); field != identity.end(); ++field)
         if (value[prefix + field.key()] != field.value()) return false;
@@ -193,6 +232,31 @@ RvAssistDepth::~RvAssistDepth()
 bool RvAssistDepth::hostModelAvailable(const QString &model)
 {
     if (AppEdition::Customer) return false;
+    if (const auto *profile=Fusion640::find(model)) {
+        const QDir root(RuntimeDiscovery::rvAssistModelRoot(model));
+#ifndef DCTS_CUSTOMER_BUILD
+        if (profile->depthor()) return !depthorPython(root,*profile,false).isEmpty();
+#endif
+        QFile file(root.filePath("runtime.json"));
+        if (!file.open(QIODevice::ReadOnly) || file.size()>65536) return false;
+        const auto manifest=QJsonDocument::fromJson(file.readAll()).object();
+        const auto files=manifest["files"].toObject();
+        if (manifest["schema"]!=1 || manifest["grid"]!=Fusion640::Grid
+            || manifest["backend"]!=Fusion640::Backend
+            || manifest["tensorrt_version"]!=RvCameraView::DepthPro2TensorRt
+            || files[profile->engine->file]!=profile->engine->plan) return false;
+        for (const auto *aux:{profile->prior,profile->large}) {
+            if (!aux) continue;
+            const QFileInfo info(root.filePath(QLatin1String(aux->file)));
+            if (files[aux->file]!=aux->plan || !info.isFile() || !info.isReadable() || !info.size()) return false;
+        }
+        for (const auto *name:{Fusion640::Worker,profile->engine->file,"Qt6Core.dll",
+                              "nvinfer_10.dll","nvinfer_plugin_10.dll","cudart64_12.dll"}) {
+            QFileInfo info(root.filePath(QLatin1String(name)));
+            if (!info.isFile() || !info.isReadable() || !info.size() || files[name].toString().size()!=64) return false;
+        }
+        return true;
+    }
     if (RvCameraView::isUniDepth(model))
         return RvInferenceRuntime::checkUniDepthRtxRuntime(QDir(RuntimeDiscovery::rvAssistModelRoot(model)));
     const auto *runtime = RvCameraView::depthPro2Runtime(model);
@@ -214,6 +278,13 @@ bool RvAssistDepth::hostModelAvailable(const QString &model)
 
 QString RvAssistDepth::preflightError(const QString &model)
 {
+#ifndef DCTS_CUSTOMER_BUILD
+    if (model==QLatin1String(Fusion640::DepthorId)) {
+        if (!hostModelAvailable(model)) return tr("DEPTHOR requires the local PyTorch runtime and verified weights.");
+        if (!hasNvidiaAdapter()) return tr("%1 requires a compatible NVIDIA GPU.").arg(QStringLiteral("DEPTHOR"));
+        return {};
+    }
+#endif
     const auto name=QLatin1String(RvCameraView::profile(model).modelName);
     if (!hostModelAvailable(model)) return tr("The %1 TensorRT runtime is missing or invalid.").arg(name);
     if (!hasNvidiaAdapter()) return tr("%1 requires a compatible NVIDIA GPU.").arg(name);
@@ -253,7 +324,7 @@ void RvAssistDepth::cancel(const QString &reason) {
     m_cancelling=true;
     emit loadingStateChanged(0);
     m_pending={};m_current={};m_busy=false;m_ready=false;m_buffer.clear();m_timeout.stop();m_lastHdTofSequence=0;m_lastGuiPublishMs=0;
-    m_lastHdTofTimestampNs=0;m_lastHdTofSamples.clear();m_lastHdTofContext={};
+    m_lastHdTofTimestampNs=0;m_lastHdTofSamples.clear();m_lastHdXyz.clear();m_lastHdTofContext={};
     m_scale.reset();
 
     if(m_process.state()!=QProcess::NotRunning) {
@@ -276,14 +347,28 @@ void RvAssistDepth::fail(const QString &reason)
 }
 
 QByteArray RvAssistDepth::preparePlanarInput(const QImage &image){return planarRgb(image);}
-void RvAssistDepth::submitHd(const QImage &camera,const QJsonObject &source,quint64 epoch,const QByteArray &nativeSamples,const QByteArray &preparedInput) {
+void RvAssistDepth::submitHd(const QImage &camera,const QJsonObject &source,quint64 epoch,const QByteArray &nativeSamples,const QByteArray &preparedInput,
+                             const QVector<RvTofFrame::SensorPoint> &xyz) {
     if(m_destroying||!m_enabled||m_failed)return;
     const bool paired=source["dtof_present"].toBool();
-    const auto &view=RvCameraView::profile(m_hostModel);
+    const auto view=RvCameraView::forFrame(RvCameraView::profile(m_hostModel),source);
     const auto experiment=source["assist_experiment"];
-    if(camera.size()!=view.inputSize()||(!preparedInput.isEmpty()&&preparedInput.size()!=view.rgbBytes())
-        ||(experiment!="B"&&!(experiment=="G"&&RvCameraView::isUniDepth(m_hostModel)))||!hdSource(source,view)
-        ||(paired?!RvTofFrame{nativeSamples,source}.isValidForHostFusion():!nativeSamples.isEmpty())) {
+    const auto *fusion=Fusion640::find(m_hostModel);
+    const RvTofFrame measurement{nativeSamples,source,xyz};
+    const bool valid = fusion
+        ? fusion->matchesSource(source) && source["assist_host_model"]==m_hostModel
+            && source["generation"]==qint64(epoch) && source["sdk_session_epoch"].toInteger(-1)>=0
+            && source["measurement_age_at_pair_ms"].toDouble(-1)>=0
+            && (source["source_protocol"]=="SYN1"?Fusion640::synchronizedPair(source)
+                : source["pair_clock_source"]==RvTofFrame::SdkPairClock
+                    && source["pairing_policy"]==RvTofFrame::FreshRgbReusePolicy)
+            && xyz.size()==measurement.sampleCount() && measurement.isValid()
+        : (experiment=="B"||(experiment=="G"&&RvCameraView::isUniDepth(m_hostModel)))
+            && (paired?measurement.isValidForHostFusion():nativeSamples.isEmpty());
+    const bool inputOk=fusion && fusion->prior ? preparedInput.size()==fusion->inputBytes()
+        : preparedInput.isEmpty() || preparedInput.size()==view.rgbBytes();
+    if(!valid||camera.size()!=view.inputSize()||!inputOk
+        ||!hdSource(source,view,RvCameraView::captureMode(m_hostModel))) {
         cancel(tr("Invalid managed H.265 model input"));return;
     }
     if(paired&&!RvCameraView::supportsNativeGrid(m_hostModel,source["dtof_width"].toInt(),source["dtof_height"].toInt())){
@@ -291,11 +376,18 @@ void RvAssistDepth::submitHd(const QImage &camera,const QJsonObject &source,quin
     }
     if(!m_pending.camera.isNull()){++m_dropped;m_dropReasons["pending_superseded"]=m_dropReasons["pending_superseded"].toInt()+1;}
     // Empty auxiliary bytes mean RGB only. No all-zero synthetic ToF frame.
-    m_pending={camera,{nativeSamples,source},epoch,++m_request,qint64(source["host_decoded_monotonic_ns"].toDouble()/1000000.)};
+    m_pending={camera,measurement,epoch,++m_request,qint64(source["host_decoded_monotonic_ns"].toDouble()/1000000.)};
     m_pending.planarInput=preparedInput;
+    if (fusion) {
+        try {
+            const auto points=Fusion640::project(measurement);
+            m_pending.projected=QByteArray(reinterpret_cast<const char *>(points.constData()),points.size()*sizeof(Fusion640::Anchor));
+            m_pending.tof.metadata["fusion_points"]=int(points.size());
+        } catch(const std::exception &e) { fail(QString::fromUtf8(e.what())); return; }
+    }
     m_pending.tof.metadata["assist_host_model"]=m_hostModel;
     m_pending.tof.metadata["assist_input_rotation_degrees"]=m_inputRotation;
-    m_pending.tof.metadata["assist_diagnostic_capture"]=true;
+    m_pending.tof.metadata["assist_diagnostic_capture"]=(fusion==nullptr);
     const double now=double(monotonicMs());const auto enqueued=source.value("host_pair_enqueued_ms");
     m_pending.tof.metadata["host_pair_enqueued_ms"]=enqueued.isDouble()&&enqueued.toDouble()>=0&&enqueued.toDouble()<=now?enqueued.toDouble():now;
     if(m_process.state()==QProcess::NotRunning)startWorker();
@@ -330,13 +422,37 @@ void RvAssistDepth::startWorker()
         }
         m_uniDepthWorkerDirectory=std::move(directory);
     }
-    const auto program = uniDepth ? m_uniDepthWorkerDirectory->filePath(uniDepthWorkerName)
-                                  : QDir(root).filePath(QLatin1String(RvCameraView::DepthPro2Worker));
+    const auto *fusion=Fusion640::find(model);
+    QString program;
+    QStringList arguments;
+#ifndef DCTS_CUSTOMER_BUILD
+    if (fusion && fusion->depthor()) {
+        program=depthorPython(QDir(root),*fusion,true);
+        if (program.isEmpty()) {
+            fail(tr("DEPTHOR requires the local PyTorch runtime and verified weights."));return;
+        }
+        arguments={"-I","-B","-u",depthorWorker(),"--rv-assist-worker",root,m_token,model};
+    } else
+#endif
+    {
+        program=uniDepth ? m_uniDepthWorkerDirectory->filePath(uniDepthWorkerName)
+                         : QDir(root).filePath(QLatin1String(fusion?Fusion640::Worker:RvCameraView::DepthPro2Worker));
+        arguments=uniDepth ? QStringList{"--rv-unidepth-worker",root,m_token}
+                           : QStringList{"--rv-assist-worker",root,m_token,model};
+    }
+    if (fusion && !fusion->depthor()) {
+        QFile manifest(QDir(root).filePath("runtime.json")), worker(program);
+        if (!manifest.open(QIODevice::ReadOnly) || manifest.size()>65536 || !worker.open(QIODevice::ReadOnly)
+            || worker.size()>16*1024*1024
+            || QJsonDocument::fromJson(manifest.readAll()).object()["files"].toObject()[Fusion640::Worker].toString()
+                !=QString::fromLatin1(QCryptographicHash::hash(worker.readAll(),QCryptographicHash::Sha256).toHex())) {
+            fail(tr("Fusion640 worker verification failed.")); return;
+        }
+    }
     m_process.setProcessEnvironment(RuntimeDiscovery::nativeWorkerEnvironment(uniDepth ? desktop : program));
     m_process.setWorkingDirectory(root);
     m_process.setProgram(program);
-    m_process.setArguments(uniDepth ? QStringList{"--rv-unidepth-worker", root, m_token}
-                                   : QStringList{"--rv-assist-worker", root, m_token, model});
+    m_process.setArguments(arguments);
     m_process.start();
     m_timeout.start(HostWorkerLoadTimeoutMs);
     emit statusChanged(tr("Loading the host-assisted inference model..."));
@@ -353,19 +469,26 @@ bool RvAssistDepth::takePending() {
         const auto timestamp=meta["tof_timestamp_ns"].toInteger();
         const bool reused=sequence==m_lastHdTofSequence;
         const bool expired=meta["measurement_age_at_pair_ms"].toDouble()+monotonicMs()-meta["host_pair_enqueued_ms"].toDouble()>1000;
-        const bool alreadyUsed=reused&&meta["assist_experiment"]=="G";
+        const bool alreadyUsed=reused&&(meta["assist_experiment"]=="G" || meta["source_protocol"]=="SYN1");
         if(expired||sequence<m_lastHdTofSequence||alreadyUsed){
+            if (Fusion640::find(m_hostModel)) {
+                m_current={};
+                m_dropReasons["fusion_tof_expired"]=m_dropReasons["fusion_tof_expired"].toInt()+1;
+                return false;
+            }
             m_current.tof.samples.clear();
             dropHdTof(meta);
             if(alreadyUsed)meta["dtof_absent_reason"]="native_measurement_already_used";
         }else{
             const auto context=nativeContext(meta);
-            if((reused&&(timestamp!=m_lastHdTofTimestampNs||m_current.tof.samples!=m_lastHdTofSamples||context!=m_lastHdTofContext))
+            if((reused&&(timestamp!=m_lastHdTofTimestampNs||m_current.tof.samples!=m_lastHdTofSamples
+                || m_current.tof.sensorXyz!=m_lastHdXyz || context!=m_lastHdTofContext))
                 ||(!reused&&m_lastHdTofSequence&&timestamp<=m_lastHdTofTimestampNs)){
                 m_dropReasons["native_identity_regressed"]=m_dropReasons["native_identity_regressed"].toInt()+1;m_current={};return false;
             }
             meta["tof_reused"]=reused;
             m_lastHdTofSequence=sequence;m_lastHdTofTimestampNs=timestamp;m_lastHdTofSamples=m_current.tof.samples;m_lastHdTofContext=context;
+            m_lastHdXyz=m_current.tof.sensorXyz;
         }
     }
     return true;
@@ -375,8 +498,9 @@ void RvAssistDepth::sendLatest()
     if (!m_enabled || m_failed || !m_ready || m_busy || !takePending()) return;
     const QJsonObject request{{"protocol", 1}, {"type", "infer"}, {"token", m_token},
         {"request", qint64(m_current.request)}, {"epoch", qint64(m_current.epoch)},
-        {"metadata", monocularWorkerInput(m_current.tof.metadata)}, {"host_model", m_hostModel}};
-    const auto bytes = packet(request, m_current.planarInput.isEmpty() ? planarRgb(m_current.camera) : m_current.planarInput);
+        {"metadata", Fusion640::find(m_hostModel)?m_current.tof.metadata:monocularWorkerInput(m_current.tof.metadata)}, {"host_model", m_hostModel}};
+    const auto bytes = packet(request, m_current.planarInput.isEmpty() ? planarRgb(m_current.camera) : m_current.planarInput,
+                              m_current.projected);
     m_busy = true;
     if (m_process.write(bytes) != bytes.size()) {
         fail(tr("Cannot send paired frame to host depth process"));
@@ -494,16 +618,20 @@ bool RvAssistDepth::acceptResponse(const QJsonObject &response, const QByteArray
         return false;
     }
     const bool uniDepth = RvCameraView::isUniDepth(m_hostModel);
-    const auto backend = QLatin1String(uniDepth ? RvInferenceRuntime::UniDepthRtxBackend : RvCameraView::DepthPro2Backend);
-    const auto device = QLatin1String(uniDepth ? RvInferenceRuntime::UniDepthRtxDevice : RvCameraView::DepthPro2Backend);
+    const auto *fusion=Fusion640::find(m_hostModel);
+    const auto backend = QLatin1String(fusion ? fusion->backend() :
+        uniDepth ? RvInferenceRuntime::UniDepthRtxBackend : RvCameraView::DepthPro2Backend);
+    const auto device = uniDepth ? QLatin1String(RvInferenceRuntime::UniDepthRtxDevice) : backend;
     const auto &view = RvCameraView::outputProfile(m_hostModel);
     if (response["type"] == "ready" && !m_ready && !m_busy && depth.isEmpty()) {
         const auto loading = response["model_loading"].toObject();
         const auto provider = QLatin1String(uniDepth ? RvInferenceRuntime::UniDepthRtxProvider : "TensorRT");
         const auto versionKey = QLatin1String(uniDepth ? "ort_version" : "tensorrt_version");
         const auto version = QLatin1String(uniDepth ? RvInferenceRuntime::UniDepthOrtVersion : RvCameraView::DepthPro2TensorRt);
-        if (!matchesIdentity(response, m_hostModel) || loading["device"] != device
-            || loading["provider"] != provider || loading[versionKey] != version) {
+        const bool providerOk=fusion && fusion->depthor()
+            ? loading["provider"]=="PyTorch" && !loading["torch_version"].toString().isEmpty()
+            : loading["provider"]==provider && loading[versionKey]==version;
+        if (!matchesIdentity(response, m_hostModel) || loading["device"] != device || !providerOk) {
             fail(tr("Host inference worker identity mismatch"));
             return false;
         }
@@ -526,14 +654,19 @@ bool RvAssistDepth::acceptResponse(const QJsonObject &response, const QByteArray
     m_timeout.stop();
     auto metadata = response["metadata"].toObject();
     if (!matchesIdentity(metadata, m_hostModel, QStringLiteral("assist_")) || !RvCameraView::validOutputGrid(metadata)
-        || metadata["depth_K"].toArray() != RvCameraView::intrinsics(view)
+        || metadata["depth_K"].toArray() != RvCameraView::intrinsics(RvCameraView::forFrame(view,metadata))
         || metadata["depth_stride"] != view.outputWidth * int(sizeof(float)) || metadata["depth_unit"] != "camera-Z_m_float32"
         || metadata["assist_backend"] != backend || metadata["assist_execution_device"] != device
         || metadata["assist_output_restored_to_calibrated_grid"] != true || metadata["assist_input_orientation_checked"] != true) {
         fail(tr("Host depth result does not match the selected model"));
         return false;
     }
-    const auto source = monocularWorkerInput(current.tof.metadata);
+    const auto source = fusion?current.tof.metadata:monocularWorkerInput(current.tof.metadata);
+    if (fusion && (!Fusion640::paired(metadata,current.tof)
+        || metadata["fusion_points"]!=source["fusion_points"]
+        || metadata["assist_fusion"].toObject()["native_points"]!=source["fusion_points"])) {
+        fail(tr("Fusion640 result does not match its paired measurement."));return false;
+    }
     for (const auto *key : {"frame_id", "generation", "source_protocol", "boot_id", "source_generation", "host_decoded_monotonic_ns",
                            "dtof_present", "tof_sequence", "tof_timestamp_ns", "rgb_timestamp_ns", "pair_delta_ms", "tof_reused",
                            "pair_clock_uncertainty_ms", "pair_clock_source", "rectify_map_sha256", "rgb_width", "rgb_height",
@@ -568,7 +701,11 @@ bool RvAssistDepth::acceptResponse(const QJsonObject &response, const QByteArray
     sendLatest();
     if (!alive || !m_enabled || m_stopping || m_failed || token != m_token) return false;
     QByteArray diagnostic;
-    auto fused = correctDepth(depth, current, metadata, diagnostic);
+    RvAssistFusion::Result fused;
+    if (fusion) {
+        // These workers already return metric Z. Never apply another scale or side fill here.
+        fused.depth=depth;
+    } else fused = correctDepth(depth, current, metadata, diagnostic);
     if (!fused.ok()) {
         const auto reason = QCoreApplication::translate("RvAssistFusion", fused.error.toUtf8().constData());
         emit frameRejected(metadata, reason);

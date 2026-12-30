@@ -1,5 +1,6 @@
 #include "MotionSession.h"
 #include <QSettings>
+#include <QJsonDocument>
 #include <QCryptographicHash>
 #include <cmath>
 
@@ -43,27 +44,56 @@ void Session::selectDevice(const QString &device) {
     m_device=device;
     const auto values = QSettings().value(settingName(device)).toList();
     QQuaternion q;
-    if (values.size()==4)
-        q=QQuaternion(values[0].toFloat(),values[1].toFloat(),values[2].toFloat(),values[3].toFloat());
-    const bool calibrated=!device.isEmpty() && values.size()==4 && validRotation(q);
-    applyMount(calibrated?q:QQuaternion(),calibrated);
+    std::optional<ImuCorrection> correction;
+    if (values.size()==5)
+        correction=ImuCorrection::read(QJsonDocument::fromJson(values[4].toByteArray()).object());
+    const bool complete=values.size()==4 || correction.has_value();
+    bool numeric=complete;
+    if (complete) {
+        float v[4]{};
+        for (int i=0;i<4;++i) {
+            bool ok=false;
+            v[i]=values[i].toFloat(&ok);
+            numeric &= ok;
+        }
+        q=QQuaternion(v[0],v[1],v[2],v[3]);
+    }
+    const bool calibrated=!device.isEmpty() && numeric && validRotation(q);
+    applyMount(calibrated?q:QQuaternion(),calibrated,calibrated?correction:std::nullopt);
 }
-void Session::applyMount(QQuaternion q, bool calibrated) {
+void Session::applyMount(QQuaternion q, bool calibrated,std::optional<ImuCorrection> correction) {
     m_info.calibrated=calibrated;
     m_info.mount=q;
-    m_attitude.setMount(q);
+    m_info.correction=correction;
+    m_attitude.setMount(q,correction);
     m_dirty=true;
 }
 bool Session::setCalibration(QQuaternion q) {
+    return saveCalibration(q,m_info.correction);
+}
+bool Session::setFaceCalibration(const FaceCalibration &fit,const RestSample &upright) {
+    if (m_source!=Source::Camera || !imuFresh() || !hasImu(m_info.mode)
+        || !verifyUpright(fit,upright)) return false;
+    if (!saveCalibration(fit.mount,fit.correction)) return false;
+    // A pending two-pose measurement used the previous chip correction.
+    // Invalidate that first pose and any frozen overlay in other windows.
+    ++m_serial;
+    return true;
+}
+bool Session::saveCalibration(QQuaternion q,std::optional<ImuCorrection> correction) {
     if (!validRotation(q) || m_recorder.open() || m_source==Source::Playback
         || (m_source==Source::Camera && m_device.isEmpty())) return false;
     if (m_source==Source::Camera) {
         QSettings settings;
-        settings.setValue(settingName(m_device),QVariantList{q.scalar(),q.x(),q.y(),q.z()});
+        // Keep the old four-value mounting record readable. A single key
+        // commits the new axes and their matching correction together.
+        QVariantList record{q.scalar(),q.x(),q.y(),q.z()};
+        if (correction) record.append(QJsonDocument(correction->json()).toJson(QJsonDocument::Compact));
+        settings.setValue(settingName(m_device),record);
         settings.sync();
         if (settings.status()!=QSettings::NoError) return false;
     }
-    applyMount(q,true);
+    applyMount(q,true,correction);
     return true;
 }
 void Session::clearCalibration() {
@@ -106,7 +136,7 @@ void Session::setStatus(const CxwlDepthMotionStatus &status) {
 
 void Session::resetStreams() {
     ++m_serial;
-    m_attitude.reset(); m_status={}; m_video={}; m_depth={}; m_pairedVideo={}; m_imagesFresh=false;
+    m_attitude.reset(); m_status={}; m_video={}; m_depth={}; m_pairedVideo={}; m_rgbFresh=m_tofFresh=false;
     m_lastSample=m_samples=m_missing=m_firstFifo=m_latestFifo=m_firstCount=0;
     m_imuArrival=m_virtualNow=0; m_fresh=false;
     m_dirty=true;
@@ -198,6 +228,8 @@ bool Session::tripleReady() const {
         && (m_source!=Source::Camera || hasImu(m_info.mode))
         && (!m_info.syncRgbHz || m_depth.pairedWith(m_pairedVideo));
 }
+bool Session::rgbFresh() const { return recent(clockNs(),m_video.arrivalNs,ImageLifetimeNs); }
+bool Session::tofFresh() const { return recent(clockNs(),m_depth.arrivalNs,ImageLifetimeNs); }
 bool Session::imagesFresh() const {
     const auto now=clockNs();
     return recent(now,m_video.arrivalNs,ImageLifetimeNs) && recent(now,m_depth.arrivalNs,ImageLifetimeNs);
@@ -234,9 +266,9 @@ void Session::refresh() {
     if (m_recorder.finished() && m_recorder.open()) draining();
     advanceTime(clockNs());
     const bool fresh=imuFresh();
-    const bool images=imagesFresh();
-    if (!m_dirty && fresh==m_fresh && images==m_imagesFresh) return;
-    m_imagesFresh=images;
+    const bool rgb=rgbFresh(),tof=tofFresh();
+    if (!m_dirty && fresh==m_fresh && rgb==m_rgbFresh && tof==m_tofFresh) return;
+    m_rgbFresh=rgb; m_tofFresh=tof;
     m_fresh=fresh; m_dirty=false;
     emit updated();
 }

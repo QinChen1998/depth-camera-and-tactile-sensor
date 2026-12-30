@@ -163,7 +163,7 @@ QString TactileGloveWidget::inputStatus() const
     const bool connected = m_stream.available(now);
     const int region = m_selectedArray % RegionsPerHand;
     const auto &p = m_stream.regions[region];
-    const QString states[]{QString(),           tr("Waiting for first sample"), tr("Valid"), tr("No response"),
+    const QString states[]{tr("Not detected"), tr("Waiting for first sample"), tr("Valid"), tr("No response"),
                            tr("Invalid reply"), tr("Serial disconnected")};
     const auto span = m_stream.spanUs(now);
     const auto ms = [](quint64 us) { return QString::number(us * .001, 'f', 2); };
@@ -187,18 +187,17 @@ QString TactileGloveWidget::inputStatus() const
     auto timeStatus=summary;
     if (span && *span > quint64(m_alignmentWindow->value())*1000) timeStatus+=tr(" (outside update window)");
     auto text = state + QStringLiteral(" · SDK ") + gloveSdkVersion() + QStringLiteral(" · ") + timeStatus + QStringLiteral("\n") + regionText;
-    if (m_stream.palms[0].status != CXG_RESERVED) {
+    if (m_stream.regions[ThumbPalm].last.status != CXG_RESERVED) {
         const auto palm = [&](int i) -> QString {
-            const auto &r = m_stream.palms[i];
-            if (!connected || (r.status == CXG_VALID && m_stream.publishedUs - m_stream.palmUpdateUs[i] +
-                               quint64(std::max<qint64>(0, now - m_stream.arrivalUs)) > quint64(PositionTimeoutUs)))
+            const auto &r = m_stream.regions[i].last;
+            if (!connected || (r.status == CXG_VALID && !m_stream.fresh(i, now)))
                 return tr("Stale");
             if (r.status == CXG_NO_REPLY) return tr("Not detected");
-            if (r.status != CXG_VALID || r.point_count != CXG_SLOT_COUNT) return states[r.status];
-            const auto p = r.points[0];
+            if (r.status != CXG_VALID || r.count != WireSlots) return states[r.status];
+            const auto p = r.raw[0];
             return QStringLiteral("S1 (%1, %2, %3)").arg(p.x).arg(p.y).arg(p.z);
         };
-        text += QStringLiteral("\n") + tr("Optional palm · A3 %1 · E3 %2").arg(palm(0), palm(1));
+        text += QStringLiteral("\n") + tr("Optional palm · A3 %1 · E3 %2").arg(palm(ThumbPalm), palm(LittlePalm));
     }
     if (m_stream.handTared()) text += QStringLiteral("\n") + tr("Whole-hand zero set");
     if (boundArray()) {
@@ -342,7 +341,7 @@ void TactileGloveWidget::publishHardwareScene()
     if (m_fullFingerCoverage->isChecked()) {
         const auto &regions = model(hand).regions;
         const quint64 windowUs = quint64(m_alignmentWindow->value()) * 1000;
-        for (int r = 0; r + 1 < RegionsPerHand; ++r) {
+        for (int r = 0; r + 1 < FingerRegions; ++r) {
             const int a = arrayIndex(hand, r);
             if (regions[r].finger != regions[r+1].finger || !times[a] || !times[a+1] ||
                 replyTimesCompatible(times[a], times[a+1], windowUs))

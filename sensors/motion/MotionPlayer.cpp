@@ -199,7 +199,7 @@ void Player::rewind() {
     auto &info=m_session->m_info;
     info=m_reader ? m_reader->info() : RecordingInfo{};
     if (!m_reader) info.calibrated=info.simulated=true;
-    m_session->applyMount(info.mount,info.calibrated);
+    m_session->applyMount(info.mount,info.calibrated,info.correction);
     m_session->m_attitude.restore(info.initial);
     m_session->setLink(Session::Link::Starting);
 }

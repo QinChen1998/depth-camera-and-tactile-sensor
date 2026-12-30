@@ -9,6 +9,7 @@
 #include "RvAssistDepth.h"
 #include "RvAssistFusion.h"
 #include "RvCameraView.h"
+#include "Fusion640Geometry.h"
 #include "RvDtofBoardStream.h"
 #include "RvCaptureCalibration.h"
 #include <QtCore/QUuid>
@@ -296,7 +297,7 @@ QJsonObject RvSessionController::videoDiagnostics(bool counters) const
 // Pairing stays on the session thread. The worker owns a frozen RGB/ToF pair
 // and can replace the pending job or completed result without a backlog.
 struct RvSessionController::HdPreparer {
-    struct Job {QImage image;QJsonObject source;QByteArray native;quint64 epoch=0;qint64 queuedNs=0;quint64 cancellation=0;};
+    struct Job {QImage image;QJsonObject source;QByteArray native;quint64 epoch=0;qint64 queuedNs=0;quint64 cancellation=0;QVector<RvTofFrame::SensorPoint> xyz;};
     struct Result {Job input;QImage preview;QByteArray planar;QString error;};
     explicit HdPreparer(RvSessionController *value):owner(value),worker([this]{run();}){}
     ~HdPreparer(){
@@ -318,10 +319,20 @@ struct RvSessionController::HdPreparer {
             try{
                 result.input.source["host_hd_prepare_queue_ms"]=(RvHdVideoStream::nowNs()-result.input.queuedNs)/1e6;
                 QElapsedTimer clock;clock.start();
-                result.preview=RvCameraStream::prepareHostDepthInput(result.input.image,
-                    result.input.source["assist_host_model"].toString());
+                const auto model=result.input.source["assist_host_model"].toString();
+                result.preview=Fusion640::find(model)?Fusion640::rectify(result.input.image,Fusion640::window(result.input.source))
+                    :RvCameraStream::prepareHostDepthInput(result.input.image,model);
                 result.input.source["host_hd_prepare_ms"]=clock.nsecsElapsed()/1e6;
                 clock.restart();result.planar=RvAssistDepth::preparePlanarInput(result.preview);
+#ifndef DCTS_CUSTOMER_BUILD
+                if (const auto *p=Fusion640::find(model); p && p->prior) {
+                    // Use the same SDK source and viewport, never the displayed or downscaled image.
+                    const auto w=Fusion640::window(result.input.source);
+                    const auto wide=Fusion640::rectifyPrior(result.input.image,w);
+                    result.planar.append(RvAssistDepth::preparePlanarInput(wide));
+                    result.input.source["prior_map_sha256"]=Fusion640::priorMapFor(w);
+                }
+#endif
                 result.input.source["assist_input_prepare_ms"]=clock.nsecsElapsed()/1e6;
             }catch(const std::exception &error){result.error=QString::fromUtf8(error.what());}
             result.input.image={};
@@ -372,7 +383,7 @@ RvSessionController::RvSessionController(QObject *parent,const QString &deviceSt
     for(const auto *key:{"depth/hostModel","depth/uniDepthExperiment","depth/boardLiteSrHostContourEnabled",
                          "depth/boardLiteSrHostHoleMode","depth/boardLiteSrHostOutliers"})settings.remove(key);
     m_config.cameraWidth=2304;
-    m_dtofMode=sensorPreset?sensorPreset->mode:preset?preset->mode:RvDtofCandidates::Native48;
+    m_dtofMode=sensorPreset?sensorPreset->mode:preset?preset->mode:RvCameraView::captureMode(assistHostModel());
     m_native48ExtendedIntegration=preset!=nullptr;
     m_dtofOptions=nativeCaptureOptions(m_dtofSettings);
 
@@ -565,41 +576,56 @@ RvSessionController::RvSessionController(QObject *parent,const QString &deviceSt
         const RvTofFrame &tof,const QByteArray &diagnostic,const QImage &inferenceInput){
         if(m_destroying||!assistDepthEnabled()||m_userStopped||busy()||epoch!=m_presentationEpoch
             ||!hostHdAssist()||metadata["generation"]!=m_currentMetadata["generation"]
-            ||metadata["boot_id"]!=m_currentMetadata["boot_id"]
+            ||metadata.value("boot_id")!=m_currentMetadata.value("boot_id")
+            ||(fusion640Selected() && (metadata["source_generation"]!=m_currentMetadata["source_generation"]
+                || metadata["sdk_session_epoch"]!=m_currentMetadata["sdk_session_epoch"]
+                || metadata["source_protocol"]!=m_currentMetadata["source_protocol"]))
             ||metadata["assist_input_rotation_degrees"].toInt(-1)!=assistInputRotationDegrees()
             ||metadata["assist_host_model"]!=assistHostModel()||metadata["assist_experiment"]!=assistExperiment()
             ||metadata["frame_id"].toDouble()>m_currentMetadata["frame_id"].toDouble()
             ||metadata["frame_id"].toDouble()<=m_lastAssistFrame)return;
         const RvAssistFusion::NativeProjectionSettings projection(metadata);
         if (!projection.valid || projection.offset != tofProjectionOffset()) return;
+        if (fusion640Selected() && !Fusion640::paired(metadata,tof)) return;
         m_lastAssistFrame=metadata["frame_id"].toDouble();
         m_recoveryDisplayTimer.stop();
         const auto fit=metadata["assist_fusion"].toObject();
         const auto &outputView=RvCameraView::outputProfile(assistHostModel());
         const double outputPixels=outputView.outputWidth*outputView.outputHeight;
-        m_assistInfo=tr("ToF anchors: %1 | scale %2 | inference %3 ms | age %4 ms")
-            .arg(fit["participating_unique_native_points"].toInt(fit["anchors_inlier"].toInt())).arg(fit["scale"].toDouble(),0,'f',3)
-            .arg(metadata["assist_inference_ms"].toDouble(),0,'f',1).arg(metadata["assist_frame_age_ms"].toDouble(),0,'f',0);
-        if(fit["fusion_mode"]=="held_scale")
-            m_assistInfo=tr("Using last dToF scale %1 | reference %2 s ago | inference %3 ms")
-                .arg(fit["scale"].toDouble(),0,'f',3).arg(fit["scale_reference_age_ms"].toDouble()/1000,0,'f',1)
-                .arg(metadata["assist_inference_ms"].toDouble(),0,'f',1);
-        else if(fit["fusion_mode"]=="unavailable")
-            m_assistInfo=tr("Metric depth unavailable: waiting for reliable dToF correction");
-        else if(fit["fusion_mode"]=="monocular")
-            m_assistInfo=tr("Monocular estimate, not dToF corrected | inference %1 ms | age %2 ms")
+        if (fusion640Selected()) {
+            m_assistInfo=tr("%1 · %2×%3 ToF · %4 points · %5% valid · %6 ms · Δt %7 ms")
+                .arg(metadata["fusion_size"].toString()).arg(tof.columns()).arg(tof.rows())
+                .arg(fit["native_points"].toInt()).arg(100.*fit["valid_pixels"].toDouble()/outputPixels,0,'f',1)
+                .arg(metadata["assist_inference_ms"].toDouble(),0,'f',1).arg(metadata["pair_delta_ms"].toDouble(),0,'f',1);
+            m_assistInfo+=QStringLiteral(" · ")+(metadata["source_protocol"]=="SYN1" ? tr("Sync pair")
+                : metadata["tof_reused"]==true ? tr("ToF reused") : tr("Software pair"));
+            if (fusionUnitEnabled() && metadata["fusion_alignment"]!="local_edge_fit")
+                m_assistInfo+=tr(" · Different sensor FOV. Using SDK reference.");
+        } else {
+            m_assistInfo=tr("ToF anchors: %1 | scale %2 | inference %3 ms | age %4 ms")
+                .arg(fit["participating_unique_native_points"].toInt(fit["anchors_inlier"].toInt())).arg(fit["scale"].toDouble(),0,'f',3)
                 .arg(metadata["assist_inference_ms"].toDouble(),0,'f',1).arg(metadata["assist_frame_age_ms"].toDouble(),0,'f',0);
-        else m_assistInfo+=QStringLiteral(" | ")+(fit["fusion_mode"]=="global_scale"?tr("Global scale"):tr("Scale + local correction"));
-        if(metadata["dtof_present"]==true)m_assistInfo+=tr(" | ToF %1: %2 | pair delta %3 ms")
-            .arg(metadata["tof_sequence"].toInteger()).arg(tr(metadata["tof_reused"]==true?"reused":"new measurement"))
-            .arg(metadata["pair_delta_ms"].toDouble(),0,'f',1);
-        if((fit["fusion_mode"]=="held_scale"||fit["fusion_mode"]=="monocular"||fit["fusion_mode"]=="unavailable")
-           &&!fit["fallback_reason"].toString().isEmpty()){
-            const auto reason=fit["fallback_reason"].toString().toUtf8();m_assistInfo+='\n'+QCoreApplication::translate("RvAssistFusion",reason.constData());
+            if(fit["fusion_mode"]=="held_scale")
+                m_assistInfo=tr("Using last dToF scale %1 | reference %2 s ago | inference %3 ms")
+                    .arg(fit["scale"].toDouble(),0,'f',3).arg(fit["scale_reference_age_ms"].toDouble()/1000,0,'f',1)
+                    .arg(metadata["assist_inference_ms"].toDouble(),0,'f',1);
+            else if(fit["fusion_mode"]=="unavailable")
+                m_assistInfo=tr("Metric depth unavailable: waiting for reliable dToF correction");
+            else if(fit["fusion_mode"]=="monocular")
+                m_assistInfo=tr("Monocular estimate, not dToF corrected | inference %1 ms | age %2 ms")
+                    .arg(metadata["assist_inference_ms"].toDouble(),0,'f',1).arg(metadata["assist_frame_age_ms"].toDouble(),0,'f',0);
+            else m_assistInfo+=QStringLiteral(" | ")+(fit["fusion_mode"]=="global_scale"?tr("Global scale"):tr("Scale + local correction"));
+            if(metadata["dtof_present"]==true)m_assistInfo+=tr(" | ToF %1: %2 | pair delta %3 ms")
+                .arg(metadata["tof_sequence"].toInteger()).arg(tr(metadata["tof_reused"]==true?"reused":"new measurement"))
+                .arg(metadata["pair_delta_ms"].toDouble(),0,'f',1);
+            if((fit["fusion_mode"]=="held_scale"||fit["fusion_mode"]=="monocular"||fit["fusion_mode"]=="unavailable")
+               &&!fit["fallback_reason"].toString().isEmpty()){
+                const auto reason=fit["fallback_reason"].toString().toUtf8();m_assistInfo+='\n'+QCoreApplication::translate("RvAssistFusion",reason.constData());
+            }
+            if(metadata["assist_output_policy"]==QLatin1String(RvAssistFusion::FieldOfViewPolicy))
+                m_assistInfo+=tr(" | dToF geometric field %1%; continuous predicted depth inside")
+                    .arg(100.*fit["fov_pixels"].toDouble()/outputPixels,0,'f',1);
         }
-        if(metadata["assist_output_policy"]==QLatin1String(RvAssistFusion::FieldOfViewPolicy))
-            m_assistInfo+=tr(" | dToF geometric field %1%; continuous predicted depth inside")
-                .arg(100.*fit["fov_pixels"].toDouble()/outputPixels,0,'f',1);
         setProperty("rvAssistMetadata",metadata.toVariantMap());
         const double sourceAge=std::max(metadata["assist_frame_age_ms"].toDouble(),metadata["assist_measurement_age_ms"].toDouble());
         const int processingBudget=std::clamp(metadata["assist_processing_budget_ms"].toInt(1000),1000,120000);
@@ -799,25 +825,64 @@ bool RvSessionController::assistDepthEnabled() const {return benefitSelected() |
 
 void RvSessionController::setMonocularDisplay(bool enabled)
 {
-    if((enabled&&(!hostHdAssist()||!assistDepthEnabled()))||m_monocularDisplay==enabled)return;
+    if((enabled&&(fusion640Selected()||!hostHdAssist()||!assistDepthEnabled()))||m_monocularDisplay==enabled)return;
     m_monocularDisplay=enabled;
     emit monocularDisplayChanged(enabled);
 }
 
 QPoint RvSessionController::tofProjectionOffset() const
 {
+    if (const auto *p=Fusion640::find(m_hostAssistScheme))
+        return p->limit==1 ? m_fusionNearManual : m_fusionReachManual;
     return m_assist && !benefitSelected() ? m_assist->projectionOffset() : QPoint{};
+}
+
+void RvSessionController::setFusionUnitEnabled(bool enabled)
+{
+    if (m_destroying || !fusion640Selected() || !fusionUnitAvailable() || busy() || m_imagingSwitchActive
+        || enabled==m_fusionViewEnabled) return;
+    m_fusionViewEnabled=enabled;
+    QSettings().setValue("depth/fusion640/"+m_fusionView.key+"/enabled",enabled);
+    // Invalidate the entire previous viewport, including any pending RGB and point cloud.
+    if (usesDepthSdk()) resetSdkPresentation(tr("Waiting for the selected host depth frames..."));
+    setProperty("rvAssistMetadata",QVariant());
+    emit tofProjectionOffsetChanged(tofProjectionOffset());
+    emit configurationChanged();
 }
 
 void RvSessionController::setTofProjectionOffset(QPoint offset)
 {
     if (m_destroying || AppEdition::Customer || benefitSelected() || !hostHdAssist() || !assistDepthEnabled()) return;
+    if (const auto *p=Fusion640::find(m_hostAssistScheme)) {
+        if (busy() || m_imagingSwitchActive) return;
+        offset=RvAssistFusion::boundedProjectionOffset(offset);
+        if (offset==tofProjectionOffset()) return;
+        (p->limit==1 ? m_fusionNearManual : m_fusionReachManual)=offset;
+        if (!m_fusionView.key.isEmpty())
+            QSettings().setValue("depth/fusion640/"+m_fusionView.key+(p->limit==1?"/48x32":"/16x16"),offset);
+        setProperty("rvAssistMetadata",QVariant());
+        emit tofProjectionOffsetChanged(offset);
+        return;
+    }
     applyTofProjectionOffset(offset);
 }
 
 void RvSessionController::loadTofProjectionOffset()
 {
     if (AppEdition::Customer) return;
+    m_fusionView=Fusion640::loadUnitView(RuntimeDiscovery::rvAssistModelRoot("host_fusion640_s_1m"),
+                                         m_device.serial,m_device.serviceInstance);
+    const auto root="depth/fusion640/"+m_fusionView.key;
+    const QSettings settings;
+    const auto manual=[&](const QString &slot) {
+        if (m_fusionView.key.isEmpty()) return QPoint{};
+        const auto value=settings.value(root+slot);
+        const auto p=value.toPoint();
+        return value.metaType().id()==QMetaType::QPoint && RvAssistFusion::boundedProjectionOffset(p)==p ? p : QPoint{};
+    };
+    m_fusionViewEnabled=settings.value(root+"/enabled",true).toBool();
+    m_fusionNearManual=manual("/48x32");
+    m_fusionReachManual=manual("/16x16");
     auto identity = m_device.serial;
     if (identity.isEmpty() && m_sdk && !m_sdk->selectedProduct().id.isEmpty())
         identity = m_device.id;
@@ -866,6 +931,7 @@ QImage RvSessionController::cameraInCalibrationFrame(const QImage &image) const 
 int RvSessionController::assistInputRotationDegrees() const {return m_assist?m_assist->inputRotationDegrees():180;}
 QString RvSessionController::hostModelForImagingScheme(const QString &scheme)
 {
+    if (Fusion640::find(scheme)) return scheme;
     if (!AppEdition::Customer && scheme == QLatin1String(BenefitScheme)) return QLatin1String(RvCameraView::BenefitModel);
     if (scheme == QLatin1String(GlobalRgbImagingScheme) || scheme == QLatin1String(ReuseLatestTofImagingScheme))
         return QLatin1String(RvCameraView::UniDepthVgaNative48);
@@ -880,13 +946,14 @@ QString RvSessionController::hostInferencePreflightError(const QString &scheme) 
 {
     const auto model = scheme.isEmpty() ? assistHostModel() : hostModelForImagingScheme(scheme);
     if (model==QLatin1String(RvCameraView::BenefitModel)) return benefitPreflight();
-    if (m_sdk && m_sdk->activeSyncHz())
+    if (m_sdk && m_sdk->activeSyncHz() && !Fusion640::find(model))
         return tr("Stop synchronized capture before selecting host-assisted depth.");
     const auto startupError = m_hostInferenceStartupErrors.constFind(model);
     return startupError != m_hostInferenceStartupErrors.constEnd() ? startupError.value() : RvAssistDepth::preflightError(model);
 }
 QString RvSessionController::assistExperiment() const
 {
+    if (fusion640Selected()) return QStringLiteral("Fusion640");
     if (benefitSelected()) return QStringLiteral("Benefit");
     return m_hostAssistScheme == QLatin1String(GlobalRgbImagingScheme) ? QStringLiteral("G") : QStringLiteral("B");
 }
@@ -1026,16 +1093,20 @@ void RvSessionController::selectImagingScheme(const QString& scheme,const RvDtof
     if (currentImagingScheme() == scheme && m_dtofOptions == options && assistDepthEnabled() && !m_assist->failed()) return;
 
     const bool sdk = usesDepthSdk();
-    const bool boardRestart = !sdk || m_dtofMode != RvDtofCandidates::Native48;
-    if (m_sdk && !m_sdk->setMode(CXWL_DEPTH_BOARD, true)) {
+    const int mode = RvCameraView::captureMode(hostModelForImagingScheme(scheme));
+    const bool boardRestart = !sdk || m_dtofMode != mode;
+    if (m_sdk && !m_sdk->setMode(RvDtofCandidates::sdkMode(mode), !Fusion640::find(scheme))) {
         emit configurationChanged();
         return;
     }
     if (!m_userStopped) beginImagingSwitch(scheme, boardRestart);
     QSettings().setValue("depth/imagingScheme", scheme);
+    const bool changedFusion = fusion640Selected() || Fusion640::find(scheme);
     m_hostAssistScheme = scheme;
     m_native48ExtendedIntegration = false;
-    m_dtofMode = RvDtofCandidates::Native48;
+    m_dtofMode = mode;
+    if (fusion640Selected()) setMonocularDisplay(false);
+    if (changedFusion) emit tofProjectionOffsetChanged(tofProjectionOffset());
     m_dtofOptions = options;
     m_dtofSettings = settings;
     m_dtofReceipt = {};
@@ -1079,7 +1150,10 @@ void RvSessionController::finishImagingSwitch()
     const auto elapsed=m_imagingSwitchClock.elapsed();const auto scheme=m_imagingSwitchScheme;
     m_imagingSwitchActive=false;
     m_lastImagingSwitch={{"scheme",scheme},{"completed",true},{"elapsed_ms",double(elapsed)},
-        {"board_restart",m_imagingSwitchBoardRestart},{"capture_generation",m_dtofToken},{"boot_id",m_dtofReceipt["boot_id"]}};
+        {"board_restart",m_imagingSwitchBoardRestart},{"capture_generation",m_dtofToken}};
+    // Non-const operator[] would insert a null boot_id in SYN1's empty receipt,
+    // changing the identity seen by every preparation job after the first result.
+    if (m_dtofReceipt.contains("boot_id")) m_lastImagingSwitch["boot_id"]=m_dtofReceipt.value("boot_id");
     if(elapsed>=100&&elapsed<=60000){
         const QString key="depth/imagingSwitchMs/"+m_device.id+"/"+(m_imagingSwitchBoardRestart?"capture/":"host/")+scheme;
         QSettings settings;const int prior=settings.value(key,int(elapsed)).toInt();
@@ -1863,14 +1937,27 @@ const RvTofFrame *RvSessionController::pairedHostTof(qint64 rgbNs,qint64 now) co
     return selected;
 }
 
-void RvSessionController::prepareHostHdFrame(const QImage &image,const QJsonObject &source,quint64 epoch,const QByteArray &native)
+void RvSessionController::prepareHostHdFrame(const QImage &image,const QJsonObject &source,quint64 epoch,const QByteArray &native,
+                                             const QVector<RvTofFrame::SensorPoint> &xyz)
 {
     if(!m_hdPreparer)m_hdPreparer=std::make_unique<HdPreparer>(this);
     const auto now=RvHdVideoStream::nowNs();auto paired=source;
     paired["assist_host_model"]=assistHostModel();
     paired["imaging_scheme"]=currentImagingScheme();
+    if (const auto *p=Fusion640::find(assistHostModel())) {
+        const bool adjusted=fusionUnitEnabled() && paired.value("sensor_fov_correction")==14;
+        const auto w=adjusted?Fusion640::OverlapWindow:QPoint{};
+        const auto shift=p->limit==1?m_fusionView.nearPx:m_fusionView.reachPx;
+        paired["fusion_window_xy_px"]=Fusion640::xy(w);
+        paired["rectify_map_sha256"]=Fusion640::mapFor(w);
+        paired["fusion_alignment"]=adjusted?"local_edge_fit":"sdk_reference";
+        paired["fusion_unit_offset_px"]=Fusion640::xy(adjusted?shift:QPoint{});
+        paired[Fusion640::Manual]=Fusion640::xy(tofProjectionOffset());
+        if (adjusted) paired["fusion_unit_sha256"]=m_fusionView.digest;
+        m_currentMetadata=paired;
+    }
     paired["host_pair_enqueued_ms"]=double(now/1000000);
-    m_hdPreparer->submit({image,paired,native,epoch,now});
+    m_hdPreparer->submit({image,paired,native,epoch,now,0,xyz});
 }
 void RvSessionController::takeHostHdPrepared()
 {
@@ -1880,10 +1967,13 @@ void RvSessionController::takeHostHdPrepared()
         ||!assistDepthEnabled()||!hostHdAssist()||result->input.epoch!=m_presentationEpoch
         ||result->input.source["assist_experiment"]!=assistExperiment()
         ||result->input.source["source_generation"]!=m_dtofToken
-        ||result->input.source["boot_id"]!=m_dtofReceipt["boot_id"]
+        ||(result->input.source["source_protocol"]=="SYN1"
+            ? !fusion640Selected() || result->input.source["sdk_session_epoch"]!=qint64(m_sdkEpoch)
+                || !Fusion640::synchronizedPair(result->input.source)
+            : result->input.source.value("boot_id")!=m_dtofReceipt.value("boot_id"))
         ||result->input.source["assist_host_model"]!=assistHostModel())return;
     if(!result->error.isEmpty()){failPreviewControl(result->error);return;}
-    m_assist->submitHd(result->preview,result->input.source,result->input.epoch,result->input.native,result->planar);
+    m_assist->submitHd(result->preview,result->input.source,result->input.epoch,result->input.native,result->planar,result->input.xyz);
 }
 
 void RvSessionController::presentHostHdVideo()

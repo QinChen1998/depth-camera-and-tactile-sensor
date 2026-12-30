@@ -214,6 +214,22 @@ double Pose::heading() const {
     const auto front = orientation.rotatedVector(Forward);
     return qRadiansToDegrees(std::atan2(front.x(), front.z()));
 }
+QVector3D Pose::levelUp(LevelReference reference) const {
+    const auto up=orientation.conjugated().rotatedVector(Up);
+    // With USB above the two windows, +X is up. Express gravity in the
+    // selected in-plane basis before estimating tilt, keeping optical Z.
+    return reference==LevelReference::UsbUp ? QVector3D(up.y(),-up.x(),up.z()) : up;
+}
+QQuaternion Pose::cloudLevelRotation(LevelReference reference) const {
+    // The SDK image is mirrored. The scene uses -XYZ with +Y pointing up.
+    const auto up=-levelUp(reference);
+    const double radius=std::hypot(double(up.x()),double(up.z()));
+    // Near 180 degrees rotationTo() can snap to an arbitrary flip axis.
+    // atan2 keeps the measured tilt and the cross product gives up × +Y.
+    if (radius<1.e-7) return up.y()<0 ? QQuaternion(0,0,0,1) : QQuaternion();
+    const QVector3D axis(float(-up.z()/radius),0,float(up.x()/radius));
+    return QQuaternion::fromAxisAndAngle(axis,float(qRadiansToDegrees(std::atan2(radius,up.y()))));
+}
 QQuaternion Pose::levelRotation() const {
     // Shortest rotation removes tilt, without using the drifting integrated heading.
     return QQuaternion::rotationTo(orientation.conjugated().rotatedVector(Up), Up).normalized();
@@ -259,12 +275,16 @@ void Attitude::restore(const AttitudeSeed &seed) {
 }
 void Attitude::reset() {
     const auto mount = m_mount;
+    const auto correction = m_correction;
     *this = Attitude{};
     m_mount = mount;
+    m_correction = correction;
+    if (m_correction) m_bias=m_mount.rotatedVector(m_correction->gyro);
 }
-void Attitude::setMount(QQuaternion q) {
-    if (!validRotation(q)) return;
+void Attitude::setMount(QQuaternion q,std::optional<ImuCorrection> correction) {
+    if (!validRotation(q) || (correction && !correction->valid())) return;
     m_mount = q.normalized();
+    m_correction=correction;
     reset();
 }
 void Attitude::loseContinuity() {
@@ -273,11 +293,12 @@ void Attitude::loseContinuity() {
     m_pendingTick = false;
     m_lastNs = 0;
     m_pose = {};
-    m_bias = {};
+    m_bias = m_correction ? m_mount.rotatedVector(m_correction->gyro) : QVector3D{};
     clearRest();
 }
 void Attitude::clearRest() {
     m_restGyro = m_restAccel = {};
+    m_tiltReady=false;
     m_gyroVariance = m_accelVariance = 0;
     m_quietCount = 0;
     m_quietSeconds = 0;
@@ -286,8 +307,9 @@ void Attitude::clearRest() {
 bool Attitude::updateRest(const QVector3D &rawAccel, const QVector3D &gyro, double dt) {
     // A quiet sensor can have a DC offset close to the bias limit. Apply that
     // limit to the mean, with independent bounds on spikes and vibration.
+    m_tiltReady=false;
     if (std::abs(rawAccel.length() - Gravity) >= .30f ||
-        (gyro - m_bias).length() >= (m_pose.valid ? .05f : .11f) ||
+        (gyro - m_bias).length() >= (m_pose.valid || m_correction ? .05f : .11f) ||
         (m_quietCount && (rawAccel - m_restAccel).length() >= .42f)) {
         clearRest();
         return false;
@@ -308,10 +330,19 @@ bool Attitude::updateRest(const QVector3D &rawAccel, const QVector3D &gyro, doub
     // LSM6DS3TR-C Table 3 gives a typical zero-rate level per chip
     // axis. A static vector can exceed 0.055 rad/s even while each axis
     // stays below 3 deg/s. Retain an additional bound on the vector norm.
-    const bool rateTooHigh = m_pose.valid
+    const bool rateTooHigh = m_pose.valid || m_correction
         ? (m_restGyro - m_bias).length() >= .010f
         : m_restGyro.length() >= .070f ||
           clipped(m_mount.conjugated().rotatedVector(m_restGyro), qDegreesToRadians(3.f));
+    // With a measured prior, small oscillations can leave a reliable gravity
+    // direction but cannot establish a new zero rate. Require a longer valid
+    // interval, a tight mean residual and low force noise. Never mark it still.
+    if (!m_pose.valid && m_correction && m_gyroVariance>=.015f*.015f
+        && m_gyroVariance<.022f*.022f && m_accelVariance<.065f*.065f
+        && (m_restGyro-m_bias).length()<.005f && std::abs(m_restAccel.length()-Gravity)<.12f) {
+        m_tiltReady=m_quietSeconds>=.75;
+        return false;
+    }
     if (rateTooHigh ||
         m_gyroVariance >= .015f*.015f || m_accelVariance >= .09f*.09f ||
         std::abs(m_restAccel.length() - Gravity) >= .30f) {
@@ -327,9 +358,17 @@ void Attitude::zeroHeading() {
     for (auto &p : m_history) p.orientation = (offset * p.orientation).normalized();
 }
 
+bool validImuTime(const CxwlDepthImuSample &s) {
+    return (s.flags & CXWL_IMU_TIME_VALID) && !(s.flags & (CXWL_IMU_CLOCK_RESET | CXWL_IMU_TIME_WARMUP
+                                                        | CXWL_IMU_NO_FIT | CXWL_IMU_TICK_REJECTED));
+}
+bool rawImuLimit(const CxwlDepthImuSample &s) {
+    return atRawLimit(s.accel_raw) || atRawLimit(s.gyro_raw);
+}
 bool Attitude::nearRest(const CxwlDepthImuSample &s) const {
-    return m_pose.valid && m_pose.stationary && !atRawLimit(s.accel_raw) && !atRawLimit(s.gyro_raw)
-        && (vectorOf(s.specific_force_m_s2) - m_restAccel).length() < .18f
+    const auto raw=vectorOf(s.specific_force_m_s2);
+    return m_pose.valid && m_pose.stationary && !rawImuLimit(s)
+        && ((m_correction?m_correction->apply(raw):raw) - m_restAccel).length() < .18f
         && (m_mount.rotatedVector(vectorOf(s.gyro_rad_s)) - m_bias).length() < .04f;
 }
 
@@ -340,8 +379,7 @@ void Attitude::push(const Packet &p) {
     m_lastEpoch = p.imuEpoch;
     for (const auto &s : p.samples) {
         m_lastSequence = s.sequence;
-        if (!(s.flags & CXWL_IMU_TIME_VALID) || (s.flags & (CXWL_IMU_CLOCK_RESET | CXWL_IMU_TIME_WARMUP
-                                                        | CXWL_IMU_NO_FIT | CXWL_IMU_TICK_REJECTED))) {
+        if (!validImuTime(s)) {
             ++m_invalidTimes;
             // A single rejected counter is not proof of lost measurements.
             // Keep the last *dated* pose while waiting for a second good
@@ -377,7 +415,7 @@ void Attitude::step(const CxwlDepthImuSample &s) {
     const auto rawAccel = vectorOf(s.specific_force_m_s2);
     const auto rawGyro = vectorOf(s.gyro_rad_s);
     // At 0.061 mg/LSB even +32767 falls just below 1.999 g.
-    if (atRawLimit(s.accel_raw) || atRawLimit(s.gyro_raw)
+    if (rawImuLimit(s)
         || clipped(rawAccel, 1.999f * Gravity) || clipped(rawGyro, qDegreesToRadians(249.9f))) {
         loseContinuity();
         m_pose.saturated = true;
@@ -385,16 +423,17 @@ void Attitude::step(const CxwlDepthImuSample &s) {
     }
     m_pose.saturated = false;
     m_pose.boardNs = m_lastNs;
-    const auto a = m_mount.rotatedVector(rawAccel);
+    const auto corrected=m_correction?m_correction->apply(rawAccel):rawAccel;
+    const auto a = m_mount.rotatedVector(corrected);
     const auto w = m_mount.rotatedVector(rawGyro);
     m_pose.acceleration = a;
-    m_pose.angularRate = w;
+    m_pose.angularRate = m_correction ? w-m_bias : w;
     const float deviation = std::abs(a.length() - Gravity);
-    m_pose.stationary = updateRest(rawAccel, w, dt);
+    m_pose.stationary = updateRest(corrected, w, dt);
     m_pose.rawGravity = m_restAccel;
     if (!m_pose.valid) {
-        if (!m_pose.stationary) return;
-        m_bias = m_restGyro;
+        if (!m_pose.stationary && !m_tiltReady) return;
+        if (m_pose.stationary) m_bias = m_restGyro;
         m_pose.orientation = QQuaternion::rotationTo(m_mount.rotatedVector(m_restAccel), Up).normalized();
         m_pose.valid = true;
     } else {

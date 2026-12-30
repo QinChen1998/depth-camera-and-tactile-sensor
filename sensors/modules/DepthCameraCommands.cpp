@@ -8,6 +8,9 @@
 int runRvAssistDepthTests(const QString &reportPath);
 #ifndef DCTS_CUSTOMER_BUILD
 int runRvUniDepthWorker(const QString &root, const QString &token);
+#ifndef DCTS_INSTALLER_BUILD
+int runDepthorOfflineTest(const QString &report,const QStringList &folders);
+#endif
 #endif
 
 namespace Workbench {
@@ -15,6 +18,15 @@ namespace Workbench {
 std::optional<int> DepthCameraModule::preflight(int &argc, char **argv)
 {
 #ifndef DCTS_CUSTOMER_BUILD
+#ifndef DCTS_INSTALLER_BUILD
+    // File-only path. Return before constructing a window, session or SDK manager.
+    if (argc > 1 && std::strcmp(argv[1], "--depthor-offline-test") == 0) {
+        QCoreApplication app(argc, argv);
+        const auto args=app.arguments();
+        if (args.size()<3 || args[2].isEmpty() || qEnvironmentVariable("RV_TEST_OFFLINE_ONLY")!="1") return 3;
+        return ::runDepthorOfflineTest(args[2],args.mid(3));
+    }
+#endif
     if (argc > 1 && std::strcmp(argv[1], "--rv-unidepth-worker") == 0) {
         QCoreApplication app(argc, argv);
         const auto args = app.arguments();

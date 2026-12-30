@@ -1,6 +1,6 @@
 # 工作台模块维护
 
-主工程按模块组合编译单个工作台 EXE。正常版支持三项，客户版支持深度相机和磁触觉。安装器在 [按模块安装](MODULAR_INSTALLATION.md) 所列的组合中部署一套匹配的程序、运行库和许可。
+主工程按模块组合编译单个工作台 EXE。正常版和客户版均支持深度相机、磁触觉和触觉手套。安装器在 [按模块安装](MODULAR_INSTALLATION.md) 所列的组合中部署一套匹配的程序、运行库和许可。
 
 ## 从哪里开始改
 
@@ -8,10 +8,10 @@
 |---|---|---|
 | 深度相机 | [DepthCameraModule.cpp](../sensors/modules/DepthCameraModule.cpp)、[DepthCameraCommands.cpp](../sensors/modules/DepthCameraCommands.cpp) | 统一管理深度、RGB、点云、ToF、设备管理、测量采集和同一个成像会话。正常版的运动显示、录制、分析也归相机。实际算法和采集仍在原有相机源文件中 |
 | 磁触觉传感器 | [MagneticTactileModule.cpp](../sensors/modules/MagneticTactileModule.cpp) | 默认串口接入、Windows 端口变更、停采和磁触觉面板。SDK 负责协议、识别、置零和显示点计算，工作台管理历史和渲染 |
-| 触觉手套 | [TactileGloveModule.cpp](../sensors/modules/TactileGloveModule.cpp)、[GloveContact.cpp](../sensors/modules/GloveContact.cpp) | 独立窗口、停靠面板、采集与录制回放、只读接触数据。仅参与正常版编译 |
+| 触觉手套 | [TactileGloveModule.cpp](../sensors/modules/TactileGloveModule.cpp)、[GloveContact.cpp](../sensors/modules/GloveContact.cpp) | 独立窗口、停靠面板、采集与录制回放、只读接触数据 |
 | 工作台 | [main.cpp](../main.cpp)、[SensorMainWindow.cpp](../SensorMainWindow.cpp)、[AppSettings.cpp](../AppSettings.cpp) | 组合允许的模块、布置面板、通用菜单、语言、布局和启动配置。主窗口兼容接口供现有验证逻辑使用，缺少对应模块时返回空指针 |
 
-改某个设备的按钮、算法、协议时优先改它自己的实现。新面板在相应模块的 `panels()` 中登记位置和默认显示方式，新增菜单操作在 `addActions()` 内连接，标题在 `retranslate()` 内刷新。保留既有对象名、翻译上下文和配置键。新增源文件同步更新主工程、filters 及对应的 MOC 或 RCC 条目。手套的源文件、资源和 SDK 部署都要限定正常版。
+改某个设备的按钮、算法、协议时优先改它自己的实现。新面板在相应模块的 `panels()` 中登记位置和默认显示方式，新增菜单操作在 `addActions()` 内连接，标题在 `retranslate()` 内刷新。保留既有对象名、翻译上下文和配置键。新增源文件同步更新主工程、filters 及对应的 MOC 或 RCC 条目。两版都根据手套模块的选择编译源文件、嵌入资源和部署 SDK。
 
 ## 组合与生命周期
 
@@ -37,6 +37,6 @@ $output = 'x64/validation/modules-' + (Get-Date -Format 'yyyyMMdd-HHmmss')
 python -B tools/run_offline_tests.py --configuration Release --qt-root 'E:/Qt/6.11.1/msvc2022_64' --output $output --executable 'x64/Release/触想工作台.exe' --local-runtime --flags workspace-modules-test
 ```
 
-第二条仅运行模块专项。去掉 `--flags workspace-modules-test` 可运行默认八组。正常版覆盖七种非空组合，客户版覆盖三种，并拒绝四种含手套的选择。测试执行两次启动请求、菜单及面板检查、语言切换、预设恢复、关闭后重开和对象释放。共享成像或交互变更还应按[测试说明](TESTING.md)复测推理、录制回放与实际设备。
+第二条仅运行模块专项。去掉 `--flags workspace-modules-test` 可运行默认八组。正常版和客户版的完整构建各覆盖七种非空组合。测试执行两次启动请求、菜单及面板检查、语言切换、预设恢复、关闭后重开和对象释放。共享成像或交互变更还应按[测试说明](TESTING.md)复测推理、录制回放与实际设备。
 
 安装器另用各组合独立的 EXE 核对运行依赖、未装模块、升级、修复、减装和卸载。详见 [按模块安装](MODULAR_INSTALLATION.md)。

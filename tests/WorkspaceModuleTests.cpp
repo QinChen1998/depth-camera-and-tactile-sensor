@@ -132,7 +132,8 @@ int runWorkspaceModuleTests(LanguageManager &language, const QString &path)
         check("MEASUREMENT_MENU", bool(window->findChild<QAction *>("measurementCaptureAction")) ==
               (camera && AppEdition::measurementCaptureEnabled()));
         auto *motion = window->findChild<QAction *>("motionDisplayAction");
-        check("MOTION_POLICY", bool(motion) == (camera && !AppEdition::Customer) &&
+        check("IMU_CALIBRATION_BOTH_EDITIONS",bool(window->findChild<QAction *>("motionFacesAction"))==camera);
+        check("MOTION_POLICY", bool(motion) == camera &&
               bool(window->findChild<QAction *>("motionRecordingAction")) == (camera && !AppEdition::Customer));
         window->resetLayout();
         settle();
@@ -175,11 +176,22 @@ int runWorkspaceModuleTests(LanguageManager &language, const QString &path)
                   && record->isEnabled() && level && !level->isHidden() && level->isEnabled());
             motion->trigger();
             auto *instrument = window->findChild<Motion::Window *>("motionWindow");
-            auto *demo = instrument ? instrument->findChild<QPushButton *>("motionDemo") : nullptr;
-            if (demo) demo->click();
+            auto *playback=window->findChild<QAction *>("motionPlaybackAction");
+            auto *capture=window->findChild<QPushButton *>("cameraRecordMotion");
+            check("CAMERA_NO_DEMO_BUTTON",instrument && !instrument->findChild<QPushButton *>("motionDemo")
+                  && capture && !capture->isHidden() && playback && playback->isEnabled());
+            if (capture) capture->click();
+            auto *liveTabs=instrument?instrument->findChild<QTabWidget *>("motionTabs"):nullptr;
+            check("CAMERA_RECORDING_SHORTCUT",liveTabs && liveTabs->currentIndex()==2 && !instrument->player());
+            if (playback) playback->trigger();
             auto *offline = window->findChild<Motion::Window *>("motionOfflineWindow");
             check("OFFLINE_ANALYSIS", offline && offline->findChild<QObject *>("motionReviewMode"));
             auto *tabs = offline ? offline->findChild<QTabWidget *>("motionTabs") : nullptr;
+            auto *back=offline?offline->findChild<QPushButton *>("motionReturnToCamera"):nullptr;
+            if (liveTabs) liveTabs->setCurrentIndex(0);
+            if (back) back->click();
+            check("PLAYBACK_RETURN_TO_LIVE",back && back->isVisible() && liveTabs && liveTabs->currentIndex()==2
+                  && offline->session()!=instrument->session() && offline->player()->paused());
             if (tabs) tabs->setCurrentIndex(3);
             settle();
             auto *link = offline ? offline->findChild<QPushButton *>("motionGloveLink") : nullptr;

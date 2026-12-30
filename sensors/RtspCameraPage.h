@@ -24,6 +24,9 @@ public:
     QImage currentFrameImage() const;
     int displayRotationDegrees() const;
     void setDisplayRotationDegrees(int degrees);
+#ifndef DCTS_CUSTOMER_BUILD
+    void setMotionAction(QAction *action);
+#endif
 
 protected:
     void changeEvent(QEvent *event) override;
@@ -38,6 +41,7 @@ private:
     QPushButton *m_startButton = nullptr;
     QPushButton *m_stopButton = nullptr;
     QPushButton *m_reconnectButton = nullptr;
+    QPushButton *m_recordButton = nullptr;
     QLabel *m_videoInfo = nullptr;
     QLabel *m_rotationLabel = nullptr;
     QComboBox *m_rotation = nullptr;
