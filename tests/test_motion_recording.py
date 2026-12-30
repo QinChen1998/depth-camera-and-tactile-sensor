@@ -5,7 +5,8 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from tools.motion_lab.streams import Recording
+import numpy as np
+from tools.motion_lab.streams import IMU, Recording
 
 
 class MotionRecordingTests(unittest.TestCase):
@@ -108,6 +109,36 @@ class MotionRecordingTests(unittest.TestCase):
             self.meta["session_epoch"] += 1
             self.write()
             self.assertEqual(rec.session_sha256, expected)
+
+    def test_multi_position_correction_bound_to_raw_recording(self):
+        c = dict(schema=1, positions=5, accel_bias_m_s2=[-.2, .1, .32],
+                 accel_scale=[1, .99, 1.01], gyro_bias_rad_s=[.03, -.04, 0])
+        self.meta["imu_correction"] = c
+        self.rows[0]["imu_correction"] = c.copy()
+        raw = np.zeros(2, dtype=IMU)
+        raw["seq"] = [1, 2]
+        raw["flags"] = 1
+        raw["time"] = [1000, 1100]
+        raw["gyro"] = [.03, -.04, 0]
+        raw["acc"] = [-.2, 10., .32]
+        data = self.root/"imu.bin"
+        data.write_bytes(raw.tobytes())
+        self.write()
+        with Recording(self.root) as rec:
+            _, gyro, acc, _ = rec.imu()
+            np.testing.assert_allclose(acc, [[0., 9.801, 0.]]*2, atol=1e-6)
+            np.testing.assert_allclose(gyro, raw["gyro"])
+            np.testing.assert_allclose(rec.imu(correct_accel=False)[2], raw["acc"])
+        self.assertEqual(data.read_bytes(), raw.tobytes())
+        c["positions"] = 6
+        self.write()
+        with self.assertRaisesRegex(ValueError, "another capture"):
+            Recording(self.root)
+        c["accel_scale"] = [0., 1., 1.]
+        self.rows[0]["imu_correction"] = c.copy()
+        self.write()
+        with self.assertRaisesRegex(ValueError, "Invalid IMU correction"):
+            Recording(self.root)
 
     def test_foreign_capture_or_changed_source_label(self):
         for key, value in (("session_epoch", 4), ("capture_generation", "other"), ("sdk_mode", 2),

@@ -27,6 +27,8 @@ public:
     const Pose &pose() const { return m_attitude.latest(); }
     const Packet &video() const { return m_video; }
     const Packet &pairedVideo() const { return m_pairedVideo; }
+    bool rgbFresh() const;
+    bool tofFresh() const;
     bool imagesFresh() const;
     quint64 captureSerial() const { return m_serial; }
     const Packet &depth() const { return m_depth; }
@@ -40,6 +42,7 @@ public:
     bool tripleReady() const;
     void zeroHeading();
     bool setCalibration(QQuaternion q);
+    bool setFaceCalibration(const FaceCalibration &fit, const RestSample &upright);
     void clearCalibration();
     // Board time and the physical capture generation must both match.
     std::optional<Pose> poseAt(const QString &generation, quint64 ns) const;
@@ -56,7 +59,8 @@ signals:
     void recordingFinished(const QString &path, const QString &fault);
 private:
     friend class Player;
-    void applyMount(QQuaternion q, bool calibrated);
+    void applyMount(QQuaternion q, bool calibrated, std::optional<ImuCorrection> correction={});
+    bool saveCalibration(QQuaternion q, std::optional<ImuCorrection> correction);
     void resetStreams();
     qint64 clockNs() const;
     void advanceTime(qint64 arrivalNs);
@@ -72,7 +76,7 @@ private:
     Recorder m_recorder;
     quint64 m_samples=0, m_missing=0, m_firstFifo=0, m_latestFifo=0, m_firstCount=0, m_lastSample=0;
     qint64 m_imuArrival=0, m_virtualNow=0;
-    bool m_dirty=false, m_fresh=false, m_imagesFresh=false;
+    bool m_dirty=false, m_fresh=false, m_rgbFresh=false, m_tofFresh=false;
     QTimer m_notify;
 };
 

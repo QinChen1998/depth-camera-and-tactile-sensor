@@ -13,6 +13,7 @@
 #include <QProcess>
 #include <QPushButton>
 #include <QStandardPaths>
+#include <QSettings>
 #include <QVBoxLayout>
 #include <QWheelEvent>
 #include <algorithm>
@@ -77,6 +78,10 @@ public:
         m_method=method; m_view=view; reset();
     }
     void showPosition(int index) { m_index=index; update(); }
+    void showInput(const QImage &frame,const QString &prompt) {
+        if (frame.cacheKey()==m_input.cacheKey() && m_prompt==prompt) return;
+        m_input=frame; m_prompt=prompt; update();
+    }
     void reset() { m_yaw=26; m_pitch=27; m_zoom=1.; update(); }
 protected:
     void mousePressEvent(QMouseEvent *e) override {
@@ -109,6 +114,8 @@ private:
     void legend(QPainter &,QRectF) const;
     const SlamResult &m_result;
     QComboBox *m_selector;
+    QImage m_input;
+    QString m_prompt;
     CameraBody m_body;
     int m_method=-1,m_view=0,m_index=-1;
     double m_yaw=26,m_pitch=27,m_zoom=1.;
@@ -165,7 +172,13 @@ void SlamCanvas::paintEvent(QPaintEvent *) {
     p.fillRect(rect(),QColor("#101c2b"));
     p.setRenderHint(QPainter::Antialiasing);
     if (m_method<0 || m_method>=m_result.paths.size()) {
-        text(p,rect(),SlamPanel::tr("Open a recording to compare trajectories"),Muted,15,true,Qt::AlignCenter);
+        if (!m_input.isNull()) {
+            QRect box(QPoint(),m_input.size().scaled(size(),Qt::KeepAspectRatio));
+            box.moveCenter(rect().center());
+            p.drawImage(box,m_input);
+            p.fillRect(rect(),QColor(10,22,36,155));
+        }
+        text(p,rect().translated(0,-29),m_prompt,Text,15,true,Qt::AlignCenter);
         return;
     }
     const int side=sidebar();
@@ -321,6 +334,19 @@ SlamPanel::SlamPanel(Player *player,QWidget *parent)
     notice->addWidget(m_message,1); notice->addWidget(m_clock);
     m_detail=label(this); m_detail->setObjectName("motionSlamDetails");
     m_canvas=new SlamCanvas(m_result,m_method,this);
+    auto *actions=new QVBoxLayout(m_canvas);
+    m_quick=new QPushButton(m_canvas);
+    m_quick->setObjectName("motionSlamBegin");
+    m_quick->setMinimumHeight(36);
+    m_quick->setStyleSheet("QPushButton{border:0;border-radius:7px;padding:4px 22px;font-weight:600;"
+        "background:#73edd1;color:#102c36} QPushButton:hover{background:#acffe9}"
+        "QPushButton:disabled{background:#455669;color:white}");
+    actions->addStretch(); actions->addSpacing(38);
+    actions->addWidget(m_quick,0,Qt::AlignHCenter); actions->addStretch();
+    connect(m_quick,&QPushButton::clicked,this,[this]{
+        if (m_source.isEmpty()) emit openRecordingRequested();
+        else launch(true);
+    });
     auto *footer=new QHBoxLayout;
     m_events=new QComboBox(this); m_events->setObjectName("motionSlamEvents");
     m_events->setFixedWidth(195);
@@ -339,15 +365,18 @@ SlamPanel::SlamPanel(Player *player,QWidget *parent)
     connect(m_reset,&QPushButton::clicked,m_canvas,&SlamCanvas::reset);
     connect(m_rig,&QPushButton::clicked,this,[this]{
         if (m_calibration.isEmpty())
-            m_calibration=QFileDialog::getOpenFileName(this,tr("Measured camera and IMU calibration"),{},tr("Rig calibration (*.json)"));
+            m_calibration=QFileDialog::getOpenFileName(this,tr("Measured camera and IMU calibration"),{},tr("Rig calibration (*.json)"),
+                nullptr,QFileDialog::DontUseNativeDialog);
         else m_calibration.clear();
         translateUi();
     });
     connect(m_open,&QPushButton::clicked,this,[this]{
-        const auto path=QFileDialog::getOpenFileName(this,tr("Open SLAM results"),{},tr("SLAM results (slam.json)"));
+        const auto path=QFileDialog::getOpenFileName(this,tr("Open SLAM results"),{},tr("SLAM results (slam.json)"),
+            nullptr,QFileDialog::DontUseNativeDialog);
         if (!path.isEmpty()) load(path);
     });
-    connect(m_run,&QPushButton::clicked,this,&SlamPanel::launch);
+    connect(m_run,&QPushButton::clicked,this,[this]{launch();});
+    connect(m_worker,&QProcess::stateChanged,this,&SlamPanel::processingChanged);
     connect(m_worker,&QProcess::readyReadStandardOutput,this,[this]{
         while (m_worker->canReadLine()) {
             const auto s=QString::fromUtf8(m_worker->readLine()).trimmed();
@@ -390,6 +419,11 @@ void SlamPanel::changeEvent(QEvent *e) {
     if (e->type()==QEvent::LanguageChange) translateUi();
 }
 void SlamPanel::translateUi() {
+    m_method->setPlaceholderText(tr("Method"));
+    int width=0;
+    for (const auto mode:{"hybrid","vio","gyro_depth","rgbd"})
+        width=std::max(width,m_method->fontMetrics().horizontalAdvance(modeName(mode)));
+    m_method->setMinimumWidth(width+52);
     m_view->setItemText(Route,tr("Trajectory"));
     m_view->setItemText(Cloud,tr("3D map"));
     m_view->setItemText(Overlay,tr("Overlay paths"));
@@ -413,21 +447,27 @@ void SlamPanel::translateUi() {
 void SlamPanel::message(const QString &text) {
     m_message->setText(text);
 }
-void SlamPanel::launch() {
+void SlamPanel::launch(bool quick) {
     if (running()) {stop();return;}
     const auto script=scriptPath();
     if (m_source.isEmpty() || script.isEmpty()) return;
     auto python=qEnvironmentVariable("DCTS_MOTION_PYTHON");
     if (python.isEmpty()) python=QStandardPaths::findExecutable("python.exe");
     if (!QFileInfo(python).isFile())
-        python=QFileDialog::getOpenFileName(this,tr("Choose Python with NumPy and OpenCV"),{},tr("Python (python.exe)"));
+        python=QFileDialog::getOpenFileName(this,tr("Choose Python with NumPy and OpenCV"),{},tr("Python (python.exe)"),
+            nullptr,QFileDialog::DontUseNativeDialog);
     if (python.isEmpty()) return;
-    const auto output=QFileDialog::getExistingDirectory(this,tr("Choose the parent folder for new results"));
-    if (!output.isEmpty()) startComparison(python,output);
+    auto folder=QFileInfo(m_source).absoluteDir();
+    folder.cdUp();
+    const auto output=quick && QFileInfo(folder.absolutePath()).isWritable()?folder.absolutePath():
+        QFileDialog::getExistingDirectory(this,tr("Choose the parent folder for new results"),folder.absolutePath(),
+            QFileDialog::ShowDirsOnly|QFileDialog::DontUseNativeDialog);
+    if (!output.isEmpty() && !startComparison(python,output)) message(tr("Cannot start SLAM. Check the recording and output folder."));
 }
 bool SlamPanel::startComparison(const QString &python,const QString &output) {
     const auto script=scriptPath();
     if (running() || m_player->seeking() || !m_player->recording() || m_source.isEmpty()
+        || m_player->recording()->info().mode>2 || m_player->recording()->rgbFrames()<3 || m_player->recording()->rgbFrames()>5400
         || m_player->sessionHash()!=m_session || m_source!=m_player->sourceFile() || script.isEmpty()
         || !QFileInfo(python).isFile() || !QFileInfo(output).isDir()) return false;
     QStringList args={"-B","-E","-s","-X","utf8",script,m_source,"--output",output};
@@ -439,6 +479,7 @@ bool SlamPanel::startComparison(const QString &python,const QString &output) {
     m_worker->setWorkingDirectory(QFileInfo(script).absolutePath());
     auto env=QProcessEnvironment::systemEnvironment();
     env.insert("RV_TEST_OFFLINE_ONLY","1");
+    env.insert("DCTS_LIVE_ENABLE","0");
     m_worker->setProcessEnvironment(env);
     message(tr("Starting offline SLAM…"));
     m_worker->start(python,args);
@@ -452,6 +493,10 @@ void SlamPanel::resetSource() {
     m_clock->setChecked(false);
     m_method->clear(); m_canvas->select(-1,Route);
     translateUi();
+    if (!m_session.isEmpty() && !running()) {
+        const auto last=QSettings().value("motion/slamResult/"+QString::fromLatin1(m_session)).toString();
+        if (!last.isEmpty() && QFileInfo(last).isFile()) load(last);
+    }
 }
 bool SlamPanel::load(const QString &manifest) {
     if (m_source!=m_player->sourceFile() || m_player->sessionHash()!=m_session) resetSource();
@@ -465,12 +510,14 @@ bool SlamPanel::load(const QString &manifest) {
         for (const auto &path:m_result.paths) m_method->addItem(modeName(path.mode));
         m_method->setCurrentIndex(0);
     }
+    QSettings().setValue("motion/slamResult/"+QString::fromLatin1(m_session),QFileInfo(manifest).absoluteFilePath());
     message({});
     updateSelection();
     return true;
 }
 void SlamPanel::updateSelection() {
     m_index=-2;
+    if (!running()) message({});
     m_canvas->select(m_method->currentIndex(),m_view->currentIndex());
     updateEvents();
     refresh();
@@ -498,7 +545,12 @@ void SlamPanel::refresh() {
         resetSource(); return;
     }
     const bool available=!m_source.isEmpty(), busy=running();
-    m_run->setEnabled(busy || (available && !m_player->seeking() && !scriptPath().isEmpty()));
+    const auto *rec=m_player->recording();
+    const bool grid=rec && rec->info().mode<=2;
+    const bool duration=rec && rec->rgbFrames()>=3 && rec->rgbFrames()<=5400;
+    const bool hasWorker=!scriptPath().isEmpty();
+    const bool runnable=available && grid && duration && hasWorker && !m_player->seeking();
+    m_run->setEnabled(busy || runnable);
     const bool rgbImuOnly=m_player->recording() && !m_player->recording()->info().referenceProjectionAllowed();
     m_run->setText(busy?tr("Cancel"):rgbImuOnly?tr("Run RGB + IMU…"):tr("Compare…"));
     m_run->setToolTip(rgbImuOnly?tr("No matching ToF calibration. This recording can use RGB and IMU only.")
@@ -507,18 +559,31 @@ void SlamPanel::refresh() {
     m_clock->setEnabled(available && !busy);
     const int k=m_method->currentIndex();
     const bool ready=k>=0 && k<m_result.paths.size();
+    m_quick->setVisible(!ready && !busy && (!available || (grid && duration && hasWorker)));
+    m_quick->setEnabled(!available || runnable);
+    m_quick->setText(!available?tr("Open recording…"):rgbImuOnly?tr("Calculate RGB + IMU"):tr("Calculate four trajectories"));
+    m_canvas->showInput(ready?QImage():m_player->previewFrame(),
+        ready?QString():busy?tr("Computing trajectory…"):!available?tr("Choose a three-stream recording"):
+        !grid?tr("SLAM requires 48 × 32 ToF"):!duration?tr("SLAM requires 3 to 5,400 RGB frames"):
+        !hasWorker?tr("Load a matching slam.json to view results"):tr("Recording loaded · ready for SLAM"));
     m_method->setEnabled(ready); m_view->setEnabled(ready); m_reset->setEnabled(ready);
     m_events->setEnabled(ready && !busy && !m_player->seeking() && m_events->count());
     if (m_message->text().isEmpty()) {
-        if (!available) message(tr("Try a 16-second demo recording, then open session.json."));
+        if (!available) message(tr("Open session.json from a camera recording. A live preview cannot be analysed."));
+        else if (!ready && !grid) message(tr("Replay only. Record in a 48 × 32 depth mode for SLAM."));
+        else if (!ready && !duration) message(tr("The recording is outside the supported length. Open a shorter clip or saved results."));
+        else if (!ready && !hasWorker) message(tr("This build can display saved results only."));
         else if (!ready && rgbImuOnly) message(tr("No matching ToF calibration. This recording can use RGB and IMU only."));
-        else if (!ready) message(tr("Compare this recording or open its slam.json. The original files stay unchanged."));
+        else if (!ready) message(tr("Calculate here to save a new folder beside the recording, or load an existing slam.json."));
         else {
             const auto reason=m_result.timing["imu"].toObject()["reason"].toString();
             const auto depthReason=m_result.timing["depth"].toObject()["reason"].toString();
             const auto foreground=m_result.timing["foreground"].toObject();
             const auto timing=m_result.timing["clock_refinement"].toObject();
-            if (!depthReason.isEmpty() || reason=="unstable_clock" || reason=="no_clock_overlap")
+            const auto &selected=m_result.paths[k];
+            if (selected.mode=="hybrid" && selected.mapKind=="visual" && m_result.timing["conflicts"].toInt())
+                message(tr("Scale conflict. Only visual landmarks are shown. Choose RGB-D to inspect the depth map."));
+            else if (!depthReason.isEmpty() || reason=="unstable_clock" || reason=="no_clock_overlap")
                 message(tr("Unstable timing or no overlap. Affected sensor streams were excluded."));
             else if (rgbImuOnly && !reason.isEmpty()) message(tr("Neither calibrated depth nor reliable inertial tracking is available."));
             else if (reason=="missing_mount") message(tr("No mounting rotation. RGB-D remains available, inertial tracking is off."));
@@ -541,9 +606,11 @@ void SlamPanel::refresh() {
         }
     }
     if (!ready) {
-        m_detail->setText(tr("RGB follows visual features. Acceleration or measured ToF constrains metric scale."));
+        m_detail->setText(available?QFileInfo(m_source).absoluteDir().dirName():tr("Record live data in the main camera window."));
+        m_detail->setToolTip(m_source);
         return;
     }
+    m_detail->setToolTip({});
     const int index=m_player->seeking()?-1:m_result.nearest(m_player->positionNs());
     if (index==m_index) return;
     m_canvas->showPosition(index); m_index=index;

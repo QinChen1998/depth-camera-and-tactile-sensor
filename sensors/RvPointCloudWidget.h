@@ -103,6 +103,7 @@ private:
     Motion::Packet m_syncDepth;
     bool m_syncOptical=false;
     QByteArray m_latestDepth, m_latestMonocularDepth;
+    QPoint m_latestDepthWindow;
     QFutureWatcher<DepthProjection> m_depthConversion;
     int m_conversionStep = 1, m_displayedStep = 1;
     quint64 m_depthEpoch = 0;

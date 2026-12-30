@@ -118,7 +118,7 @@ try {
     Check 'install_exit_0' ((Run $setup $installArgs 300) -eq 0)
     Check 'desktop_installed' (Test-Path -LiteralPath $exe)
     $expected=Get-Content -LiteralPath (Join-Path $source 'desktop-imaging.json') -Raw -Encoding UTF8 | ConvertFrom-Json
-    $full=if($customer){3}else{7}
+    $full=7
     Check-Selection 'initial' $full
     Check 'compiled_edition_report' ((Run $exe ('--edition-info "{0}"' -f (Join-Path $logs 'edition.json')) 30) -eq 0)
     $info=Get-Content -LiteralPath "$logs\edition.json" -Raw -Encoding UTF8 | ConvertFrom-Json
@@ -132,17 +132,13 @@ try {
         (New-Object -ComObject WScript.Shell).CreateShortcut($shortcut).TargetPath -eq $exe)
     $glove=Join-Path $app 'cxwl-glove-sdk'
     $gloveFiles=@($expected.files.PSObject.Properties | Where-Object { $_.Name -like 'cxwl-glove-sdk/*' })
-    if($customer){
-        Check 'customer_without_glove_capture' ($gloveFiles.Count -eq 0 -and -not (Test-Path -LiteralPath $glove))
-    }else{
-        $installed=@(Get-ChildItem -LiteralPath $glove -Recurse -File)
-        $gloveMatches=$installed.Count -eq $gloveFiles.Count -and $gloveFiles.Name -contains 'cxwl-glove-sdk/CxwlGlove.dll' -and
-            $gloveFiles.Name -contains 'cxwl-glove-sdk/Third-Party-Notices.txt'
-        foreach($file in $gloveFiles){
-            $gloveMatches=$gloveMatches -and (Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $app $file.Name)).Hash -eq $file.Value
-        }
-        Check 'installed_glove_sdk_and_notices' $gloveMatches
+    $installed=@(Get-ChildItem -LiteralPath $glove -Recurse -File)
+    $gloveMatches=$installed.Count -eq $gloveFiles.Count -and $gloveFiles.Name -contains 'cxwl-glove-sdk/CxwlGlove.dll' -and
+        $gloveFiles.Name -contains 'cxwl-glove-sdk/Third-Party-Notices.txt'
+    foreach($file in $gloveFiles){
+        $gloveMatches=$gloveMatches -and (Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $app $file.Name)).Hash -eq $file.Value
     }
+    Check 'installed_glove_sdk_and_notices' $gloveMatches
     $forbidden=@(Get-ChildItem -LiteralPath $app -Recurse -File | Where-Object {
         $_.Extension -match '^\.(onnx|ovm|engine|safetensors|dctsm|cxm|pdb|rknn|pyd|pyc)$' -or
             $_.Name -match '^python(w|3[0-9.]*)?\.(exe|dll|zip|_pth)$' -or
@@ -155,7 +151,7 @@ try {
     }).Count -eq 0)
     Check 'sdk_3_4_0_abi_3' ($info.sdk_version -ceq '3.4.0' -and $info.sdk_abi -eq 3)
     Check 'tactile_sdk_1_1_1_abi_1' ($info.tactile_sdk_version -ceq '1.1.1' -and $info.tactile_sdk_abi -eq 1)
-    if(!$customer){Check 'glove_sdk_2_4_0_abi_2' ($info.glove_sdk_version -ceq '2.4.0' -and $info.glove_sdk_abi -eq 2)}
+    Check 'glove_sdk_2_4_0_abi_2' ($info.glove_sdk_version -ceq '2.4.0' -and $info.glove_sdk_abi -eq 2)
     Check 'installed_sdk_runtime' (Test-Path (Join-Path $app 'CxwlDepthSdk.dll'))
     foreach($file in 'CxwlDepthSdk.dll','CxwlDepthUsb.dll','CxwlDepthUsbConfig.exe','cxwl-depth-sdk/sdk-manifest.json',
                      'cxwl-depth-sdk/usb/sdk-manifest.json','cxwl-depth-sdk/usb/LICENSE'){
@@ -168,7 +164,7 @@ try {
     if(-not $SmokeOnly){
         $flags=@('workspace-modules-test','port-ui-smoke-test','tactile-serial-test','tactile-visualization-test','tactile-3d-test',
             'tactile-render-test','rv-assist-recovery-test','rv-tuner-test','rv-usb-enrollment-test')
-        if(!$customer){$flags+='glove-sdk-test'}
+        $flags+='glove-sdk-test'
         foreach($flag in $flags){
             $exitCode=Run $exe ('--{0} "{1}"' -f $flag,(Join-Path $logs "$flag.txt")) 420
             $report=Get-Content -LiteralPath "$logs\$flag.txt" -Raw
@@ -227,7 +223,7 @@ try {
     }
     if(-not $SmokeOnly){
         $changes=[ordered]@{reduce=@(2,'/COMPONENTS=magnetic_tactile'); remember=@(2,'')}
-        if(!$customer){$changes['glove']=@(4,'/TYPE=custom /COMPONENTS=tactile_glove')}
+        $changes['glove']=@(4,'/TYPE=custom /COMPONENTS=tactile_glove')
         $changes['camera']=@(1,'/COMPONENTS=depth_camera')
         $changes['reinstall']=@($full,'/TYPE=full')
         foreach($stage in $changes.Keys){

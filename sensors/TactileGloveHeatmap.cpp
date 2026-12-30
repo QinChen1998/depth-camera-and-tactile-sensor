@@ -107,8 +107,8 @@ void TactileGloveCanvas::mapPressureSurface(HousingLayer &layer, const TactilePr
             if (foreground && foreground[at] == m_focusId) continue;
             const int id = owners[at];
             if (focusedLayer && id != m_focusId) continue;
-            const int hand = (id - 1) / FingersPerHand;
-            const auto finger = Finger((id - 1) % FingersPerHand);
+            const int hand = (id - 1) / FocusAreasPerHand;
+            const auto finger = Finger((id - 1) % FocusAreasPerHand);
             const QPointF screen((x + .5) / ratio, (y + .5) / ratio);
             const auto surface = projection.unproject(screen, 1.f / depth[at]) - offsets[hand];
             PressureSample sample;

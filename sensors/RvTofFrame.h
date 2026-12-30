@@ -1,4 +1,5 @@
 #pragma once
+#include "HostTofWarnings.h"
 #include <QtCore/QByteArray>
 #include <QtCore/QJsonArray>
 #include <QtCore/QJsonObject>
@@ -95,7 +96,7 @@ public:
             &&fov.isDouble()&&fov.toDouble()>=0&&fov.toDouble()<=255&&std::floor(fov.toDouble())==fov.toDouble()
             &&(!metadata.contains("dtof_fov_correction")||!metadata.contains("tof_fov_correction")
                 ||metadata["dtof_fov_correction"]==metadata["tof_fov_correction"])
-            &&metadata["tof_warning_flags"]==0&&std::abs(delta)+uncertainty<=FreshRgbPairBudgetMs;
+            &&HostTofWarnings::accepted(metadata["tof_warning_flags"])&&std::abs(delta)+uncertainty<=FreshRgbPairBudgetMs;
         const bool legacy=mode=="H"&&columns()==16&&rows()==16&&metadata["pairing_policy"]==QLatin1String(GlobalScaleReusePolicy)
             &&(metadata["tof_warning_flags"]==0||metadata["tof_warning_flags"]==16)
             &&std::abs(delta)<=GlobalScaleMaxPairDeltaMs;

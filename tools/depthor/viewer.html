@@ -1,0 +1,179 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; script-src 'unsafe-inline'; style-src 'unsafe-inline'">
+<title>DEPTHOR  |  16×16 ToF 同帧对照</title>
+<style>
+:root{color-scheme:dark;--fg:#edf3f3;--muted:#a0b1bc;--cyan:#67e3d2;--line:#303e49}
+*{box-sizing:border-box}
+body{background:#0e151d;color:var(--fg);font:14px/1.5 'Segoe UI','Microsoft YaHei',sans-serif;margin:0}
+main{width:min(96vw,1760px);margin:auto;padding:24px 0}
+header,.row,.tools,.legend,.controls{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+small,.muted,footer{color:var(--muted);font-size:13px}
+.kicker{color:var(--cyan);font-size:12px;font-weight:700;letter-spacing:.11em}
+h1{font-size:26px;font-weight:650;line-height:1.3;margin:4px 0}
+button,select{border:1px solid #394956;border-radius:7px;font:inherit;color:var(--fg);padding:7px 13px;background:#19252f;cursor:pointer}
+button:hover,select:hover,button:focus-visible{border-color:var(--cyan)}
+button[aria-pressed=true]{color:var(--cyan);background:#163335;border-color:#3e7770}
+.controls{justify-content:flex-start;gap:7px}
+.tools{border-top:1px solid var(--line);padding:14px 0 11px;margin-top:16px}
+.legend{gap:9px;color:var(--muted);font-size:13px;font-variant-numeric:tabular-nums}
+#scale{width:170px;height:9px;border-radius:4px}
+#panels{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:10px;margin:4px 0 10px}
+article{background:#17212b;border:1px solid var(--line);border-radius:10px;overflow:hidden}
+article:nth-child(2){border-color:#478d84;background:#132c2e}
+body:has(#baseline:not([hidden])) article:nth-child(2){border-color:var(--line);background:#17212b}
+body:has(#baseline:not([hidden])) article:is(:nth-child(3),:nth-child(5)){border-color:#478d84;background:#132c2e}
+.name.row{flex-wrap:wrap}
+article:nth-child(2) strong{color:var(--cyan)}
+.name,.stat{padding:8px 10px}.name{font-size:15px;gap:0}
+.value{font:600 15px 'Consolas',monospace;color:#ebf0f1}
+.stat{font-size:12px;color:#bcc9d1}
+.image{position:relative;display:block;aspect-ratio:3/4;cursor:crosshair}
+canvas{display:block;width:100%;height:auto}
+.mark{position:absolute;transform:translate(-50%,-50%);width:15px;height:15px;border:2px solid #fff;box-shadow:0 0 0 1px #172730,0 0 0 1px #172730 inset;border-radius:50%;pointer-events:none}
+.zoom{margin-top:2px;aspect-ratio:2;background:#080e12}
+#message{font-weight:600;color:#d2e3ea}
+footer{margin-top:16px;border-top:1px solid var(--line);padding-top:12px;display:grid;gap:5px}
+#status{font-variant-numeric:tabular-nums}
+@media(max-width:1150px){#panels{min-width:1080px}.scroll{overflow-x:auto}.name,.stat{padding:6px}.name,.value{font-size:14px}h1{font-size:22px}}
+</style>
+<main>
+<header>
+<div><div class="kicker">离线回放　 /　 TMF8829　 ·　 16 × 16</div><h1>DEPTHOR 与三种现有模型的同帧对照</h1></div>
+<div class="controls"><button id="prev" aria-label="上一帧">←</button><select id="frames" aria-label="历史帧"></select><button id="next" aria-label="下一帧">→</button></div>
+</header>
+<div class="tools">
+<div class="controls"><select id="baseline" aria-label="对照模型" hidden><option value="edge">对照组 · 原版加边界约束</option><option value="raw">对照组 · 原版</option></select><button id="points" aria-pressed="false">ToF 测点</button><button id="near" aria-pressed="false">近距色阶</button>
+<button id="gap">看窄缝</button><button id="wire">看线缆</button></div>
+<div class="legend"><span>近　0.05 m</span><i id="scale"></i><span id="far">3.00 m　远</span><span>黑色为空值</span></div>
+</div>
+<div class="row muted"><span id="status">载入本地回放…</span><span>同一像素联动　·　点击固定，再点解锁</span></div>
+<div class="scroll"><div id="panels"></div></div>
+<div class="row"><span id="message"></span><span class="muted" id="anchor"></span></div>
+<footer>
+<div>每列下方为同一位置的 4 倍局部放大。列顶读数为圈选像素的相机 Z 预测，单位为米。近距模式将 1 米外的有效值显示为同一颜色，读数保持原值。</div>
+<div id="protocol">每组四种模型使用相同的校正 RGB 和稀疏测点，U+ 与 H 另取同一张原图的宽视场先验。ToF 点显示测区的投影位置，不能作为该像素的独立真值。原始时间差来自录制文件。</div>
+<div>耗时取自预热后单帧推理进程，不含采集和显示。有效比例仅统计 0.05–3 米内的输出。预览读数四舍五入至毫米，原始数据保存在各帧的 depth.f32。</div>
+</footer>
+</main>
+<script>
+const data=/*REPLAY_DATA*/null;
+const el=id=>document.getElementById(id), W=480,H=640;
+const stops=[[255,233,134],[255,148,66],[231,76,75],[174,53,107],[108,57,138],[67,72,150],[42,107,164],[25,133,165],[20,78,107],[17,45,73]];
+const lut=Array.from({length:3001},(_,k)=>{
+ const t=k/3000*(stops.length-1),i=Math.min(stops.length-2,Math.floor(t));
+ return stops[i].map((v,j)=>Math.round(v+(stops[i+1][j]-v)*(t-i)));
+});
+el('scale').style.background='linear-gradient(90deg,'+stops.map(c=>'rgb('+c.join(',')+')').join(',')+')';
+const labels=data.near?data.names.slice(0,5):data.names, views=[];
+const columns=()=>data.near&&el('baseline').value==='raw'?[0,5,2,6,4]:[0,1,2,3,4];
+let frame, dim=3000, pin=true, show=false, pos=[140,275], ticket=0;
+const fmt=z=>z?(z/1000).toFixed(3)+' m':'空值';
+data.frames.forEach((f,i)=>el('frames').add(new Option(String(i+1).padStart(2,'0')+'   /   '+f.tag+'   ·   '+(f.alignment==='local_edge_fit'?'本机对齐':'SDK 参考'),i)));
+for (const [i,label] of labels.entries()){
+ const card=document.createElement('article');
+ card.innerHTML='<div class="name row"><strong></strong><span class="value"></span></div><div class="image"><canvas width="480" height="640"></canvas><div class="mark"></div></div><canvas class="zoom" width="480" height="240"></canvas><div class="stat"></div>';
+ card.querySelector('strong').textContent=label;
+ el('panels').append(card);
+ const main=card.querySelector('canvas'), zoom=card.querySelector('.zoom');
+ const pick=e=>{
+  const r=main.getBoundingClientRect();
+  pos=[Math.min(W-1,Math.max(0,Math.floor((e.clientX-r.left)/r.width*W))),Math.min(H-1,Math.max(0,Math.floor((e.clientY-r.top)/r.height*H)))];
+  inspect();
+ };
+ main.onpointermove=e=>{if(!pin&&frame)pick(e)};
+ main.onclick=e=>{if(frame){pin=!pin;pick(e)}};
+ views.push({main,zoom,mark:card.querySelector('.mark'),value:card.querySelector('.value'),stat:card.querySelector('.stat')});
+}
+function inspect(){
+ if(!frame)return;
+ const [x,y]=pos;
+ const ax=Math.max(0,Math.min(W-120,x-60)),ay=Math.max(0,Math.min(H-60,y-30));
+ for(const [i,v] of views.entries()){
+  v.mark.style.left=(x+.5)/W*100+'%';v.mark.style.top=(y+.5)/H*100+'%';
+  v.value.textContent=i?fmt(v.z[y*W+x]):x+', '+y;
+  const ctx=v.zoom.getContext('2d');
+  ctx.imageSmoothingEnabled=false;
+  ctx.drawImage(v.main,ax,ay,120,60,0,0,480,240);
+  ctx.beginPath();ctx.arc((x-ax+.5)*4,(y-ay+.5)*4,9,0,2*Math.PI);
+  ctx.strokeStyle='#142235';ctx.lineWidth=5;ctx.stroke();ctx.strokeStyle='#fff';ctx.lineWidth=2.5;ctx.stroke();
+ }
+ const dist=p=>Math.hypot(x-p[0],y-p[1]);
+ const p=frame.points.reduce((a,b)=>dist(a)<dist(b)?a:b);
+ el('anchor').textContent='最近投影点相距 '+dist(p).toFixed(1)+' px　 ·　该测区 Z 为 '+fmt(p[2]);
+ el('message').textContent=(pin?'已固定':'跟随指针')+'　 ('+x+', '+y+')　 ·　 480 × 640';
+}
+function paint(){
+ if(!frame)return;
+ for(const [i,v] of views.entries()){
+  const ctx=v.main.getContext('2d');
+  if(i){
+   const img=ctx.createImageData(W,H),a=img.data;
+   for(let k=0;k<v.z.length;k++){
+    const z=v.z[k],c=z?lut[Math.round(Math.min(1,Math.max(0,(z-50)/(dim-50)))*3000)]:[0,0,0];
+    a[4*k]=c[0];a[4*k+1]=c[1];a[4*k+2]=c[2];a[4*k+3]=255;
+   }
+   ctx.putImageData(img,0,0);
+   const [ms,valid]=frame.stats[i-1];
+   v.stat.textContent=ms.toFixed(1)+' ms　 ·　有效 '+valid.toFixed(2)+'%';
+  }else{
+   ctx.drawImage(frame.image,0,0);
+   v.stat.textContent='校正 RGB　 ·　 480 × 640';
+  }
+  if(show){
+   for(const [x,y,z] of frame.points){
+    ctx.beginPath();ctx.arc(x+.5,y+.5,4.5,0,Math.PI*2);
+    ctx.fillStyle='rgb('+lut[Math.max(0,Math.min(3000,Math.round(3000*(z-50)/(dim-50))))].join(',')+')';
+    ctx.fill();ctx.lineWidth=3;ctx.strokeStyle='#051421';ctx.stroke();ctx.lineWidth=1.4;ctx.strokeStyle='#fff';ctx.stroke();
+   }
+  }
+ }
+ inspect();
+}
+async function load(idx){
+ idx=(idx+data.frames.length)%data.frames.length;
+ el('frames').value=idx;
+ const t=++ticket,f=data.frames[idx];
+ frame=null;
+ const picks=columns(), inputs=[f.rgb,...f.z];
+ const images=await Promise.all(picks.map(async index=>{
+  const b=inputs[index];
+  const im=new Image();im.src='data:image/png;base64,'+b;await im.decode();return im;
+ }));
+ if(t!==ticket)return;
+ for(let i=1;i<views.length;i++){
+  views[i].main.closest('article').querySelector('strong').textContent=data.names[picks[i]];
+  const ctx=views[i].main.getContext('2d',{willReadFrequently:true});
+  ctx.drawImage(images[i],0,0);
+  const a=ctx.getImageData(0,0,W,H).data,z=new Uint16Array(W*H);
+  for(let k=0;k<z.length;k++)z[k]=a[4*k]*256+a[4*k+1];
+  views[i].z=z;
+ }
+ frame={...f,image:images[0],stats:picks.slice(1).map(k=>f.stats[k-1])};
+ el('status').textContent=f.tag+'　 ·　 '+f.points.length+' 个有效测点　 ·　'+(f.delta==null?'离线测试时钟':'原始 ToF − RGB 为 '+f.delta+' ms');
+ paint();
+}
+if(data.near){
+ document.querySelector('h1').textContent='DEPTHOR · 近物增强同帧对照';
+ el('baseline').hidden=false;
+ el('baseline').onchange=()=>load(+el('frames').value);
+ el('protocol').textContent='每种尺寸左列为选定的对照组，右列为近物微调加边界修正和近物保护。四列共用同一份 RGB 和 16×16 采样。深度为预测值，测区回波无法提供中心像素真值。';
+}else if(data.trt){
+ document.querySelector('h1').textContent='DEPTHOR · TensorRT 同帧对照';
+ el('protocol').textContent='四列共用同一张校正 RGB 和相同的投影点。边界约束版使用同一次推理中的相对逆深度和局部测距一致性，窄缝仍有错填风险。测区回波不能作为中心像素的独立真值。';
+}
+el('frames').onchange=e=>load(+e.target.value);
+el('next').onclick=()=>load(+el('frames').value+1);
+el('prev').onclick=()=>load(+el('frames').value-1);
+el('near').onclick=()=>{dim=dim===3000?1000:3000;el('near').setAttribute('aria-pressed',dim===1000);el('far').textContent=(dim/1000).toFixed(2)+' m　远';paint()};
+el('points').onclick=()=>{show=!show;el('points').setAttribute('aria-pressed',show);paint()};
+for(const [name,xy] of [['gap',[140,275]],['wire',[186,348]]]){
+ el(name).onclick=()=>{pin=true;pos=xy;const idx=data.frames.findIndex(f=>f.tag==='final15');if(idx>=0)load(idx)};
+ if(!data.frames.some(f=>f.tag==='final15'))el(name).hidden=true;
+}
+document.onkeydown=e=>{if(e.target.tagName==='SELECT')return;if(e.key==='ArrowLeft')el('prev').click();if(e.key==='ArrowRight')el('next').click()};
+load(0);
+</script>
+</html>

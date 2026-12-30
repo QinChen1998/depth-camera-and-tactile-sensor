@@ -22,11 +22,14 @@ public:
     bool startComparison(const QString &python, const QString &output);
     bool running() const;
     void stop();
+signals:
+    void processingChanged();
+    void openRecordingRequested();
 protected:
     void changeEvent(QEvent *e) override;
     void showEvent(QShowEvent *e) override;
 private:
-    void launch();
+    void launch(bool quick=false);
     void translateUi();
     void message(const QString &text);
     void updateSelection();
@@ -37,7 +40,7 @@ private:
     SlamCanvas *m_canvas;
     QCheckBox *m_clock;
     QComboBox *m_method, *m_view, *m_events;
-    QPushButton *m_reset, *m_open, *m_run, *m_rig;
+    QPushButton *m_reset, *m_open, *m_run, *m_rig, *m_quick;
     QLabel *m_message, *m_detail;
     QProcess *m_worker;
     QString m_source, m_output, m_calibration;

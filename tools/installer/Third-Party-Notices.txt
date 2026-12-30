@@ -11,7 +11,7 @@ The separate CXWL USB 1.0.0 extension and its configuration helper use the licen
 CXWL Tactile Sensor SDK 1.1.1 is dynamically linked.
 See cxwl-tactile-sdk/Third-Party-Notices.txt for its component notices.
 
-CXWL Touch Glove SDK 2.4.0 (normal edition only) is dynamically loaded.
+CXWL Touch Glove SDK 2.4.0 is dynamically loaded.
 See cxwl-glove-sdk/Third-Party-Notices.txt for its component notices.
 
 FFmpeg (FFmpeg developers, depth camera only)

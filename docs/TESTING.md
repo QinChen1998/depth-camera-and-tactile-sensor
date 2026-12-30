@@ -13,19 +13,21 @@ python -B tools/run_offline_tests.py --configuration Release --qt-root $qt --out
 python -B tools/run_offline_tests.py --configuration Debug --qt-root $qt --output "$run/Debug"
 ```
 
-运行器默认执行八组。`--flags` 可以选择下表中的子集，也可以追加模块专项。用 `--executable` 检查隔离构建，`--local-runtime` 让测试进程使用 EXE 目录部署的 Qt。正常版含手套时可运行以下命令，客户版只保留 `workspace-modules-test`。
+运行器默认执行八组。`--flags` 可以选择下表中的子集，也可以追加模块专项。用 `--executable` 检查隔离构建，`--local-runtime` 让测试进程使用 EXE 目录部署的 Qt。两版含手套模块时均可运行以下命令。
 
 ```powershell
 python -B tools/run_offline_tests.py --configuration Release --qt-root $qt --output "$run/modules" --flags workspace-modules-test glove-sdk-test
 ```
 
-完整构建的 [工作台模块专项](../tests/WorkspaceModuleTests.cpp) 逐个创建正常版七种、客户版三种非空组合。检查面板顺序和标题、菜单、相机会话、手套关联、布局预设和自动恢复、退出和资源释放。每种组合保留一张默认布局截图。安装构建仅验证所选设备的可用组合和缺失模块的拒绝路径。正常版还检查基础版与 IMU 相机切换时的菜单、录制、自动调平及离线 SYN1 配对。安装增减和卸载见 [按模块安装](MODULAR_INSTALLATION.md)。运行命令和[源码依赖检查](../tests/test_workspace_dependencies.py)见[工作台模块维护](WORKSPACE_MODULES.md#回归检查)。
+完整构建的 [工作台模块专项](../tests/WorkspaceModuleTests.cpp) 在正常版和客户版中分别创建七种非空组合。检查面板顺序和标题、菜单、相机会话、手套关联、布局预设和自动恢复、退出和资源释放。每种组合保留一张默认布局截图。安装构建仅验证所选设备的可用组合和缺失模块的拒绝路径。正常版还检查基础版与 IMU 相机切换时的菜单、录制、自动调平及离线 SYN1 配对。安装增减和卸载见 [按模块安装](MODULAR_INSTALLATION.md)。运行命令和[源码依赖检查](../tests/test_workspace_dependencies.py)见[工作台模块维护](WORKSPACE_MODULES.md#回归检查)。
 
-运行正常版 `port-ui-smoke-test` 前可将 `$env:CXWL_GLOVE_TEST_DIR` 设为含 `SDK/Mapping` 和 `Example/Data` 的 SDK 2.4.0 根目录。额外对照左右两份标准点表的 1004 个坐标、编号和权重，以及 `live.tglv`（1116 帧）、`holdout.tglv`（741 帧）、`five-demo.tglv`（250 帧）和 `five-recovery.tglv`（100 帧）中的原始槽和 SDK 样本推进结果。未设置时仍会运行项目内置的采集、回放和故障测试。合成按压序列输出在报告旁的 `.glove-press.tglv`，共 241 帧，食指指尖 P9 在第 151 帧达到 2400 counts。截图包括全手、定位和窄窗口，合成数据只用于核查显示和交互。全部专项均禁用硬件。Debug 的 `port-ui-smoke-test` 和 `tactile-visualization-test` 含未优化的软件渲染、动画和重连等待，单组上限 240 秒。其余各组和全部 Release 测试上限 150 秒。设置 `DCTS_GLOVE_SDK_DIR` 后，SDK UDP 发送器的回环回归可执行 `python -B tests/test_touchglove_capture.py tools/touchglove/capture.py`。
+两版运行 `port-ui-smoke-test` 前可将 `$env:CXWL_GLOVE_TEST_DIR` 设为含 `SDK/Mapping` 和 `Example/Data` 的 SDK 2.4.0 根目录。额外对照左右两份标准点表的 1004 个坐标、编号和权重，以及 `live.tglv`（1116 帧）、`holdout.tglv`（741 帧）、`five-demo.tglv`（250 帧）和 `five-recovery.tglv`（100 帧）中的原始槽和 SDK 样本推进结果。未设置时仍会运行项目内置的采集、回放和故障测试。合成按压序列输出在报告旁的 `.glove-press.tglv`，共 241 帧，食指指尖 P9 在第 151 帧达到 2400 counts。掌区回放 `.glove-palms.tglv` 共 251 帧，依次演示 A3、E3 单独受力和两区同时受力。截图包括全手、定位和窄窗口，合成数据只用于核查显示和交互。全部专项均禁用硬件。Debug 的 `port-ui-smoke-test` 和 `tactile-visualization-test` 含未优化的软件渲染、动画和重连等待，单组上限 240 秒。其余各组和全部 Release 测试上限 150 秒。设置 `DCTS_GLOVE_SDK_DIR` 后，SDK UDP 发送器的回环回归可执行 `python -B tests/test_touchglove_capture.py tools/touchglove/capture.py`。
 
 客户版先用 `tools/build_desktop.ps1 -Edition Customer` 构建，再将 `--executable` 指向 `x64/Customer/<配置>/触想工作台.exe`。客户版界面专项检查两个 48×32 档位、旧配置回落、主机推理及诊断入口的禁用、米制深度保存和设备管理。
 
-正常版界面专项另测 IMU 姿态、暂停及缺口定位、RGB / ToF / IMU 各自超时、异常中止、损坏索引及跨会话拒绝。客户版验证 IMU 操作和自动调平入口未开放。运行正常版时，若已备有成对的录制和分析目录，可参考 [IMU 与 RGB-D 交接](MOTION_RGBD.md) 设置额外的回放检查。首次构建缺少深度 SDK 时见 [换机后的离线复测](../SDK_SYNC_CHECKLIST.md#换机后的离线复测)。
+两版界面专项均测 IMU 多面标定，包括五面和六面求解、时间异常和振动拒绝、复核保存、设备隔离与倾角恢复。摆放和保存状态截图为 `motion-faces-side.png`、`motion-faces-saved.png`。两版还验证竖放零位、横放切换、倒置、运动拒绝和偏航独立性，保留 `motion-level-usb-up.png` 和 `motion-level-landscape.png`。两版均验证空间测量中的点云调平、两点距离和冻结后切换方向，使用 `motion-spatial-usb-up.png`、`motion-spatial-measure.png` 检查显示。客户版验证水平仪和空间测量共用相机会话，三路录制、离线分析和主窗口点云自动调平入口保持关闭。正常版另测 IMU 姿态、暂停及缺口定位、RGB / ToF / IMU 各自超时、异常中止、损坏索引及跨会话拒绝。运行正常版时，若已备有成对的录制和分析目录，可参考 [IMU 与 RGB-D 交接](MOTION_RGBD.md) 设置额外的回放检查。首次构建缺少深度 SDK 时见 [换机后的离线复测](../SDK_SYNC_CHECKLIST.md#换机后的离线复测)。
+
+正常版界面专项还验证主窗口的「实机录制…」入口、回放返回实机、三路未到齐时禁录、演示和模拟文件只读、回放到分析及 SLAM 的快捷操作。自动化测试可直接用模拟会话生成测试数据，用户界面只允许在实机会话开始录制。
 
 正常版可在上述录制上追加 [SLAM 离线专项](SLAM_OFFLINE.md#离线复测)。`CXWL_MOTION_SLAM_DIR` 指向完整四方案结果目录，`CXWL_MOTION_SLAM_WORKER_PYTHON` 可选填解释器绝对路径以实测启动、取消与重新分析。`CXWL_MOTION_SLAM_CASES_DIR` 可选填 `check_slam.py --stress` 的输出目录，复核黑屏、换场景、时钟异常等文件能否由桌面程序直接加载。
 
@@ -41,7 +43,7 @@ Python 录制读取器另有无设备单元测试。使用已安装 NumPy 与 Op
 
 | 标志 | 覆盖范围 |
 |---|---|
-| `port-ui-smoke-test` | 核对正常版手套 ABI 2 的 338 槽快照、原生 SDK 录制会话、录制元数据和 CSV、回放跳转、峰值选点、2.4.0 通道与测点健康告警、13 区异步历史、回绕、无电、断流、端口占用／重连、绑定手别、安装映射及独立离线入口。三维专项检查每手 162 个 P 点、8 点贴片的 4×7 插值、18 点指尖顶排 4 点、26 点拇指尖标准插值 46 点，以及左右手各间隙的点距和边界。另检查热图在指尖的连续性、曲面覆盖、恢复和箭头。还覆盖模块入口、设置、B 策略、深度与点云等既有 UI 检查。 |
+| `port-ui-smoke-test` | 核对两版手套 ABI 2 的七路和五路快照、原生 SDK 录制会话、录制元数据和 CSV、回放跳转、峰值选点、2.4.0 通道与测点健康告警、13 个指部和 2 个掌区的异步历史、回绕、无电、断流、端口占用／重连、绑定手别、安装映射及独立离线入口。三维专项检查每手 162 个指部和 42 个掌部 P 点、A3 和 E3 镜像编号与各自 5×13 插值、热图隔离与失效清除、8 点贴片的 4×7 插值、18 点指尖顶排 4 点、26 点拇指尖标准插值 46 点，以及左右手各间隙的点距和边界。另检查热图在指尖的连续性、曲面覆盖、恢复和箭头。还覆盖模块入口、设置、B 策略、深度与点云等既有 UI 检查。 |
 | `rv-tuner-test` | 调参协议、互斥、异步停止、板端模式、Native16 分片、8×8 和 16×16 原生 ToF 的设置映射、米制帧与停止释放 |
 | `tactile-serial-test` | 串口协议、型号、零点、失败与恢复 |
 | `tactile-visualization-test` | 触觉显示、面板可见性、选择、曲线和断开 |
@@ -59,6 +61,8 @@ python -B -m unittest discover -s tests -p test_board_bootstrap.py -v
 ```
 
 ## 主机推理与离线回放
+
+正常版 RTX 3080 Ti 的六档见 [Fusion640 验证方法](FUSION640.md)。`--fusion640-path-test` 离线检查 6 个选项、2 个对齐窗口和 2 种输入方向，`--fusion640-live-validation` 单独检查已授权实机的切换、保存和点云。二者都不进入客户版。
 
 `--rv-assist-path-test` 加载本机的 `DctsDepthPro2Worker.exe`，核对 480×640 米制输出、单目结果、F6 Native48 和 B 策略。设 `DCTS_TEST_REUSE_TOF=1` 时要求复用合成 ToF 测量。需要匹配的 `DepthPro2Runtime/` 和兼容 NVIDIA GPU。在独立的 PowerShell 会话中运行，判定读取 JSON 的 `pass` 和进程退出码。
 
@@ -100,9 +104,10 @@ Get-Content -LiteralPath $report
 
 使用正常版开发构建。客户版和安装构建拒绝以下两个测试参数。每次提供一个新建的空目录，报告文件名须以 `.json` 结尾。实机测试和截图可包含现场图像，请保存在本地忽略目录。
 
-- 离线回放使用 `--motion-replay-test <目录>/report.json`。设置 `RV_TEST_OFFLINE_ONLY=1` 和 `DCTS_MOTION_CAPTURE` 指向 `session.json`。可选 `DCTS_MOTION_ANALYSIS`、`DCTS_MOTION_SLAM` 分别指向同一录制生成的 `analysis.json`、`slam.json`，用于检查定位跳转、测量、图层显示和结果绑定。
+- 离线回放使用 `--motion-replay-test <目录>/report.json`。设置 `RV_TEST_OFFLINE_ONLY=1` 和 `DCTS_MOTION_CAPTURE` 指向 `session.json`。可选 `DCTS_MOTION_ANALYSIS`、`DCTS_MOTION_SLAM` 分别指向同一录制生成的 `analysis.json`、`slam.json`，用于检查定位跳转、测量、图层显示和结果绑定。开发版可额外设置 `DCTS_MOTION_RUN_SLAM=1` 与 `DCTS_MOTION_PYTHON` 绝对路径。此时测试先复制录制到验证目录，在副本上点击计算按钮，并核对自动载入、切换到模拟时清空和重新打开后的恢复。需要足够的磁盘空间及支持计算的录制。
+- 实机录制专项通过界面的开始和停止按钮写入三路数据，检查新帧、写入状态、停止后的文件、快捷入口和会话身份。仅在本机隔离目录保存实景录制与预览截图。
 - 实机测试需先确认相机已空闲。使用 `--motion-live-validation <目录>/report.json`，要求在独立进程中关闭离线限制并显式提供 `DCTS_LIVE_ENABLE=1`、`DCTS_LIVE_SERIAL`、`DCTS_ALLOW_SAVED_TOF_SWITCH=1`。只使用已登记设备，测试在临时配置内运行。可用 `DCTS_MOTION_LIVE_REGISTRY` 指定设备库。测试不会为未登记设备执行配对，也不启动手套或触觉串口。
-- `DCTS_MOTION_LIVE_TASK` 选择 `profile` 自动检查基础版或 IMU 版的当前能力和收流、`sync15` / `sync30` 核对 SYN1 配对和 48×32 测量数据、`probe` 短连接、`survey` 能力和切档、`record` JPEG 三流、`rgb8` 无损三流或 `stability` 静置 IMU。`DCTS_MOTION_LIVE_SECONDS` 为录制时长。`profile`、`sync15` 和 `sync30` 仅输出检查报告，未达到指定同步档位时同步专项不会通过。请为 RGB8 显式指定时长。JPEG 支持 2 至 120 秒，RGB8 支持 2 至 8 秒，静置检查最长 3600 秒。无损录制约需 269 MB/s 的写入速度。静置检查只保存 IMU 样本和状态。
+- `DCTS_MOTION_LIVE_TASK` 选择 `profile` 自动检查基础版或 IMU 版的当前能力和收流、`sync15` / `sync30` 核对 SYN1 配对和 48×32 测量数据、`probe` 短连接、`survey` 能力和切档、`record` JPEG 三流、`record15` / `record30` 同步 JPEG 三流并验证首次选目录、`rgb8` 无损三流或 `stability` 静置 IMU。`DCTS_MOTION_LIVE_SECONDS` 为录制时长。`profile`、`sync15` 和 `sync30` 仅输出检查报告，未达到指定同步档位时同步专项不会通过。请为 RGB8 显式指定时长。JPEG 支持 2 至 120 秒，RGB8 支持 2 至 8 秒，静置检查最长 3600 秒。无损录制约需 269 MB/s 的写入速度。静置检查只保存 IMU 样本和状态。
 - 设备断开后，可用 `python -B tools/motion_lab/check_stationary.py <目录>/report.json --output <目录>/stationary.json` 复核功能检查和 IMU 原始计数、量程、时间界限、丢样、饱和、静置噪声和姿态变化。该脚本需要 NumPy 和 OpenCV，只读本地文件。两秒短片仅能检查数据完整性，不能产出合格的静置噪声估计。芯片坐标的稳定性数据不代表相机轴向精度。
 - 先看 `report.json` 的 `still_continuity` 和 `still_attitude`，分别检查传输和每个批次结束时的静置姿态。再看 `stationary.json` 的 `imu.time_flags`、`usable_spans`、`longest_usable_span` 和 `pose`。任何无效计时都会使整段严格连续性检查失败。最长连续区间的统计仅用于排查，不能代替全段结果。`isolated_ticks` 统计经相邻有效时间确认的单次计数异常，仍计入 `invalid_times`。
 - `still_delivery` 记录实机长测首次失败原因、主机最大轮询间隔、IMU 相邻回调到达时间差以及轮询时各流数据的最大年龄。上述时间使用主机单调时钟，不能用于比较曝光时刻或判断板端是否丢样。
@@ -142,7 +147,7 @@ Get-Content -LiteralPath $report
 
 正常版设置 `DCTS_LIVE_UNIDEPTH=1` 可逐档验证 G/B 的实际推理、配对和停采。该环境变量也可用于 `--imaging-switch-validation` 和 `--point-cloud-live-validation`，将 G/B 纳入与 Depth Pro 2-S、48×32 板端档的切换验证。
 
-原生切档、点云、测量和 USB 登记专项在隔离设置中使用独立流。SYN1 同步由运动专项单独核对。测量采集专项默认依次录制 RV1103 普通档 30 秒和 Gemini 335 60 秒。可用 `DCTS_MEASUREMENT_LIVE_SOURCE=rv1103` 或 `gemini335` 单选设备。Gemini 335 使用已安装的 Orbbec SDK v2。设置 `DCTS_MEASUREMENT_LIVE_1200K=1` 验证 RV1103 普通 1200K，设置为 `high_accuracy` 验证高精度 1200K。两档均核对 SDK 版本、模式、网格、帧序号及时间戳，按采集代次和会话逐帧比对保存的距离码、SNR 和有效位。SDK 提供主积分回读时须为 1200K，未提供时报告 `integration_read_back=false`，此时只能确认请求的档位。录制文件位于报告旁的独立目录。
+原生切档、点云、测量和 USB 登记专项在隔离设置中使用独立流。SYN1 同步由运动专项与正常版 Fusion640 实机专项分别核对。测量采集专项默认依次录制 RV1103 普通档 30 秒和 Gemini 335 60 秒。可用 `DCTS_MEASUREMENT_LIVE_SOURCE=rv1103` 或 `gemini335` 单选设备。Gemini 335 使用已安装的 Orbbec SDK v2。设置 `DCTS_MEASUREMENT_LIVE_1200K=1` 验证 RV1103 普通 1200K，设置为 `high_accuracy` 验证高精度 1200K。两档均核对 SDK 版本、模式、网格、帧序号及时间戳，按采集代次和会话逐帧比对保存的距离码、SNR 和有效位。SDK 提供主积分回读时须为 1200K，未提供时报告 `integration_read_back=false`，此时只能确认请求的档位。录制文件位于报告旁的独立目录。
 
 ### 历史 ADB 温升验证入口
 

@@ -167,7 +167,7 @@ void SpatialView::retranslate() {
 }
 void SpatialView::reset() {
     m_video={}; m_depth={}; m_selected.clear();
-    m_targets.clear(); m_points.clear(); m_plane={}; m_correction.reset();
+    m_targets.clear(); m_points.clear(); m_plane={}; m_matchedPose.reset();
     m_buffer->setEntries({});
     m_canvas->setLevelRotation({});
     m_overlay->update();
@@ -184,16 +184,19 @@ void SpatialView::refresh() {
         if (m_depth.sequence) reset();
         return;
     }
-    const auto rotation=m_session->levelAt(tof.generation,tof.sourceNs);
+    const auto pose=m_session->poseAt(tof.generation,tof.sourceNs);
     if (m_depth.sequence==tof.sequence && m_video.sequence==rgb.sequence) {
-        if (rotation!=m_correction) { m_correction=rotation; applyLevel(); }
+        if (pose.has_value()!=m_matchedPose.has_value() || (pose && pose->orientation!=m_matchedPose->orientation)) {
+            m_matchedPose=pose;
+            applyLevel();
+        }
         return;
     }
     m_depth=tof; m_video=rgb;
     m_points=cloud(m_depth);
     m_plane=fitPlane(m_points);
     m_targets=findTargets(m_points,m_plane,m_depth.grid.width());
-    m_correction=rotation;
+    m_matchedPose=pose;
     fillCloud(); applyLevel();
     m_overlay->update();
 }
@@ -211,8 +214,16 @@ void SpatialView::fillCloud() {
     m_buffer->setEntries(entries);
     m_canvas->update();
 }
+void SpatialView::setLevelReference(LevelReference reference) {
+    if (m_reference==reference) return;
+    m_reference=reference;
+    // A frozen frame keeps its own time-matched pose, even if the camera
+    // moves, the user changes tabs, or the live attitude history expires.
+    applyLevel();
+}
 void SpatialView::applyLevel() {
-    m_canvas->setLevelRotation(m_level->isChecked() && m_correction?*m_correction:QQuaternion());
+    m_canvas->setLevelRotation(m_level->isChecked() && m_matchedPose
+        ? m_matchedPose->cloudLevelRotation(m_reference) : QQuaternion());
     describe();
 }
 void SpatialView::select(int idx) {
@@ -223,7 +234,7 @@ void SpatialView::select(int idx) {
 }
 void SpatialView::describe() {
     m_clear->setEnabled(!m_selected.isEmpty());
-    const auto level=!m_level->isChecked()?tr("Original axes"):m_correction?tr("Levelled"):tr("No matched attitude");
+    const auto level=!m_level->isChecked()?tr("Original axes"):m_matchedPose?tr("Levelled"):tr("No matched attitude");
     if (!m_depth.sequence) {
         m_quality->setText(m_session->info().tofMount==CXWL_TOF_MOUNT_0
             ?tr("This 0° ToF mount needs a matching RGB calibration. The reference is for 90°.")

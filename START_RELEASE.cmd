@@ -1,6 +1,7 @@
 @echo off
 chcp 65001 >nul
 setlocal
+if not defined DCTS_MOTION_PYTHON for %%I in (python.exe) do set "DCTS_MOTION_PYTHON=%%~$PATH:I"
 if exist "%~dp0x64\Release\Qt6Multimedia.dll" if exist "%~dp0x64\Release\platforms\qwindows.dll" goto local_runtime
 set "DCTS_QT_ROOT="
 for %%Q in ("E:\Qt\6.11.1\msvc2022_64" "D:\Qt\6.11.1\msvc2022_64") do if not defined DCTS_QT_ROOT if exist "%%~Q\bin\Qt6Multimedia.dll" if exist "%%~Q\plugins\platforms\qwindows.dll" set "DCTS_QT_ROOT=%%~Q"

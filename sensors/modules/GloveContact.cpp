@@ -57,7 +57,7 @@ std::optional<Contact> GloveContactReader::at(qint64 cameraUs,qint64 offsetUs) {
     Contact out;
     out.index=index; out.differenceUs=elapsed-timestamp(); out.right=context.rightHand;
     if (elapsed>=PositionTimeoutUs && locate(elapsed-PositionTimeoutUs)<0) return {};
-    for (int i=0;i<GloveRegions;++i) {
+    for (int i=0;i<FingerRegions;++i) {
         const auto &data=current.positions[i];
         if (data.status!=CXG_VALID || data.count!=WireSlots || !context.zero[i] || !context.mapping.mapped(i)) continue;
         if (elapsed>=PositionTimeoutUs && data.seq==frame.positions[i].seq) continue;

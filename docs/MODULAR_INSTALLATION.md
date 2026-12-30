@@ -6,13 +6,13 @@
 | --- | --- | --- | --- | --- |
 | 深度相机 | `depth_camera` | 1 | 可选 | 可选 |
 | 磁触觉传感器 | `magnetic_tactile` | 2 | 可选 | 可选 |
-| 触觉手套 | `tactile_glove` | 4 | 可选 | 无 |
+| 触觉手套 | `tactile_glove` | 4 | 可选 | 可选 |
 
 静默安装或更新时可指定 `/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /TYPE=custom /COMPONENTS="depth_camera,magnetic_tactile"`。用 `/TYPE=full` 恢复全部模块。显式列表只接受本版提供的模块，拒绝重复、空列表和仅包含基础组件的选择。
 
 ## 程序和文件
 
-- [主工程](../Depth%20Camera%20and%20Tactile%20Sensor.vcxproj) 通过 `DctsModuleMask` 编译所需模块。构建正常版的七种和客户版的三种非空组合。每个安装目录包含一个主程序、一套共用文件及所选模块的 SDK、插件和许可。修改布局、启动参数或安装记录无法启用未编译的模块。实际运行时用 `触想工作台.exe --edition-info` 核对。
+- [主工程](../Depth%20Camera%20and%20Tactile%20Sensor.vcxproj) 通过 `DctsModuleMask` 编译所需模块。每个版本均构建七种非空组合。每个安装目录包含一个主程序、一套共用文件及所选模块的 SDK、插件和许可。修改布局、启动参数或安装记录无法启用未编译的模块。实际运行时用 `触想工作台.exe --edition-info` 核对。
 - [构建脚本](../tools/installer/build.ps1) 逐个部署和检查各组合，生成 `desktop-imaging.json` 及安装清单。同一路径同一内容只打包一次。安装目录中的 `workbench-modules.ini` 保存版本、模块掩码和文件摘要。相机基础版与 IMU 版共用一个模块，功能由设备能力决定。[SDK 依赖](../SDK_SYNC_CHECKLIST.md) 列出两版需要的输入。
 - [安装器](../tools/installer/Dcts.iss) 仅管理清单内的文件，减装时校验旧版文件摘要。遇到被修改的待移除依赖、冲突文件或残留备份时会停止。请保留自己的文件，检查冲突后重试。升级中途失败时恢复原组合。卸载后保留配置和非安装文件。对无模块记录的旧版，仅在原产品已登记的安装目录升级。升级 1.2.1 时会核对并移除旧手套 Python 采集文件和旧版相机许可审核记录。其他旧版本的待减装文件若无法确认摘要，请先核对并备份，再安装同版全部模块，随后重跑安装器选择需要的模块。
 

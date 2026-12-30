@@ -278,14 +278,27 @@ void MeasurementCaptureDialog::acceptAssist(const QByteArray &depth, const QJson
         return;
     const auto &view = RvCameraView::outputProfile(meta["assist_host_model"].toString());
     if (depth.size() != view.depthBytes()) return;
-    const auto format = QJsonObject{{"encoding", "f32_le_metres"}, {"coordinate", "rv_rgb_camera_z"},
+    if (Fusion640::find(m_scheme) && meta["imaging_scheme"] != m_scheme) return;
+    auto format = QJsonObject{{"encoding", "f32_le_metres"}, {"coordinate", "rv_rgb_camera_z"},
         {"width", view.outputWidth}, {"height", view.outputHeight}, {"invalid_code", 0},
         {"depth_K", meta["depth_K"]}, {"imaging_scheme", m_scheme},
         {"source_clock", "host_rgb_decode_monotonic"}};
+    const bool syn1=Fusion640::find(m_scheme) && Fusion640::synchronizedPair(meta);
+    if (syn1) {
+        format["source_clock"]="rv_board_monotonic";
+        format["synchronization"]="SYN1";
+        format["rgb_hz"]=meta["rgb_hz"];
+    }
+    if (Fusion640::find(m_scheme))
+        for (auto key:{"assist_host_model","assist_engine_sha256","assist_output_grid","fusion_calibration_sha256",
+                      "rectify_map_sha256","tof_mount_degrees","valid_z_m","dtof_width","dtof_height","sdk_mode","sensor_mode",
+                      "fusion_alignment","fusion_unit_sha256","fusion_window_xy_px","fusion_unit_offset_px"})
+            format[key]=meta.value(key);
     submitRv({depth, format, fields(meta, {"source_generation", "video_pts_us", "rgb_timestamp_ns",
-                                         "tof_sequence", "tof_timestamp_ns", "tof_reused", "pair_delta_ms", "pair_clock_source",
+                                         "tof_sequence", "tof_timestamp_ns", "tof_reused", "pair_delta_ms", "pair_clock_source", "sync",
                                          "depth_source", "assist_fusion", RvAssistFusion::ProjectionOffsetField}),
-              meta["frame_id"].toInteger(), meta["host_decoded_monotonic_ns"].toInteger(), DepthMeasurement::nowNs()});
+              meta["frame_id"].toInteger(), meta[syn1?"rgb_timestamp_ns":"host_decoded_monotonic_ns"].toInteger(),
+              DepthMeasurement::nowNs()});
 }
 
 void MeasurementCaptureDialog::refresh()

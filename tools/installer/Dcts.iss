@@ -1,17 +1,16 @@
 ﻿#define AppExe "触想工作台.exe"
 #define Inventory "workbench-modules.ini"
+#define FullMask 7
 #ifndef Edition
   #define Edition "Normal"
 #endif
 #if Edition == "Customer"
   #define AppName "触想工作台-客户版"
   #define SetupName AppName
-  #define FullMask 3
   #define AppGuid "782875EB-5F59-4117-AD83-F4BE96E724A3"
 #else
   #define AppName "触想工作台"
   #define SetupName "触想工作台-内测版"
-  #define FullMask 7
   #define AppGuid "E927DDB5-704F-4F63-AEC3-54D67D2B1177"
 #endif
 
@@ -63,9 +62,7 @@ Name: "custom"; Description: "自定义安装"; Flags: iscustom
 Name: "core"; Description: "工作台基础组件"; Types: full custom; Flags: fixed
 Name: "depth_camera"; Description: "深度相机（深度、RGB、点云和测量）"; Types: full
 Name: "magnetic_tactile"; Description: "磁触觉传感器（串口、三维力和曲线）"; Types: full
-#if Edition == "Normal"
 Name: "tactile_glove"; Description: "触觉手套（手形显示、录制和回放）"; Types: full
-#endif
 
 #include SourceLists + "\files.iss"
 
@@ -101,9 +98,7 @@ begin
   Result := 0;
   if WizardIsComponentSelected('depth_camera') then Result := Result + 1;
   if WizardIsComponentSelected('magnetic_tactile') then Result := Result + 2;
-#if Edition == "Normal"
   if WizardIsComponentSelected('tactile_glove') then Result := Result + 4;
-#endif
 end;
 
 function Selected(Masks: String): Boolean;
@@ -128,9 +123,7 @@ begin
     Seen := Seen + Token + ',';
     if Token = 'depth_camera' then Mask := Mask + 1
     else if Token = 'magnetic_tactile' then Mask := Mask + 2
-#if Edition == "Normal"
     else if Token = 'tactile_glove' then Mask := Mask + 4
-#endif
     else if Token <> 'core' then Exit;
   end;
   Result := Mask;
@@ -196,11 +189,7 @@ begin
     Log('Restoring installed components: ' + List);
     { WizardSelectComponents changes the named items only. Clear the
       previous selection before applying a stored subset. }
-#if Edition == "Normal"
     WizardSelectComponents('!depth_camera,!magnetic_tactile,!tactile_glove');
-#else
-    WizardSelectComponents('!depth_camera,!magnetic_tactile');
-#endif
     WizardSelectComponents(List);
   end;
 end;
@@ -353,12 +342,10 @@ begin
     if CompareText(ExpandConstant('{app}'), ExpandConstant('{src}\case-') + IntToStr(I)) = 0 then Allowed := True;
   if not Allowed or not FileExists(ExpandConstant('{src}\validation-only.flag')) then Exit;
   if (WizardForm.TypesCombo.Items.Count <> 2) or
-     (WizardForm.ComponentsList.Items.Count <> {#FullMask == 7 ? 4 : 3}) then Exit;
+     (WizardForm.ComponentsList.Items.Count <> 4) then Exit;
   if (WizardForm.ComponentsList.Checked[1] <> WizardIsComponentSelected('depth_camera')) or
      (WizardForm.ComponentsList.Checked[2] <> WizardIsComponentSelected('magnetic_tactile')) then Exit;
-#if Edition == "Normal"
   if WizardForm.ComponentsList.Checked[3] <> WizardIsComponentSelected('tactile_glove') then Exit;
-#endif
 #endif
   Log('Selected modules: ' + WizardSelectedComponents(False));
   Result := InspectPayload;

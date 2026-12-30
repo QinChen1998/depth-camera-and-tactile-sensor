@@ -8,14 +8,17 @@
 #include "../sensors/motion/MotionGeometry.h"
 #include "../sensors/motion/MotionReview.h"
 #include "../sensors/motion/MotionWindow.h"
+#include "../sensors/motion/MotionSlam.h"
 #include <QApplication>
 #include <QCheckBox>
 #include <QComboBox>
 #include <QDir>
 #include <QElapsedTimer>
+#include <QFileDialog>
 #include <QFileInfo>
 #include <QJsonDocument>
 #include <QLabel>
+#include <QLineEdit>
 #include <QMouseEvent>
 #include <QPushButton>
 #include <QSaveFile>
@@ -24,6 +27,7 @@
 #include <QThread>
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 
 namespace {
 using namespace Motion;
@@ -135,7 +139,7 @@ void measure(Window &window, Result &out) {
     out.test("paired_frame_identity",s->info().accepts(d) && s->info().accepts(v) && delta<=120000000);
     QJsonObject summary{{"points",points.size()},{"visible",visible.size()},{"plane_cells",plane.inliers},
         {"plane_rms_m",plane.rms},{"normal",xyz(plane.normal)},{"targets",targets.size()},
-        {"pair_arrival_ms",delta/1.e6},{"correction_available",bool(s->levelAt(d.generation,d.sourceNs))}};
+        {"pair_arrival_ms",delta/1.e6},{"correction_available",bool(s->poseAt(d.generation,d.sourceNs))}};
     out.test("two_reliable_cells",visible.size()>=2);
     if (visible.size()>=2) {
         const auto &a=visible.first(), &b=visible.last();
@@ -258,19 +262,82 @@ bool sampleImu(Session &s, Result &out,int seconds) {
     return continuous;
 }
 
-bool record(Session &s,Result &out,int seconds,bool lossless) {
-    QString error;
-    if (!s.startRecording(out.output.absolutePath(),lossless,error)) {
-        out.data["record_error"]=error;
+bool record(Window &window,Result &out,int seconds,bool lossless) {
+    auto &s=*window.session();
+    auto *recordButton=window.findChild<QPushButton *>("motionRecord");
+    auto *raw=window.findChild<QCheckBox *>("motionLossless");
+    auto *preview=window.findChild<QWidget *>("motionCapturePreview");
+    auto *play=window.findChild<QPushButton *>("motionReplaySaved");
+    auto *slam=window.findChild<QPushButton *>("motionSlamSaved");
+    auto *target=window.findChild<QLineEdit *>("motionPath");
+    const auto epoch=s.info().epoch;
+    const auto generation=s.info().generation;
+    const auto frame=s.video().sequence;
+    const bool firstUse=s.info().syncRgbHz!=0;
+    const bool ready=recordButton && raw && preview && play && slam && target
+        && (firstUse?target->text().isEmpty():QDir(target->text())==out.output) && waitUntil(8000,[&]{
+            return window.isVisible() && preview->isVisible() && preview->property("hasFrame").toBool()
+                && recordButton->isEnabled() && s.tripleReady() && s.video().sequence>frame
+                && s.info().epoch==epoch && s.info().generation==generation
+                && s.source()==Session::Source::Camera && !s.info().simulated;
+        });
+    out.test("live_preview_and_fresh_streams",ready);
+    if (!ready) return false;
+    raw->setChecked(lossless);
+    const auto previewImage=window.grab();
+    const auto initialCounts=s.samplesReceived();
+    QTimer choose;
+    if (firstUse) {
+        // Exercise the first-use folder picker in the isolated profile.
+        choose.setSingleShot(true);
+        QObject::connect(&choose,&QTimer::timeout,&window,[&]{
+            auto *picker=window.findChild<QFileDialog *>();
+            if (!picker) picker=qobject_cast<QFileDialog *>(QApplication::activeModalWidget());
+            if (!picker) return;
+            QTimer::singleShot(5000,picker,&QDialog::reject);
+            picker->setDirectory(out.output);
+            if (picker->fileMode()!=QFileDialog::Directory || QDir(picker->selectedFiles().value(0))!=out.output)
+                picker->reject();
+            else static_cast<QDialog *>(picker)->accept();
+        });
+        choose.start(300);
+    }
+    recordButton->click();
+    if (firstUse) out.test("first_recording_folder",QDir(QSettings().value("motion/recordingParent").toString())==out.output);
+    if (!waitUntil(4000,[&]{return s.recorder().writing();})) {
+        if (const auto *label=window.findChild<QLabel *>("motionResult")) out.data["record_error"]=label->text();
+        out.test("live_preview",previewImage.save(out.output.filePath("camera-preview.png")));
         return false;
     }
+    out.test("fresh_samples_after_click",s.samplesReceived()>initialCounts && s.info().generation==generation);
     const auto &r=s.recorder();
     const auto dir=r.directory();
     out.data["recording"]=QFileInfo(dir).fileName();
     out.save();
-    const bool ended=waitUntil(seconds*1000,[&]{return !r.writing();});
-    s.stopRecording();
+    QPixmap recordingImage;
+    const bool ended=waitUntil(seconds*1000,[&]{
+        if (recordingImage.isNull() && r.elapsedNs()>700000000) {
+            recordingImage=window.grab();
+            out.test("recording_controls",!raw->isEnabled() && !play->isVisible() && !slam->isVisible()
+                && recordButton->property("recording").toBool());
+        }
+        return !r.writing();
+    });
+    if (r.writing()) recordButton->click();
+    if (r.writing()) { s.stopRecording(); out.test("stop_button",false); }
     if (!waitUntil(30000,[&]{return !s.draining();})) return false;
+    out.test("live_preview",previewImage.save(out.output.filePath("camera-preview.png")));
+    out.test("live_writing",recordingImage.save(out.output.filePath("camera-writing.png")));
+    QString replay;
+    int page=-1;
+    QObject context;
+    QObject::connect(&window,&Window::playbackRequested,&context,[&](const QString &path,int index){ replay=path;page=index; });
+    play->click();
+    out.test("camera_replay_shortcut",play->isVisible() && page==2 && QFileInfo(replay)==QFileInfo(QDir(dir).filePath("session.json"))
+        && QFileInfo(target->text())==QFileInfo(replay));
+    slam->click();
+    out.test("camera_slam_shortcut",slam->isVisible() && page==4 && QFileInfo(replay)==QFileInfo(QDir(dir).filePath("session.json"))
+             && out.grab(window,"camera-finished"));
     QFile file(QDir(dir).filePath("session.json"));
     if (!file.open(QIODevice::ReadOnly)) return false;
     const auto header=QJsonDocument::fromJson(file.readAll()).object();
@@ -279,10 +346,11 @@ bool record(Session &s,Result &out,int seconds,bool lossless) {
                            "tof_sequence_gaps","imu_sequence_gaps","error"})
         out.data[key]=header[key];
     Reader reader;
+    QString error;
     const bool readable=reader.open(dir,error);
-    out.test("recording_bound_to_capture",readable && !reader.info().simulated && reader.info().mode==1
+    out.test("recording_bound_to_capture",readable && !reader.info().simulated && reader.info().mode==1 && reader.info().lossless==lossless
         && reader.info().epoch==s.info().epoch && reader.info().generation==s.info().generation
-        && reader.info().lossless==lossless && reader.info().tofMount==s.info().tofMount);
+        && reader.info().tofMount==s.info().tofMount && reader.info().syncRgbHz==s.info().syncRgbHz);
     return !ended && r.error().isEmpty() && readable && header["status"]=="complete"
         && reader.duration()>(seconds-.6)*1.e9;
 }
@@ -305,7 +373,9 @@ void replay(Result &out) {
     out.data["middle"]=snapshot(*s);
     out.test("replay_three_streams",s->imuFresh() && s->imagesFresh() && !s->tripleReady());
     auto *recordButton=window.findChild<QPushButton *>("motionRecord");
-    out.test("read_only_replay",recordButton && !recordButton->isEnabled());
+    out.test("read_only_replay",recordButton && !recordButton->isEnabled() && recordButton->isHidden());
+    auto *back=window.findChild<QPushButton *>("motionReturnToCamera");
+    out.test("standalone_no_live_switch",back && back->isHidden());
     out.test("replayed_pose",s->pose().valid);
     out.test("replay_pose_snapshot",out.grab(window,"attitude"));
     const auto before=s->depth().sequence;
@@ -316,7 +386,60 @@ void replay(Result &out) {
     out.test("previous_tof",seekDone() && player->paused() && s->depth().sequence<after);
     measure(window,out);
     window.showPage(2);
-    out.test("recording_view",out.grab(window,"recording"));
+    auto *preview=window.findChild<QWidget *>("motionCapturePreview");
+    auto *coverage=window.findChild<QLabel *>("motionDepthCount");
+    auto *state=window.findChild<QLabel *>("motionState");
+    auto *trajectory=window.findChild<QPushButton *>("motionSlamSaved");
+    auto *tabs=window.findChild<QTabWidget *>("motionTabs");
+    auto *path=window.findChild<QLineEdit *>("motionPath");
+    out.test("recording_view",preview && preview->property("hasFrame").toBool() && path
+        && QFileInfo(path->text())==QFileInfo(player->sourceFile()) && out.grab(window,"recording"));
+    const auto &depth=s->depth();
+    int measured=0;
+    for (int i=0;i<depth.mask.size();++i) {
+        float distance;
+        std::memcpy(&distance,depth.radial.constData()+i*4,4);
+        measured+=depth.mask.at(i) && distance>0 && distance<=16.384f;
+    }
+    out.data["preview_ranges"]=measured;
+    out.data["file_invalid_times"]=player->recording()->invalidImuTimes();
+    out.test("native_range_coverage",coverage && coverage->isVisible()
+        && coverage->text().contains(QString("%1 / %2").arg(measured).arg(depth.mask.size())));
+    if (player->recording()->invalidImuTimes())
+        out.test("file_clock_warning",state && state->text().contains(QString::number(player->recording()->invalidImuTimes())));
+    if (trajectory && trajectory->isVisible()) trajectory->click();
+    auto *calculate=window.findChild<QPushButton *>("motionSlamBegin");
+    auto *method=window.findChild<QComboBox *>("motionSlamMode");
+    out.test("slam_for_open_recording",tabs && tabs->currentIndex()==4 && calculate && method
+        && out.grab(window,"slam-ready"));
+    if (qEnvironmentVariable("DCTS_MOTION_RUN_SLAM")=="1") {
+        // Only compute on a private copy, so the test creates nothing beside the input.
+        QDir temp(out.output.filePath("copy"));
+        bool copied=temp.mkpath(".");
+        const auto original=QFileInfo(player->sourceFile()).dir();
+        for (const auto &name:{"session.json","frames.jsonl","rgb.bin","tof.bin","imu.bin"})
+            copied=copied && QFile::copy(original.filePath(name),temp.filePath(name));
+        auto *panel=window.findChild<SlamPanel *>();
+        auto *open=window.findChild<QPushButton *>("motionOpen");
+        const bool canRun=copied && window.play(temp.filePath("session.json")) && calculate && calculate->isVisible()
+            && calculate->isEnabled() && panel && method && open && QFileInfo(qEnvironmentVariable("DCTS_MOTION_PYTHON")).isFile();
+        if (canRun) calculate->click();
+        const bool started=canRun && panel->running() && player->paused() && !open->isEnabled();
+        out.test("slam_button_starts_and_locks_source",started);
+        const bool done=started && waitUntil(150000,[&]{return !panel->running();})
+            && method->count()==(s->info().referenceProjectionAllowed()?4:1) && open->isEnabled() && !calculate->isVisible();
+        out.test("slam_button_loads_new_result",done && out.grab(window,"slam-computed"));
+        if (!done) return;
+        auto *demo=window.findChild<QPushButton *>("motionDemo");
+        if (demo) demo->click();
+        window.showPage(4);
+        out.test("slam_clears_on_demo",!player->recording() && method->count()==0 && !recordButton->isEnabled());
+        const bool reopened=window.play(file);
+        player->pause(true);
+        out.test("slam_remembers_matching_result",reopened && method->count()>0);
+        player->seek(player->durationNs()/2);
+        out.test("return_to_recording",seekDone());
+    }
     if (!s->info().referenceProjectionAllowed()) {
         window.showPage(3);
         auto *run=window.findChild<QPushButton *>("motionRun");
@@ -364,9 +487,12 @@ void replay(Result &out) {
 
 
 void live(Result &out,const QString &task,int seconds) {
+    const bool syncRecording=task=="record15" || task=="record30";
+    if (syncRecording) QSettings().remove("motion/recordingParent");
+    else QSettings().setValue("motion/recordingParent",out.output.absolutePath());
     QSettings().setValue("depth/imagingScheme",QLatin1String(RvSessionController::Native48ExtendedIntegrationScheme));
     QSettings().setValue("motion/enable",true);
-    const int syncHz=task=="sync15"?15:task=="sync30"?30:0;
+    const int syncHz=(task=="sync15" || task=="record15")?15:(task=="sync30" || task=="record30")?30:0;
     QSettings().setValue("motion/syncRgbHz",syncHz);
     RvSessionController controller;
     controller.initializeDepthSdk();
@@ -526,9 +652,9 @@ void live(Result &out,const QString &task,int seconds) {
         if (task=="stability") {
             window.hide();
             out.test("still_continuity",sampleImu(s,out,seconds));
-        } else if (task=="record" || task=="rgb8") {
+        } else if (task=="record" || task=="rgb8" || (syncRecording && sdk->activeSyncHz()==syncHz)) {
             window.showPage(2);
-            out.test("record_and_drain",record(s,out,seconds,task=="rgb8"));
+            out.test("record_and_drain",record(window,out,seconds,task=="rgb8"));
         } else if (survey) {
             const auto modes=cap.imu_modes;
             auto *zero=window.findChild<QPushButton *>("motionZero");
@@ -623,7 +749,7 @@ int runMotionValidation(const QString &path,bool hardware) {
     if (hardware && (qEnvironmentVariable("RV_TEST_OFFLINE_ONLY")=="1"
         || qEnvironmentVariable("DCTS_LIVE_ENABLE")!="1" || qEnvironmentVariable("DCTS_LIVE_SERIAL").isEmpty()
         || qEnvironmentVariable("DCTS_ALLOW_SAVED_TOF_SWITCH")!="1"
-        || !QStringList{"survey","probe","profile","sync15","sync30","record","rgb8","stability"}.contains(task)
+        || !QStringList{"survey","probe","profile","sync15","sync30","record","record15","record30","rgb8","stability"}.contains(task)
         || seconds<2 || seconds>(task=="stability"?3600:task=="rgb8"?8:120))) return 3;
     if (!hardware && qEnvironmentVariable("RV_TEST_OFFLINE_ONLY")!="1") return 3;
     const QFileInfo result(path);

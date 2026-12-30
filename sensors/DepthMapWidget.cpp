@@ -1,4 +1,5 @@
 #include "DepthMapWidget.h"
+#include "DepthorClip.h"
 #include "../AppEdition.h"
 #include "RvCameraView.h"
 #include "../UiStyle.h"
@@ -107,6 +108,9 @@ DepthMapWidget::DepthMapWidget(QWidget *parent)
     m_rvModel->setObjectName("rvDepthModel");
     for (const auto &scheme : AppEdition::imagingSchemes())
         m_rvModel->addItem(QString(), scheme);
+#ifndef DCTS_CUSTOMER_BUILD
+    m_rvModel->setMaxVisibleItems(m_rvModel->count());
+#endif
     m_rvModel->setMinimumWidth(0);
     m_rvModel->setSizeAdjustPolicy(QComboBox::AdjustToContents);
     m_rvModel->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Preferred);
@@ -351,6 +355,13 @@ QWidget *DepthMapWidget::createProjectionControls()
     auto *row = new QHBoxLayout(group);
     row->setContentsMargins(0, 0, 0, 0);
     row->setSpacing(ImagePresentation::Spacing);
+    m_fusionUnit = new QCheckBox(group);
+    m_fusionUnit->setObjectName("fusion640UnitAlignment");
+    row->addWidget(m_fusionUnit);
+    connect(m_fusionUnit,&QCheckBox::toggled,this,[this](bool enabled) {
+        if (m_session) m_session->setFusionUnitEnabled(enabled);
+        syncProjectionOffset();
+    });
     m_projectionOffsetLabel = new QLabel(group);
     m_projectionOffsetLabel->setObjectName("tofProjectionOffset");
     row->addWidget(m_projectionOffsetLabel);
@@ -380,6 +391,10 @@ void DepthMapWidget::syncProjectionOffset()
 {
     if (!m_projectionControls) return;
     const auto offset = m_session ? m_session->tofProjectionOffset() : QPoint{};
+    const QSignalBlocker block(m_fusionUnit);
+    const bool available=m_session && m_session->fusion640Selected() && m_session->fusionUnitAvailable();
+    m_fusionUnit->setVisible(available);
+    m_fusionUnit->setChecked(available && m_session->fusionUnitEnabled());
     if (m_session && m_session->benefitSelected()) {
         m_projectionOffsetLabel->setText(tr("Fixed calibration"));
         return;
@@ -459,6 +474,8 @@ void DepthMapWidget::retranslateUi()
     m_applyColorRange->setText(tr("Apply"));
     m_saveButton->setText(tr("Save depth map"));
     if (m_recordButton) {
+        m_fusionUnit->setText(tr("Unit alignment"));
+        m_fusionUnit->setToolTip(tr("Apply this camera’s measured offset and shared RGB crop. Disable for the SDK reference. Reset the manual offset separately."));
         m_projectionControls->setToolTip(tr("Move by one grid pixel, or five with Shift. Δx and Δy use the unrotated 480×640 grid. The depth map and point cloud use this alignment."));
         for (const auto &direction : ProjectionDirections)
             m_projectionControls->findChild<QToolButton *>(QLatin1String(direction.name))->setAccessibleName(tr(direction.description));
@@ -470,11 +487,14 @@ void DepthMapWidget::retranslateUi()
         m_tofPointsButton->setToolTip(tr("Point centers use the measured depth color. White outlines mark points used to correct this frame."));
         m_pairedRgbButton->setText(m_pairedRgbButton->isChecked()?tr("Return to depth"):tr("ToF / RGB alignment"));
         m_pairedRgbButton->setToolTip(tr("Show projected ToF points on the RGB image paired with this depth frame."));
-        if(!m_recorder)m_recordButton->setText(tr("Record diagnostic (10 s)"));
+        if(!m_recorder && !clipActive())m_recordButton->setText(tr("Record diagnostic (10 s)"));
         m_recordButton->setToolTip(tr("Record paired RGB, native ToF, monocular and corrected depth for 10 seconds (about 1 GB)."));
         m_openRecording->setText(tr("Open recording folder"));
     }
     m_saveCamera->setText(tr("Save camera image too"));
+#ifndef DCTS_CUSTOMER_BUILD
+    m_saveCamera->setToolTip(tr("For DEPTHOR, also save the paired ToF samples and projected points for offline replay."));
+#endif
     m_rvModelCaption->setText(tr("Imaging scheme:"));
     m_rvStart->setText(tr("Start"));
     m_rvStop->setText(tr("Stop"));
@@ -489,6 +509,15 @@ void DepthMapWidget::retranslateUi()
     label(RvSessionController::GlobalRgbImagingScheme,tr("Host-assisted inference G"));
     label(RvSessionController::ReuseLatestTofImagingScheme,tr("Host-assisted inference B"));
     label(RvSessionController::BenefitScheme,tr("Dual ToF Benefit (preview)"));
+#ifndef DCTS_CUSTOMER_BUILD
+    for (const auto &p:Fusion640::Profiles)
+        label(p.id,p.python()?QStringLiteral("DEPTHOR Large · PyTorch · 0.05–3 m")
+            :p.nearTuned()?tr("%1 · TensorRT · Near (trial) · 0.05–3 m").arg(QLatin1String(p.engine->name))
+            :p.edge?tr("%1 · TensorRT · Edge (trial) · 0.05–3 m").arg(QLatin1String(p.engine->name))
+            :p.depthor()?QStringLiteral("%1 · TensorRT · 0.05–3 m").arg(QLatin1String(p.engine->name))
+            :QStringLiteral("%1 %2 · 0.05–%3 m").arg(p.prior?QStringLiteral("UniDepth"):QStringLiteral("Fusion640"),
+                QLatin1String(p.engine->name)).arg(p.limit));
+#endif
     label(RvSessionController::Native48ExtendedIntegrationScheme,tr("Board inference"));
     label(RvSessionController::Native48HighAccuracy1200KScheme,tr("Board inference high accuracy"));
     for (const auto &preset : RvDtofCandidates::SensorDepthPresets)
@@ -623,6 +652,9 @@ void DepthMapWidget::setSessionController(RvSessionController *controller)
     // A recovery window belongs to one source. Rebinding never carries the
     // previous source's displayed pixels into the new session.
     m_rvCanvas->clear();m_assistCanvas->clear();
+#ifndef DCTS_CUSTOMER_BUILD
+    if (m_clip) m_clip->stop("camera_changed");
+#endif
     m_session = controller;
     clearRvDepth(tr("RV session changed"));
     clearAssistDepth(tr("RV session changed"));
@@ -639,8 +671,11 @@ void DepthMapWidget::setSessionController(RvSessionController *controller)
         connect(m_session,&RvSessionController::dtofCandidateSelectionChanged,this,&DepthMapWidget::syncSessionControls);
         connect(m_session,&RvSessionController::assistStateChanged,this,&DepthMapWidget::syncSessionControls);
         connect(m_session, &RvSessionController::tofProjectionOffsetChanged, this, [this] {
+#ifndef DCTS_CUSTOMER_BUILD
+            if (m_clip) m_clip->stop("alignment_changed");
+#endif
             m_assistSnapshot = {};
-            if (m_session->monocularDisplay() || m_session->userStopped())
+            if (m_session->monocularDisplay() || m_session->userStopped() || m_session->fusion640Selected())
                 m_assistCanvas->clear(tr("Waiting for the next aligned frame..."));
             syncProjectionOffset();
             updateRvPresentation();
@@ -657,6 +692,11 @@ void DepthMapWidget::setSessionController(RvSessionController *controller)
         connect(m_session,&RvSessionController::imagingSwitchAborted,this,[this]{cancelImagingSwitchUi();});
         connect(m_session,&RvSessionController::assistDepthSnapshotReady,this,&DepthMapWidget::acceptAssistSnapshot);
         connect(m_session,&RvSessionController::assistDepthStreamCleared,this,&DepthMapWidget::clearAssistDepth);
+#ifndef DCTS_CUSTOMER_BUILD
+        connect(m_session,&RvSessionController::depthorDiagnosticEvent,this,[this](const QJsonObject &e){
+            if (m_clip && m_session && m_clipEpoch==m_session->presentationEpoch()) m_clip->event(e);
+        });
+#endif
         connect(m_session,&RvSessionController::recoveryDisplayExpired,this,[this] {
             if(m_rvCanvas->frameHeld())clearRvDepth(tr("No fresh dToF data"));
             if(m_assistCanvas->frameHeld())clearAssistDepth(tr("No fresh dToF data"));
@@ -693,14 +733,15 @@ void DepthMapWidget::syncSessionControls()
     const bool assisting=m_session&&m_session->hostHdAssist()&&m_session->assistDepthEnabled();
     if (m_benefitStatus) {
         const bool preview = m_session && m_session->benefitSelected();
-        m_benefitStatus->setVisible(preview);
-        if (preview) m_benefitStatus->setText(m_session->assistDepthInfoText());
+        const bool status=preview || (assisting && m_session->fusion640Selected());
+        m_benefitStatus->setVisible(status);
+        if (status) m_benefitStatus->setText(m_session->assistDepthInfoText());
         if (preview && m_pairedRgbButton->isChecked()) m_pairedRgbButton->setChecked(false);
         if (preview && m_tofPointsButton->isChecked()) m_tofPointsButton->setChecked(false);
     }
     const bool monocular=m_session&&m_session->monocularDisplay();
     if (m_monocularButton) {
-        m_monocularButton->setVisible(assisting);
+        m_monocularButton->setVisible(assisting && !m_session->fusion640Selected());
         if(monocular!=m_monocularButton->isChecked()){
             const QSignalBlocker block(m_monocularButton);
             m_monocularButton->setChecked(monocular);
@@ -750,7 +791,23 @@ void DepthMapWidget::syncSessionControls()
                 const auto error=m_session?m_session->hostInferencePreflightError(id):QString();
                 items->item(i)->setEnabled(offerAssist&&error.isEmpty());
                 QString description = tr("Depth Pro 2-S uses 480×640 RGB and the latest eligible ToF measurement.");
-                if (id == QLatin1String(RvSessionController::GlobalRgbImagingScheme))
+                if (const auto *p=Fusion640::find(id)) {
+                    if (p->nearTuned()) {
+                        description=tr("Fine-tuned for close objects. Uses 16×16 ToF, edge correction and near-surface protection. Depth in gaps remains an estimate.");
+                        if (p->engine->kernelMinMass>0.)
+                            description+=QStringLiteral(" ")+tr("Small can overestimate depth in narrow gaps or leave them empty. Prefer Large for distant backgrounds.");
+                    } else if (p->edge)
+                        description=tr("Experimental. Same DEPTHOR pass with relative depth and robust ToF corrections. Small gaps may remain unreliable.");
+                    else if (p->depthor())
+                        description=tr("DEPTHOR · %1 FP32 · RGB + 16×16 ToF → 480×640 camera Z. Depth between samples is predicted.")
+                            .arg(p->python()?QStringLiteral("PyTorch"):QStringLiteral("TensorRT"));
+                    else if (p->prior)
+                        description=tr("RTX 3080 Ti · %1 + 16×16 ToF → 480×640 camera Z. May predict beyond local ToF support.")
+                            .arg(p->large ? QStringLiteral("UniDepthV2 + Fusion640 Large") : QStringLiteral("UniDepthV2"));
+                    else description=tr("RTX 3080 Ti · FP32 · %1×%2 ToF + RGB → 480×640 camera Z. Missing depth remains invalid.")
+                        .arg(p->columns()).arg(p->rows());
+                }
+                else if (id == QLatin1String(RvSessionController::GlobalRgbImagingScheme))
                     description = tr("UniDepth V2 uses each eligible ToF measurement once.");
                 else if (id == QLatin1String(RvSessionController::ReuseLatestTofImagingScheme))
                     description = tr("UniDepth V2 reuses the latest eligible ToF measurement.");
@@ -798,15 +855,45 @@ void DepthMapWidget::acceptAssistSnapshot(const QByteArray &depth,const QJsonObj
     if(!m_session||!m_session->assistDepthEnabled())return;
     if(!m_assistCanvas->setDepth(depth,metadata,diagnostic,camera,tof)){clearAssistDepth(tr("Invalid host assisted depth result"));return;}
     m_assistSnapshot={depth,{},camera,metadata,QDateTime::currentDateTimeUtc()};
+#ifndef DCTS_CUSTOMER_BUILD
+    if (metadata["depth_source"]=="depthor") m_assistSnapshot.depthorInput=tof;
+#endif
     if(m_recorder)m_recorder->append(depth,metadata,inferenceInput,tof,diagnostic);
+#ifndef DCTS_CUSTOMER_BUILD
+    if (m_clip) m_clip->append(depth,metadata,inferenceInput,tof);
+#endif
     updateRvPresentation();
 }
 void DepthMapWidget::clearAssistDepth(const QString &reason)
 {
     if(m_recorder)m_recorder->stop();
+#ifndef DCTS_CUSTOMER_BUILD
+    // A transient expiry is precisely the interval the clip should diagnose.
+    // A stop, device switch or epoch change must never splice two sessions.
+    if (m_clip) {
+        m_clip->event({{"type","depth_cleared"},{"reason",reason.left(256)}});
+        if (!m_session || m_session->userStopped() || m_session->presentationEpoch()!=m_clipEpoch
+            || m_session->assistHostModel()!=m_clipModel) m_clip->stop("session_ended");
+    }
+#endif
     m_assistSnapshot={};
     if(m_session&&m_session->retainingRecoveryDisplay())m_assistCanvas->holdFrame();else m_assistCanvas->clear(UiStyle::depthErrorText(reason));
     updateRvPresentation();
+}
+
+bool DepthMapWidget::clipActive() const
+{
+#ifndef DCTS_CUSTOMER_BUILD
+    return bool(m_clip);
+#else
+    return false;
+#endif
+}
+
+bool DepthMapWidget::depthorSelected() const
+{
+    const auto *p=m_session?Fusion640::find(m_session->assistHostModel()):nullptr;
+    return p && p->depthor();
 }
 
 void DepthMapWidget::updateRvPresentation()
@@ -818,12 +905,25 @@ void DepthMapWidget::updateRvPresentation()
         const bool hasFreshRgb=diagnosticsReady&&!m_assistSnapshot.metresFloat32LE.isEmpty()&&m_assistCanvas->hasPairedRgb();
         const bool viewingRgb=m_pairedRgbButton->isChecked();
         m_diagnosticsRow->setVisible(assisting);
+        const bool fusion=assisting && m_session->fusion640Selected();
         m_projectionControls->setEnabled(diagnosticsReady && !m_session->retainingRecoveryDisplay());
+        const bool depthor=fusion && depthorSelected();
+        const bool recording=clipActive();
+        const bool recordable=!fusion || depthor;
+        m_recordButton->setVisible(recordable || recording);
+        m_openRecording->setVisible(recordable || !m_recordingFolder.isEmpty());
+        if (!recording && !m_recorder) {
+            m_recordButton->setText(depthor?tr("Record RGB + depth (10 s)"):tr("Record diagnostic (10 s)"));
+            m_recordButton->setToolTip(depthor
+                ?tr("Save an MP4 preview, calibrated RGB, native ToF, XYZ, depth and timestamps. Allow 1 GiB. Click again to stop.")
+                :tr("Record paired RGB, native ToF, monocular and corrected depth for 10 seconds (about 1 GB)."));
+        }
         m_recordStatus->setVisible(assisting&&!m_recordStatus->text().isEmpty());
         m_pairedRgbButton->setEnabled(hasFreshRgb||(assisting&&viewingRgb));
         m_tofPointsButton->setEnabled(hasFreshRgb&&!viewingRgb);
-        m_recordButton->setEnabled(hasFreshRgb&&!m_recorder&&!m_session->retainingRecoveryDisplay());
-        m_monocularButton->setEnabled(m_depthTabs->currentIndex()==1&&!m_switchUiActive&&!viewingRgb
+        m_recordButton->setEnabled(recording || (recordable && hasFreshRgb && !m_recorder
+            && !m_session->retainingRecoveryDisplay() && (!depthor || !m_assistSnapshot.cameraImage.isNull())));
+        m_monocularButton->setEnabled(!fusion&&m_depthTabs->currentIndex()==1&&!m_switchUiActive&&!viewingRgb
             &&(m_monocularButton->isChecked()||!m_assistSnapshot.metresFloat32LE.isEmpty()));
     }
     m_saveCamera->setEnabled(!m_session||m_session->hostHdAssist()
@@ -835,6 +935,9 @@ void DepthMapWidget::updateRvPresentation()
 
 void DepthMapWidget::chooseDiagnosticRecordingFolder()
 {
+#ifndef DCTS_CUSTOMER_BUILD
+    if (m_clip) {m_clip->stop();updateDiagnosticRecording();return;}
+#endif
     QSettings settings;
     const auto target=QFileDialog::getExistingDirectory(this,tr("Select diagnostic recording folder"),
         settings.value("depthMap/diagnosticDirectory",QStandardPaths::writableLocation(QStandardPaths::MoviesLocation)).toString());
@@ -851,15 +954,27 @@ void DepthMapWidget::chooseDiagnosticRecordingFolder()
 
 QString DepthMapWidget::startDiagnosticRecording(const QString &folder,QString *error)
 {
-    if(!m_recordButton||folder.isEmpty()||m_recorder||!m_recordButton->isEnabled()){
+    if(!m_recordButton||folder.isEmpty()||m_recorder||clipActive()||!m_recordButton->isEnabled()){
         if(error)*error=tr("Wait for a fresh host-assisted depth frame.");
         return {};
     }
-    auto recorder=std::make_unique<RvDepthDiagnostic::SequenceRecorder>();
-    if(!recorder->start(folder,error))
-        return {};
-    m_recordingFolder=recorder->status()["folder"].toString();
-    m_recorder=std::move(recorder);
+#ifndef DCTS_CUSTOMER_BUILD
+    if (depthorSelected()) {
+        auto clip=std::make_unique<DepthorClip>();
+        if (m_assistSnapshot.metadata["assist_host_model"]!=m_session->assistHostModel()
+            || !clip->start(folder,m_assistSnapshot.metadata,error)) return {};
+        m_recordingFolder=clip->status()["folder"].toString();
+        m_clipEpoch=m_session->presentationEpoch();
+        m_clipModel=m_session->assistHostModel();
+        m_clip=std::move(clip);
+    } else
+#endif
+    {
+        auto recorder=std::make_unique<RvDepthDiagnostic::SequenceRecorder>();
+        if(!recorder->start(folder,error)) return {};
+        m_recordingFolder=recorder->status()["folder"].toString();
+        m_recorder=std::move(recorder);
+    }
     m_openRecording->setEnabled(false);
     m_recordTimer->start();
     updateDiagnosticRecording();
@@ -868,7 +983,12 @@ QString DepthMapWidget::startDiagnosticRecording(const QString &folder,QString *
 
 void DepthMapWidget::updateDiagnosticRecording()
 {
-    const auto status=m_recorder->status();
+    QJsonObject status;
+#ifndef DCTS_CUSTOMER_BUILD
+    if (m_clip) status=m_clip->status();
+#endif
+    if (m_recorder) status=m_recorder->status();
+    if (status.isEmpty()) return;
     const int frames=status["frames"].toInt(),dropped=status["dropped_frames"].toInt();
     const double remaining=std::max(0.,RvDepthDiagnostic::SequenceRecorder::DurationMs-status["elapsed_ms"].toDouble());
     if(status["complete"]==true){
@@ -879,11 +999,16 @@ void DepthMapWidget::updateDiagnosticRecording()
             :tr("Recording failed: %1").arg(error));
         m_openRecording->setEnabled(true);
         m_recorder.reset();
+#ifndef DCTS_CUSTOMER_BUILD
+        m_clip.reset();
+#endif
         m_recordButton->setText(tr("Record diagnostic (10 s)"));
     }else{
-        m_recordButton->setText(tr("Recording %1 s").arg(remaining/1000.,0,'f',1));
+        const bool finishing=clipActive() && !status["stop_reason"].toString().isEmpty();
+        m_recordButton->setText(finishing ? tr("Saving clip…") :
+            (clipActive()?tr("Stop recording · %1 s"):tr("Recording %1 s")).arg(remaining/1000.,0,'f',1));
         m_recordStatus->setText(tr("Recording: %1 frames, %2 dropped").arg(frames).arg(dropped));
-        if(remaining<=0)m_recorder->stop();
+        if(remaining<=0 && m_recorder)m_recorder->stop();
     }
     updateRvPresentation();
 }

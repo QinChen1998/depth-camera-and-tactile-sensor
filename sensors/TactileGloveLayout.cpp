@@ -15,8 +15,7 @@ float cross(QVector2D a, QVector2D b)
     return a.x() * b.y() - a.y() * b.x();
 }
 
-// Use the pinned SDK's physical sites and standard interpolation weights.
-// Faces and the perimeter below only support continuous heatmap rendering.
+// Use the pinned SDK's physical sites and standard interpolation weights for fingers.
 PatchLayout makeLayout(const QJsonObject &region)
 {
     PatchLayout result;
@@ -91,6 +90,39 @@ PatchLayout makeLayout(const QJsonObject &region)
     }
     return result;
 }
+
+PointWeights gridWeights(int width, int height, float col, float row)
+{
+    const int r = std::min(height - 2, int(row)), c = std::min(width - 2, int(col));
+    const int i = r * width + c;
+    const float x = col - c, y = row - r;
+    return {{i, i + 1, i + width + 1, i + width}, {(1-x)*(1-y), x*(1-y), x*y, (1-x)*y}};
+}
+
+// Three longitudinal rows of seven. The drawing numbers across the short
+// edge first (P1..P3), then advances one pitch along the pad up to P19..P21.
+// Each footprint's +V axis points at its own P1 end.
+PatchLayout palmLayout()
+{
+    PatchLayout layout;
+    layout.rows.fill(PalmRows, PalmColumns);
+    layout.nativeCount = PalmPoints;
+    layout.referencePoint = PalmPoints / 2;
+    for (int n = 0; n < PalmPoints; ++n) {
+        const float u = float(n % PalmRows) / (PalmRows - 1);
+        const float v = 1.f - float(n / PalmRows) / (PalmColumns - 1);
+        layout.sites.append({{u, v}, {{n}, {1.f}}});
+    }
+    // One midpoint per interval on both axes, using the same bilinear field as the heatmap.
+    for (int y = 0; y <= 2 * (PalmColumns - 1); ++y) {
+        for (int x = 0; x <= 2 * (PalmRows - 1); ++x) {
+            if (!(x % 2 || y % 2)) continue;
+            const QVector2D uv(.5f * x / (PalmRows - 1), 1.f - .5f * y / (PalmColumns - 1));
+            layout.sites.append({uv, gridWeights(PalmRows, PalmColumns, .5f * x, .5f * y)});
+        }
+    }
+    return layout;
+}
 } // namespace
 
 tactile::Force PointWeights::apply(const ArrayReadings &values) const
@@ -111,16 +143,16 @@ bool PatchLayout::weightsAt(QVector2D uv, PointWeights &out, bool extend, QVecto
     if (offset) *offset = {};
     const bool outside = uv.x() < -eps || uv.y() < -eps || uv.x() > 1 + eps || uv.y() > 1 + eps;
     if (outside && !extend) return false;
-    if (rows.size()==2) {
-        const float top = sites.front().uv.y(), bottom = sites[rows.front()].uv.y();
+    // The 8-point finger and 21-point palm patches are uniform rectangular grids.
+    if (faces.isEmpty()) {
+        const int width = rows.front(), height = int(rows.size());
+        const float top = sites.front().uv.y(), bottom = sites[nativeCount - 1].uv.y();
         if (!extend && (uv.y() < bottom - eps || uv.y() > top + eps)) return false;
         const QVector2D closest(std::clamp(uv.x(), 0.f, 1.f), std::clamp(uv.y(), bottom, top));
         if (offset) *offset = uv - closest;
-        const float y = (top - closest.y()) / (top - bottom);
-        const float col = 3.f * closest.x();
-        const int i=std::min(2,int(col));
-        const float x=col-i;
-        out={{i,i+1,i+5,i+4},{(1-x)*(1-y),x*(1-y),x*y,(1-x)*y}};
+        const float row = (height - 1) * (top - closest.y()) / (top - bottom);
+        const float col = (width - 1) * closest.x();
+        out = gridWeights(width, height, col, row);
         return true;
     }
     const int row=std::clamp(int((1.f-std::clamp(uv.y(),0.f,1.f))*(rows.size()-1)),0,int(rows.size())-2);
@@ -178,12 +210,13 @@ const PatchLayout &patchLayout(int region)
                                                  SizeofResource(module, resource));
         const auto patches = QJsonDocument::fromJson(data).object()["regions"].toArray();
         if (patches.size() != CXG_REGION_COUNT) qFatal("Invalid glove SDK region count");
-        std::array<PatchLayout, CXG_REGION_COUNT> result;
+        std::array<PatchLayout, RegionsPerHand> result;
         for (int pos = 0; pos < patches.size(); ++pos) {
             const auto patch = patches[pos].toObject();
             if (patch["position_id"].toInt(-1) != pos) qFatal("Invalid glove SDK region index");
             result[SdkToRegion[pos]] = makeLayout(patch);
         }
+        result[ThumbPalm] = result[LittlePalm] = palmLayout();
         return result;
     }();
     return layouts.at(region);

@@ -4,6 +4,8 @@
 /QtDevelopment.local.props
 /UniDepthRuntime*/
 /DepthPro2Runtime/
+/Fusion640Runtime/
+/DepthorRuntime/
 /config/*
 !/config/first-run-settings.ini
 /Log/OrbbecSDK.log.txt

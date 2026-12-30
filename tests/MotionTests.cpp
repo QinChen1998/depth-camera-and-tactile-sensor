@@ -9,6 +9,8 @@
 #include "../sensors/RvSessionController.h"
 #include "../sensors/motion/MotionGeometry.h"
 #include "../sensors/motion/MotionWindow.h"
+#include "../sensors/motion/MotionInstrument.h"
+#include "../sensors/motion/MotionCalibrationDialog.h"
 #ifndef DCTS_CUSTOMER_BUILD
 #include "../sensors/motion/MotionCameraBody.h"
 #include "../sensors/motion/MotionReview.h"
@@ -27,6 +29,7 @@
 #include <QLabel>
 #include <QMouseEvent>
 #include <QPushButton>
+#include <QSettings>
 #include <QPainter>
 #include <QTabWidget>
 #include <QTemporaryDir>
@@ -233,6 +236,276 @@ QJsonObject manifest(const QString &dir) {
     QFile f(QDir(dir).filePath("session.json"));
     return f.open(QIODevice::ReadOnly)?QJsonDocument::fromJson(f.readAll()).object():QJsonObject{};
 }
+void multiPosition(const Check &check,LanguageManager &language,const QString &path) {
+    constexpr float g=9.80665f;
+    const QVector3D offset(-.2f,.13f,.35f), scale(1.f,.99f,1.002f), gyro(.028f,-.046f,-.005f);
+    const auto mount=QQuaternion::fromEulerAngles(1.f,-2.f,179.f);
+    QVector<RestSample> poses;
+    for (const auto &axis:QVector<QVector3D>{{0,0,1},{0,0,-1},{0,-1,0},{0,1,0},{1,0,0},{-1,0,0}})
+        poses.append({mount.conjugated().rotatedVector(g*axis)/scale+offset,gyro});
+    for (const int count:{5,6}) {
+        const auto fit=solveFaces(poses.first(count));
+        check("MOTION_SOLVE_FACES_"+QString::number(count),fit && fit->correction.positions==count
+              && (fit->correction.offset-offset).length()<.0001 && (fit->correction.scale-scale).length()<.0001
+              && rotationError(fit->mount,mount)<.01 && verifyUpright(*fit,poses[2]) && !verifyUpright(*fit,poses[3]));
+    }
+    auto six=poses;
+    six[4].force.setX((six[4].force.x()-offset.x())/1.04f+offset.x());
+    six[5].force.setX((six[5].force.x()-offset.x())/1.04f+offset.x());
+    const auto full=solveFaces(six);
+    check("MOTION_SIX_FACES_FIT_SIDE_GAIN",full && std::abs(full->correction.scale.x()-1.04f)<.002f);
+    auto recovery=[&](float turn,float vibration,bool calibrated) {
+        Attitude sensor;
+        if (calibrated && full) sensor.setMount(full->mount,full->correction);
+        for (quint64 i=1;i<=1600;++i) {
+            Packet p;
+            p.generation="time-guard"; p.mode=1; p.sessionEpoch=p.imuEpoch=1; p.sequence=i;
+            p.sourceNs=p.arrivalNs=Second+i*584000;
+            CxwlDepthImuSample value{};
+            value.flags=i==100?CXWL_IMU_TICK_REJECTED:CXWL_IMU_TIME_VALID;
+            value.sequence=i; value.timestamp_ns=i==100?0:p.sourceNs;
+            for (int k=0;k<3;++k) {
+                value.gyro_rad_s[k]=gyro[k]; value.specific_force_m_s2[k]=poses[2].force[k];
+            }
+            value.gyro_rad_s[0]+=turn+vibration*(i%2?1.f:-1.f);
+            p.samples.append(value);
+            sensor.push(p);
+        }
+        return sensor;
+    };
+    const auto tilt=recovery(0,.018f,true);
+    check("MOTION_CALIBRATED_TILT_REACQUIRED_WITHOUT_LEARNING_VIBRATION",tilt.latest().valid
+          && !tilt.latest().stationary && tilt.invalidTimes()==1 && tilt.resets()==1
+          && (tilt.bias()-mount.rotatedVector(gyro)).length()<.0001f);
+    check("MOTION_TILT_REQUIRES_PRIOR_LOW_MEAN_AND_BOUNDED_NOISE",!recovery(0,.018f,false).latest().valid
+          && !recovery(.012f,.018f,true).latest().valid && !recovery(0,.029f,true).latest().valid);
+    check("MOTION_FACES_REJECT_DUPLICATE_WRONG_SIDE_MOTION",!fitsNextFace({poses[0]},poses[0])
+          && !fitsNextFace(poses.first(4),poses[5]) && !fitsNextFace({},{{0,0,g},{0,.2f,0}}));
+    Session s(Session::Source::Camera);
+    s.selectDevice("imu-calibration-test");
+    s.clearCalibration();
+    CxwlDepthDeviceCapabilities caps{};
+    caps.size=sizeof(caps); caps.rgb_count=caps.tof_count=caps.imu_count=1; caps.depth_modes=caps.imu_modes=63;
+    s.setDeviceCapabilities(caps);
+    const auto original=language.language();
+    language.setLanguage(LanguageManager::Language::SimplifiedChinese,false);
+    CalibrationDialog dialog(&s,nullptr);
+    dialog.show();
+    auto *capture=dialog.findChild<QPushButton *>("faceCapture");
+    auto *five=dialog.findChild<QPushButton *>("faceFive");
+    quint64 seq=0;
+    auto feed=[&](int index, int batches=74, bool invalid=false) {
+        bool ok=true;
+        for (int i=0;i<batches;++i) {
+            Packet p;
+            p.generation="calibration"; p.sessionEpoch=1; p.imuEpoch=1; p.mode=1; p.sequence=seq+1;
+            for(int j=0;j<24;++j) {
+                CxwlDepthImuSample v{};
+                v.sequence=++seq; v.timestamp_ns=seq*584000; v.tick24=quint32(seq*24);
+                v.flags=invalid?CXWL_IMU_TIME_WARMUP:CXWL_IMU_TIME_VALID;
+                for(int k=0;k<3;++k) {
+                    v.gyro_rad_s[k]=gyro[k]; v.specific_force_m_s2[k]=poses[index].force[k];
+                }
+                p.samples.append(v);
+            }
+            p.arrivalNs=Packet::nowNs(); p.sourceNs=p.samples.last().timestamp_ns;
+            ok=s.push(p) && ok;
+        }
+        s.refresh();
+        return ok && capture && capture->isEnabled();
+    };
+    check("MOTION_CALIBRATE_WHEN_RAW_GRAVITY_OUTSIDE_FILTER",feed(0) && !s.pose().valid && !s.info().calibrated);
+    check("MOTION_BAD_TIME_RESTARTS_FACE",!feed(0,1,true) && !feed(0,12));
+    bool progress=true;
+    for(int i=0;i<5;++i) {
+        progress=feed(i) && progress;
+        if (capture) capture->click();
+        if (!i) progress=!feed(0) && progress;
+    }
+    const auto folder=QFileInfo(path).absolutePath();
+    const auto *instruction=dialog.findChild<QLabel *>("faceInstruction");
+    check("MOTION_FIVE_INTERACTIVE_STEPS",progress && five && five->isVisible() && five->isEnabled()
+          && five->text()==QStringLiteral("用五面继续") && !s.info().calibrated
+          && dialog.grab().save(folder+"/motion-faces-side.png"));
+    check("MOTION_SIDE_INSTRUCTION_FITS",instruction && instruction->heightForWidth(instruction->width())<=instruction->height());
+    if (five) five->click();
+    check("MOTION_FIVE_NEEDS_INDEPENDENT_UPRIGHT",!feed(3) && !s.info().calibrated && feed(2));
+    const auto previousSerial=s.captureSerial();
+    if (capture) capture->click();
+    check("MOTION_POST_SAVE_INITIALIZATION",!feed(2) && dialog.isVisible() && previousSerial!=s.captureSerial() && s.info().correction &&
+        s.info().correction->positions==5 && s.pose().stationary && s.pose().valid && std::abs(s.pose().pitch())<.01
+        && std::abs(s.pose().roll())<.01 && s.pose().angularRate.length()<.0001
+        && std::abs(s.pose().acceleration.length()-g)<.001);
+    check("MOTION_SAVED_LEVEL_USES_USB_UP",!feed(4,240) && instruction && instruction->text().contains("USB")
+          && LevelReading::fromPose(s.pose(),LevelReference::UsbUp).level
+          && dialog.grab().save(folder+"/motion-faces-saved.png"));
+    s.selectDevice("different-imu"); s.refresh();
+    check("MOTION_SWITCH_DISCARDS_PROGRESS_AND_PROFILE",!s.info().calibrated && !s.info().correction && !dialog.isVisible());
+    s.selectDevice("imu-calibration-test");
+    check("MOTION_REOPEN_FIVE_FACE_PROFILE",s.info().correction && s.info().calibrated
+          && s.info().correction->positions==5 && (s.info().correction->gyro-gyro).length()<.0001);
+    s.clearCalibration();
+    check("MOTION_LEGACY_AXIS_PROFILE",s.setCalibration(mount) && !s.info().correction);
+    s.selectDevice("different-imu"); s.selectDevice("imu-calibration-test");
+    check("MOTION_LOAD_LEGACY_AXES",s.info().calibrated && !s.info().correction && rotationError(s.info().mount,mount)<.01);
+    s.clearCalibration();
+    language.setLanguage(original,false);
+}
+
+void levelReadings(const Check &check) {
+    const auto portrait=LevelReference::UsbUp, landscape=LevelReference::Landscape;
+    Pose pose;
+    pose.valid=pose.stationary=true;
+    auto at=[&](float roll,float pitch=0,float yaw=0) {
+        pose.orientation=QQuaternion::fromEulerAngles(pitch,yaw,roll);
+        return LevelReading::fromPose(pose,portrait);
+    };
+    const auto sample=at(-89.8f,.9f,-9.9f);
+    const auto portraitRotation=pose.cloudLevelRotation(portrait);
+    check("MOTION_PORTRAIT_CLOUD_CORRECTS_ONLY_RESIDUAL",
+          std::abs(rotationError(portraitRotation,{})-sample.tilt)<.01
+          && (portraitRotation.rotatedVector(-pose.levelUp(portrait))-QVector3D(0,1,0)).length()<.00001);
+    check("MOTION_USB_UP_STATIC_NEAR_CENTRE",savedLevelReference()==portrait && sample.level
+          && std::abs(sample.roll-.2)<.002 && std::abs(sample.pitch-.9)<.002 && std::abs(sample.tilt-.922)<.002
+          && std::abs(pose.heading()+9.9)<.002 && std::abs(pose.roll()+89.8)<.002);
+    const auto otherYaw=at(-89.8f,.9f,167.f);
+    check("MOTION_LEVEL_INDEPENDENT_OF_YAW",std::abs(otherYaw.roll-sample.roll)<.001
+          && std::abs(otherYaw.tilt-sample.tilt)<.001 && otherYaw.level
+          && rotationError(pose.cloudLevelRotation(portrait),portraitRotation)<.001);
+    check("MOTION_OPPOSITE_SIDE_AND_WRAP",at(90).tilt>179.99 && std::abs(at(179).roll+91.)<.002
+          && std::abs(at(-179).roll+89.)<.002 && !at(-89.2f,.8f).level && !at(-90,90).level);
+    const auto inverted=at(89.8f,.12f);
+    const auto flip=pose.cloudLevelRotation(portrait);
+    check("MOTION_SPATIAL_NEAR_INVERTED_TILT",std::abs(rotationError(flip,{})-inverted.tilt)<.001
+          && (flip.rotatedVector(-pose.levelUp(portrait))-QVector3D(0,1,0)).length()<.00001);
+    check("MOTION_LANDSCAPE_PRESERVES_ORIGINAL_ZERO",!at(0).level && LevelReading::fromPose(pose,landscape).level
+          && pose.cloudLevelRotation(landscape).isIdentity()
+          && std::abs(rotationError(pose.cloudLevelRotation(portrait),{})-90.)<.01);
+    pose.stationary=false;
+    check("MOTION_NO_MOVING_LEVEL",!at(-90).level);
+    pose.valid=false; pose.stationary=true;
+    check("MOTION_NO_INVALID_LEVEL",!at(-90).level);
+}
+
+bool feedLevelImu(Session *s) {
+    const auto gravity=QQuaternion::fromEulerAngles(.9f,-9.9f,-89.8f).conjugated().rotatedVector({0,-9.80665f,0});
+    bool ok=true;
+    const auto base=s->samplesReceived();
+    for (quint64 seq=base+1;seq<=base+960;seq+=24) {
+        Packet p;
+        p.generation="level"; p.sessionEpoch=p.imuEpoch=1; p.mode=1; p.sequence=seq;
+        for (int i=0;i<24;++i) {
+            CxwlDepthImuSample v{};
+            v.sequence=seq+i; v.timestamp_ns=v.sequence*584000; v.tick24=quint32(v.sequence*24);
+            v.flags=CXWL_IMU_TIME_VALID;
+            for (int k=0;k<3;++k) v.specific_force_m_s2[k]=gravity[k];
+            p.samples.append(v);
+        }
+        p.arrivalNs=Packet::nowNs(); p.sourceNs=p.samples.last().timestamp_ns;
+        ok=s->push(p) && ok;
+    }
+    return ok;
+}
+
+void spatialReference(Window *view,QComboBox *box,const QString &folder,const Check &check) {
+    auto *s=view->session();
+    auto *area=view->findChild<QWidget *>("motionRgbOverlay");
+    auto *canvas=view->findChild<RvPointCloudCanvas *>("motionCloud");
+    auto *readout=view->findChild<QLabel *>("motionReadout");
+    auto *clear=view->findChild<QPushButton *>("motionResume");
+    auto *level=view->findChild<QCheckBox *>("motionLevelCloud");
+    if (!area || !canvas || !readout || !clear || !level) { check("MOTION_SPATIAL_TOOLS",false); return; }
+    view->showPage(1);
+    QApplication::processEvents();
+    Demo demo;
+    auto rgb=demo.next(), depth=demo.next();
+    const auto raw=depth.xyz;
+    auto send=[&](Packet &p,quint64 ns) {
+        p.mode=1; p.generation="level"; p.sourceNs=ns; p.arrivalNs=Packet::nowNs();
+        return s->push(p);
+    };
+    // PNG encoding and the first canvas paint can outlast the live IMU timeout.
+    // Supply a new batch at the same tilt immediately before the matched pair.
+    const bool fresh=feedLevelImu(s);
+    const auto ns=s->pose().boardNs;
+    const bool paired=fresh && send(rgb,ns) && send(depth,ns);
+    s->refresh();
+    const auto initial=canvas->levelRotation();
+    check("MOTION_USB_UP_CLOUD_FOLLOWS_LEVEL",paired && box->isVisible() && area->isVisible() && canvas->isVisible()
+          && std::abs(rotationError(initial,{})-.922)<.02 && level->isChecked()
+          && view->grab().save(folder+"/motion-spatial-usb-up.png"));
+    const auto points=cloud(depth);
+    auto pick=[&](int cell) {
+        const auto it=std::find_if(points.begin(),points.end(),[cell](const Point &p){return p.cell==cell;});
+        if (it==points.end()) return QVector3D{};
+        const auto size=QSizeF(2304,1296).scaled(area->size(),Qt::KeepAspectRatioByExpanding);
+        const auto pos=QPointF((area->width()-size.width())*.5+it->uv.x()*size.width(),
+                               (area->height()-size.height())*.5+it->uv.y()*size.height());
+        if (!area->rect().contains(pos.toPoint())) return QVector3D{};
+        QMouseEvent event(QEvent::MouseButtonPress,pos,area->mapToGlobal(pos),Qt::LeftButton,Qt::LeftButton,Qt::NoModifier);
+        QApplication::sendEvent(area,&event);
+        return it->optical;
+    };
+    const auto a=pick(14*48+19);
+    const auto b=pick(19*48+24);
+    const auto frozen=readout->text();
+    const auto pixels=area->grab().toImage();
+    check("MOTION_DUAL_EDITION_AB_DISTANCE",!a.isNull() && !b.isNull() && clear->isEnabled()
+          && frozen.contains(QStringLiteral("A–B")) && frozen.endsWith(QStringLiteral(" %1 mm").arg(1000.*(b-a).length(),0,'f',0))
+          && view->grab().save(folder+"/motion-spatial-measure.png"));
+    // Lose the matched pose in the live stream while A/B stay frozen.
+    ++rgb.sequence; ++depth.sequence;
+    const bool advanced=send(rgb,ns+200000000) && send(depth,ns+200000000);
+    s->refresh();
+    box->setCurrentIndex(1);
+    check("MOTION_FROZEN_SPATIAL_REFERENCE_PRESERVES_MEASUREMENT",advanced
+          && std::abs(rotationError(canvas->levelRotation(),{})-89.8)<.03 && readout->text()==frozen
+          && area->grab().toImage()==pixels && raw==s->depth().xyz && savedLevelReference()==LevelReference::Landscape);
+    level->click();
+    check("MOTION_SPATIAL_LEVEL_OFF_RETAINS_PICKS",canvas->levelRotation().isIdentity() && readout->text()==frozen);
+    box->setCurrentIndex(0);
+    const bool stillRaw=canvas->levelRotation().isIdentity();
+    level->click();
+    check("MOTION_SPATIAL_RESTORE_REFERENCE",stillRaw && canvas->levelRotation()==initial && readout->text()==frozen);
+    clear->click();
+    check("MOTION_SPATIAL_UNMATCHED_NO_CORRECTION",!clear->isEnabled() && canvas->levelRotation().isIdentity());
+    view->showPage(0);
+}
+
+void levelWindow(Window *view,LanguageManager &language,const QString &path,const Check &check) {
+    if (!view) { check("MOTION_LEVEL_WINDOW",false); return; }
+    const auto original=language.language();
+    language.setLanguage(LanguageManager::Language::SimplifiedChinese,false);
+    auto *s=view->session();
+    auto *box=view->findChild<QComboBox *>("motionLevelReference");
+    auto *dial=view->findChild<Instrument *>("motionInstrument");
+    const auto folder=QFileInfo(path).absolutePath();
+    auto caps=s->deviceCapabilities();
+    caps.tof_mount_degrees=CXWL_TOF_MOUNT_90;
+    s->setDeviceCapabilities(caps);
+    bool ok=s->setCalibration(QQuaternion());
+    ok=feedLevelImu(s) && ok;
+    s->refresh();
+    QApplication::processEvents();
+    const auto physical=s->pose().orientation;
+    check("MOTION_LEVEL_WINDOW",ok && box && dial && dial->isVisible() && box->isVisible() && box->count()==2
+          && box->currentText()==QStringLiteral("竖放 · USB 朝上") && LevelReading::fromPose(s->pose(),LevelReference::UsbUp).level
+          && view->grab().save(folder+"/motion-level-usb-up.png"));
+    if (box && dial) {
+        const auto initial=dial->grab().toImage();
+        box->setCurrentIndex(1);
+        check("MOTION_LEVEL_DISPLAY_ONLY",savedLevelReference()==LevelReference::Landscape && s->pose().orientation==physical
+              && s->info().calibrated && s->info().mount.isIdentity() && dial->grab().toImage()!=initial
+              && view->grab().save(folder+"/motion-level-landscape.png"));
+        box->setCurrentIndex(0);
+        check("MOTION_LEVEL_RESTORE_USB_UP",savedLevelReference()==LevelReference::UsbUp && dial->grab().toImage()==initial);
+        spatialReference(view,box,folder,check);
+    }
+    s->clearCalibration();
+    QSettings().remove("motion/levelReference");
+    language.setLanguage(original,false);
+}
+
 void noisyRest(const Check &check) {
     Demo demo;
     Attitude sensor;
@@ -787,6 +1060,33 @@ void recording(const Check &check,const QString &path) {
     check("MOTION_SNAPSHOT_SEEDS_MIDSTREAM_PLAYBACK",opened && reader.info().initial.valid()
           && reader.info().initial.boardNs==seed.boardNs && rotationError(reader.info().initial.orientation,seed.orientation)<.001);
     reader.close();
+    {
+        Recorder calibrated;
+        auto info=s.info();
+        info.lossless=true;
+        info.correction=ImuCorrection{{.1f,.1f,.1f},{1,.99f,1.01f},{.02f,-.04f,0},5};
+        bool saved=calibrated.start(temp.path(),info,error);
+        for (const auto &p:data) saved=saved && calibrated.submit(p);
+        calibrated.stop(); calibrated.join();
+        saved=saved && reader.open(calibrated.directory(),error) && reader.info().correction
+            && reader.info().correction->json()==info.correction->json();
+        for (int i=0;i<data.size() && saved;++i) {
+            if (data[i].stream!=Stream::Imu) continue;
+            Packet raw;
+            saved=reader.read(i,raw,error) && raw.samples.size()==data[i].samples.size()
+                && !std::memcmp(raw.samples.constData(),data[i].samples.constData(),raw.samples.size()*sizeof(CxwlDepthImuSample));
+        }
+        reader.close();
+        check("MOTION_RECORD_CALIBRATION_PRESERVES_RAW_IMU",saved);
+        if (saved) {
+            auto meta=manifest(calibrated.directory());
+            meta.remove("imu_correction");
+            QFile file(calibrated.directory()+"/session.json");
+            const bool changed=file.open(QIODevice::WriteOnly) && file.write(QJsonDocument(meta).toJson())>0;
+            file.close();
+            check("MOTION_REJECT_UNBOUND_ACCEL_CORRECTION",changed && !reader.open(calibrated.directory(),error));
+        }
+    }
     indexIntegrity(check,dir);
     QFile imu(dir+"/imu.bin");
     const bool truncate=imu.open(QIODevice::ReadWrite) && imu.resize(imu.size()-1);
@@ -976,12 +1276,20 @@ void demoAndReplay(const Check &check,LanguageManager &language,const QString &p
     auto *readout=w.findChild<QLabel *>("motionReadout");
     QApplication::processEvents();
     const bool ui=tabs && record && overlay && canvas && clear && level && readout;
-    check("MOTION_OFFLINE_CONTROLS_NO_HARDWARE",ui && !record->isEnabled() && player && player->paused()
+    check("MOTION_OFFLINE_CONTROLS_NO_HARDWARE",ui && record->isHidden() && !record->isEnabled() && player && player->paused()
           && s->source()==Session::Source::Simulation && s->info().simulated);
     if (!ui) { language.setLanguage(original,false); return; }
+    auto *demo=w.findChild<QPushButton *>("motionDemo");
+    if (demo) demo->click();
+    player->pause(true);
     QString error;
     while (player->positionNs()<500000000 && player->step()) {}
     s->refresh();
+    record->click();
+    auto *preview=w.findChild<QWidget *>("motionCapturePreview");
+    check("MOTION_DEMO_HAS_NO_UI_RECORDING",demo && tabs->currentIndex()==2 && preview && preview->property("hasFrame").toBool()
+          && s->tripleReady() && !record->isEnabled() && record->isHidden() && !s->recorder().open());
+    tabs->setCurrentIndex(0);
     const auto begin=s->video().sequence;
     bool ok=s->startRecording(QFileInfo(path).absolutePath(),false,error);
     check("MOTION_DEMO_RECORD_STARTED",ok);
@@ -1112,6 +1420,21 @@ void demoAndReplay(const Check &check,LanguageManager &language,const QString &p
     auto *clock=w.findChild<QCheckBox *>("motionSlamClock");
     check("MOTION_OFFLINE_SLAM_TAB",slam && modes && views && events && clock && views->count()==3
           && tabs->tabText(4)==QStringLiteral("视觉惯性 SLAM") && !slam->running());
+    tabs->setCurrentIndex(2);
+    auto *sourceLabel=w.findChild<QLabel *>("motionSource");
+    auto *trajectory=w.findChild<QPushButton *>("motionSlamSaved");
+    auto *analysis=w.findChild<QPushButton *>("motionAnalyseSaved");
+    check("MOTION_SIMULATED_FILE_EXPLICIT",sourceLabel && sourceLabel->text().contains(QStringLiteral("模拟"))
+        && record->isHidden() && trajectory && trajectory->isVisible() && analysis && analysis->isVisible()
+        && image("recording-compact"));
+    if (analysis) analysis->click();
+    check("MOTION_ANALYSIS_SHORTCUT",tabs->currentIndex()==3 && image("analysis-ready"));
+    tabs->setCurrentIndex(2);
+    if (trajectory) trajectory->click();
+    auto *beginSlam=w.findChild<QPushButton *>("motionSlamBegin");
+    auto *runSlam=w.findChild<QPushButton *>("motionSlamRun");
+    check("MOTION_SLAM_SHORTCUT",tabs->currentIndex()==4 && beginSlam && runSlam
+        && beginSlam->isVisible()==runSlam->isEnabled() && image("slam-ready"));
     auto result=qEnvironmentVariable("CXWL_MOTION_REVIEW_DIR");
     auto source=qEnvironmentVariable("CXWL_MOTION_RECORDING_DIR");
     if (!result.isEmpty() || !source.isEmpty()) {
@@ -1315,15 +1638,40 @@ void demoAndReplay(const Check &check,LanguageManager &language,const QString &p
 void runMotionTests(SensorMainWindow &window,LanguageManager &language,const QString &path,const Check &check) {
     auto *display=window.findChild<QAction *>("motionDisplayAction");
     auto *record=window.findChild<QAction *>("motionRecordingAction");
-    if (AppEdition::Customer) {
-        check("MOTION_CUSTOMER_RETAINS_RESTRICTED_MENUS",!display && !record);
-        check("MOTION_CUSTOMER_OMITS_CAMERA_ASSETS",!QDir(":/motion/microrgbd").exists());
-        check("MOTION_CUSTOMER_NO_LEVEL_OR_IMU_REQUEST",!window.findChild<QCheckBox *>("rvPointCloudAutoLevel")
-              && !window.session()->depthSdk()->motionRequested());
-        return;
-    }
     check("MOTION_OFFLINE_GUARD",qEnvironmentVariable("RV_TEST_OFFLINE_ONLY")=="1");
     if (qEnvironmentVariable("RV_TEST_OFFLINE_ONLY")!="1") return;
+    auto *faces=window.findChild<QAction *>("motionFacesAction");
+    check("MOTION_CALIBRATION_NEEDS_IMU",faces && !faces->isVisible() && !faces->isEnabled());
+    levelReadings(check);
+    multiPosition(check,language,path);
+    if (AppEdition::Customer) {
+        check("MOTION_CUSTOMER_LEVEL_NEEDS_IMU",display && !display->isVisible() && !display->isEnabled() && !record);
+        check("MOTION_CUSTOMER_OMITS_CAMERA_ASSETS",!QDir(":/motion/microrgbd").exists());
+        auto *sdk=window.session()->depthSdk();
+        check("MOTION_CUSTOMER_INDEPENDENT_IMU",!window.findChild<QCheckBox *>("rvPointCloudAutoLevel")
+              && sdk->motionRequested() && !sdk->requestedSyncHz());
+        sdk->motion()->selectDevice("level-ui-test");
+        CxwlDepthDeviceCapabilities caps{};
+        caps.size=sizeof(caps); caps.rgb_count=caps.tof_count=caps.imu_count=1; caps.depth_modes=caps.imu_modes=63;
+        sdk->motion()->setDeviceCapabilities(caps); sdk->motion()->refresh();
+        check("MOTION_CUSTOMER_CALIBRATION_MENU",faces && faces->isVisible() && faces->isEnabled()
+              && display && display->isVisible() && display->isEnabled() && !sdk->setRequestedSyncHz(15));
+        if (display) display->trigger();
+        auto *view=window.findChild<Window *>("motionWindow");
+        auto *tabs=view?view->findChild<QTabWidget *>("motionTabs"):nullptr;
+        check("MOTION_CUSTOMER_LEVEL_AND_SPATIAL",view && view->isVisible() && view->session()==sdk->motion() && !view->player()
+              && tabs && tabs->count()==2 && view->findChild<QWidget *>("motionSpatialView") && !view->findChild<QComboBox *>("motionSyncProfile")
+              && !view->findChild<QPushButton *>("motionRecord") && !view->findChild<QPushButton *>("motionDemo")
+              && !view->findChild<QPushButton *>("motionOpen") && view->findChild<QPushButton *>("motionFaces"));
+        levelWindow(view,language,path,check);
+        if (faces) faces->trigger();
+        auto *dialog=window.findChild<CalibrationDialog *>();
+        check("MOTION_CUSTOMER_CALIBRATION_DIALOG",dialog && dialog->isVisible());
+        sdk->motion()->clearCapture(); sdk->motion()->refresh();
+        check("MOTION_CUSTOMER_LOSS_CLOSES_CALIBRATION_AND_LEVEL",faces && !faces->isVisible() && dialog && !dialog->isVisible()
+              && display && !display->isVisible() && view && !view->isVisible());
+        return;
+    }
     check("MOTION_SDK_VERSION_340",QString::fromLatin1(CXWL_DEPTH_VERSION)=="3.4.0");
 #ifndef DCTS_CUSTOMER_BUILD
     cameraBody(check);
@@ -1335,6 +1683,7 @@ void runMotionTests(SensorMainWindow &window,LanguageManager &language,const QSt
     const auto hidden=[&]{ return display && !display->isVisible() && !display->isEnabled()
         && record && !record->isVisible() && !record->isEnabled() && level && level->isHidden() && !level->isEnabled(); };
     check("MOTION_NO_DEVICE_NO_TOOLS",hidden());
+    session->selectDevice("level-ui-test");
     CxwlDepthDeviceCapabilities caps{};
     caps.size=sizeof(caps); caps.rgb_count=caps.tof_count=1; caps.depth_modes=63;
     auto deliver=[&]{session->setDeviceCapabilities(caps); session->refresh();};
@@ -1348,7 +1697,7 @@ void runMotionTests(SensorMainWindow &window,LanguageManager &language,const QSt
     caps.imu_modes=63; caps.depth_modes=0; deliver();
     check("MOTION_DISJOINT_MODE_MASKS",hidden());
     caps.depth_modes=63; deliver();
-    check("MOTION_VALID_IMU_VISIBLE",sdk->motionToolsAvailable() && display && display->isVisible()
+    check("MOTION_VALID_IMU_VISIBLE",sdk->motionToolsAvailable() && display && display->isVisible() && faces && faces->isVisible()
           && record && record->isVisible() && level && !level->isHidden() && level->isEnabled()
           && !session->hasImu(0) && !session->hasImu(7) && session->hasImu(6));
     if (display) display->trigger();
@@ -1358,9 +1707,13 @@ void runMotionTests(SensorMainWindow &window,LanguageManager &language,const QSt
     auto *start=view?view->findChild<QPushButton *>("motionCapture"):nullptr;
     check("MOTION_MENU_REUSES_ONE_STOPPED_SESSION",view && tabs && tabs->currentIndex()==0 &&
           view->session()==window.session()->depthSdk()->motion() && !view->player() && start && !start->isEnabled());
+    levelWindow(view,language,path,check);
     if (record) record->trigger();
     check("MOTION_RECORD_MENU_AND_CLOUD_CONTROL",tabs && tabs->currentIndex()==2 &&
           window.findChild<QCheckBox *>("rvPointCloudAutoLevel") && window.session()->userStopped());
+    auto *recordButton=view?view->findChild<QPushButton *>("motionRecord"):nullptr;
+    check("MOTION_LIVE_NO_RECORDING_WITHOUT_FRAMES",recordButton && recordButton->isVisible()
+          && !recordButton->isEnabled() && !view->findChild<QPushButton *>("motionDemo") && !session->recorder().open());
     auto *request=view?view->findChild<QCheckBox *>("motionRequested"):nullptr;
     const bool requested=sdk->motionRequested();
     auto *profiles=view?view->findChild<QComboBox *>("motionSyncProfile"):nullptr;

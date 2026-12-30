@@ -17,14 +17,30 @@
     "board_native_tof8_high_accuracy",
     "board_native_tof16",
     "board_native_tof16_high_accuracy",
-    "host_dual_tof_benefit"
+    "host_dual_tof_benefit",
+    "host_fusion640_s_1m",
+    "host_fusion640_s_3m",
+    "host_fusion640_m_1m",
+    "host_fusion640_m_3m",
+    "host_fusion640_l_1m",
+    "host_fusion640_l_3m",
+    "host_uni16_uplus_3m",
+    "host_uni16_h_3m",
+    "host_depthor_16_3m",
+    "host_depthor_l_trt_16_3m",
+    "host_depthor_s_trt_16_3m",
+    "host_depthor_l_edge_16_3m",
+    "host_depthor_s_edge_16_3m",
+    "host_depthor_l_near_16_3m",
+    "host_depthor_s_near_16_3m"
   ],
   "host_assist_correction": "B",
   "measurement_capture": true,
   "customer": {
     "modules": [
       "depth_camera",
-      "magnetic_tactile"
+      "magnetic_tactile",
+      "tactile_glove"
     ],
     "imaging_schemes": [
       "board_native_tof48_1200k",

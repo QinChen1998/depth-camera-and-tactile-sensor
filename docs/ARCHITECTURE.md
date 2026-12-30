@@ -1,8 +1,8 @@
 # 项目架构
 
-上位机由 `RvAssistDepth` 管理 Depth Pro 2-S 或 UniDepth V2-Small 推理子进程。应用负责同帧配对、全局尺度校正、诊断和加载错误反馈。
+上位机由 `RvAssistDepth` 管理推理子进程。Depth Pro 2-S 和 UniDepth V2-Small 走原有尺度校正。Fusion640 直接使用同帧 RGB 和经外参投影的 SDK 测点，输出局部残差。应用负责配对、诊断和加载错误反馈。
 
-本项目是独立的 Windows x64 传感器上位机，主窗口提供磁触觉、深度图、点云和摄像头原视频。正常版触觉手套提供「SDK」和「模拟」，默认由原生 SDK 直连 USB，可选本机 UDP。当前安装构建与历史模型保护见 [安装包与模型保护](MODEL_PROTECTION.md)，维护约束见工作区的 AGENTS.md（仅本地保存）。
+本项目是独立的 Windows x64 传感器上位机，主窗口提供磁触觉、深度图、点云和摄像头原视频。两版触觉手套都提供「SDK」和「模拟」，默认由原生 SDK 直连 USB，可选本机 UDP。当前安装构建与历史模型保护见 [安装包与模型保护](MODEL_PROTECTION.md)，维护约束见工作区的 AGENTS.md（仅本地保存）。
 
 ## 产品边界
 
@@ -13,6 +13,8 @@
 | 上位机辅助推理 | `host_assisted_depth` | Depth Pro 2-S 480×640 竖幅米制相机 Z，复用最新合格 48×32 ToF 测量 |
 | 上位机辅助推理G | `host_unidepth_rgb672_vga_fp16_tof48_g` | UniDepth V2 480×640 竖幅米制相机 Z，每笔 48×32 ToF 最多参与一次校正 |
 | 上位机辅助推理B | `host_unidepth_rgb672_vga_fp16_tof48_b` | UniDepth V2 480×640 竖幅米制相机 Z，复用最新合格 48×32 ToF 测量 |
+| [Fusion640](FUSION640.md) | `host_fusion640_{s,m,l}_{1m,3m}` | 正常版 RTX 3080 Ti。普通 48×32 对应 1 m，普通 16×16 对应 3 m。共同输出 480×640 米制相机 Z |
+| [DEPTHOR](DEPTHOR.md) | `host_depthor_16_3m`、`host_depthor_{l,s}_{trt,edge,near}_16_3m` | 正常版 16×16 单回波，480×640 相机 Z。近物微调档独立加载并校验更新、图与引擎 |
 | [双距离 Benefit（预览）](BENEFIT_PREVIEW.md) | `host_dual_tof_benefit` | 正常版开发目录独立采集，UniDepth V2-Small 与 48×32 双距离、逐峰 SNR 融合，输出 640×480 米制相机 Z |
 | 板端推理 | `board_native_tof48_1200k` | 48×32 普通原生 ToF |
 | 板端推理高精度 | `board_native_tof48_high_accuracy_1200k` | 48×32 高精度原生 ToF |
@@ -32,7 +34,7 @@ flowchart TD
     Main[main.cpp] --> Window[SensorMainWindow]
     Window --> Magnetic[MagneticTactileModule]
     Magnetic --> Tactile[磁触觉显示与串口源]
-    Window --> Glove[TactileGloveModule · 仅正常版]
+    Window --> Glove[TactileGloveModule]
     Glove --> Hand[触觉手套视口、模拟与 SDK 数据源]
     Window --> Imaging[DepthCameraModule]
     Imaging --> Session[RvSessionController 共享成像会话]
@@ -51,7 +53,7 @@ flowchart TD
     Assist --> Session
 ```
 
-正常版在一个工作台程序内组合深度相机、磁触觉传感器和触觉手套。客户版只组合前两项，工程不编译手套实现和资源。模块之间的接口、生命周期和测试入口见[工作台模块维护](WORKSPACE_MODULES.md)。当前安装方式保持不变。
+正常版和客户版均可组合深度相机、磁触觉传感器和触觉手套。模块之间的接口、生命周期和测试入口见[工作台模块维护](WORKSPACE_MODULES.md)。当前安装方式保持不变。
 
 `DepthCameraModule` 创建一个共享 `RvSessionController`，深度、原视频、点云、测量和 dToF 调参均使用同一成像会话。不能为每个页面各自启动一套采集服务。板端通过 SDK 使用 F6 的原生 ToF 采集、状态服务和 H.265 视频。单目模型、RGB 校正和融合留在主机。
 
@@ -114,15 +116,23 @@ RGB 与 ToF 的软件配对总预算为 200 ms。复用还核对原始测量的�
 
 设备枚举、USB 登记、选定设备、连接、停采和受管维护调用 SDK 3.4.0 的公开 C ABI v3。SDK 在相机的 USB RNDIS 网卡上与 CX2 设备服务通信，固定地址为 `172.32.0.93/16`。自动发现将 SDK 的 USB 检查 ID 传给连接请求，停止会撤销待执行的确认。独立 USB 1.0.0 扩展在工作线程中只读检查网卡，需配置时由相机模块按 USB 序号请求明确确认。成功后由 3.4.0 会话重新核验身份。CX2 按会话实际 USB 序号匹配本地档案。按整机号选机时使用独立的设置键。每个工作台实例内的成像面板共用一个 SDK 会话。
 
-`DepthSdkClient` 在正常版中按设备、会话代次和档位核实 `imu_count`、`depth_modes` 和 `imu_modes`，再通知菜单、实时窗口和点云控件。仅在原生深度、IMU 已启用且用户选择同步时请求 SYN1。扩展回调内复制 XYZ、质量图和组信息，按明确的 RGB、ToF 序号与板端时间关联。中间帧保留独立身份。SYN1 不构造常规采集的启动标识、传输年龄或主机时间，不参与上位机辅助推理。详见 [IMU 与 RGB-D](MOTION_RGBD.md)。
+`DepthSdkClient` 在两版中按设备、会话代次和档位核实 `imu_count`、`depth_modes` 和 `imu_modes`，再通知菜单、实时窗口和点云控件。仅正常版在选择原生深度或 Fusion640、IMU 已启用且用户选择同步时请求 SYN1。扩展回调内复制 XYZ、质量图和组信息，按明确的 RGB、ToF 序号与板端时间关联。中间帧保留独立身份。SYN1 不构造常规采集的启动标识或传输年龄。Fusion640 只接收同组 RGB、ToF 和 XYZ，使用板端配对时间，主机耗时从 SDK 回调开始计算。详见 [IMU 与 RGB-D](MOTION_RGBD.md)。
 
-正常版对已登记设备通过 `CxwlDepth_OpenSelectedDevice` 先选机，在停采时查询能力，再由 `CxwlDepth_ConfigureStreams` 配置原生深度档、RGB 和可用的 IMU，完成订阅后启动。USB 初次准备仍走原有登记流程，支持三流时先停采并复核能力，丢弃准备阶段的旧帧。已确认不支持 IMU 的设备保留双流。能力查询失败会显式报错。客户版不启用 IMU。两版共用[同一套 SDK 依赖](../SDK_SYNC_CHECKLIST.md)。
+启用 IMU 时，对已登记设备通过 `CxwlDepth_OpenSelectedDevice` 先选机，在停采时查询能力，再由 `CxwlDepth_ConfigureStreams` 配置原生深度档、RGB 和可用的 IMU，完成订阅后启动。USB 初次准备仍走原有登记流程，支持三流时先停采并复核能力，丢弃准备阶段的旧帧。已确认不支持 IMU 的设备保留双流。能力查询失败会显式报错。客户版在支持的档位自动接收独立 IMU 流，提供电子水平仪、空间测量和多面标定。两版共用[同一套 SDK 依赖](../SDK_SYNC_CHECKLIST.md)。
+
+`Motion::CalibrationDialog` 从当前相机会话接收原始 IMU 批次。`RestWindow` 检查时间、样本连续性和波动，`solveFaces` 拟合五面或六面校正。独立横放复核通过后，`Session` 按 SDK 的设备标识将安装旋转和芯片校正保存在同一项设置中。姿态解算先在芯片轴校正比力，再转换到光学坐标。陀螺仪的保存零偏为姿态解算的初值，回放中的姿态种子包含总零偏。原始批次保持不变。
+
+两版「IMU 姿态与水平仪」都提供实时水平仪和空间测量。两个页面沿用同一成像会话和同一个方向选择框。正常版还显示三维机身与原始光学坐标轴。`Pose::levelUp` 将重力参考换算到选定的安装方向，默认以光学 +X 为上方（USB 朝上），横放时用 −Y（USB 在左）。各版的实时选择保存在本机 `motion/levelReference`。
+
+空间测量通过 `Session::poseAt` 匹配同一采集代次和 ToF 时刻的姿态。`Pose::cloudLevelRotation` 按水平仪所选的零位和点云的镜像坐标计算调平旋转，应用到右侧视图。第一次选点后，切换零位使用该帧冻结的姿态。左侧 RGB 叠加、原始 XYZ、平面拟合、目标几何、A–B 距离和录制数据保持不变。关闭自动调平或没有匹配姿态时，点云沿用原始轴向。主窗口的独立点云继续使用 `Session::levelAt`。
 
 ToF 相对 RGB 的安装角度、IMU 到相机的旋转、整机显示方向各自独立。工作台读取当前采集的能力和安装角度，不自动写入相机。角度变化使旧投影失效，原始测量保留。参考叠加仅用于声明为 90° 的实物或自带模拟场景。相机声明优先于 SDK 按设备身份保存的本地选择。
 
 正常版的 `DepthSdkClient` 通过 `Motion::Startup` 在停采空闲时配置 IMU。已保存设备先撤销待执行的开流，USB 登记则等首次连接成功，确认当前档位有 IMU 能力才停采一次并重启。低版本服务仍使用 RGB 和 ToF。回调复制三路数据到 `Motion::Session`，IMU 的所有有效样本参与计算，窗口只按刷新率读取结果。写盘线程有独立的容量上限，异常或停采时异步排空。姿态与点云按板端采集代次和时间匹配，调平只参与渲染。独立离线入口由 `Motion::Player` 使用同一数据格式驱动独立会话。参见 [IMU 与 RGB-D](MOTION_RGBD.md)。
 
-正常版的独立离线窗口用 `Motion::SlamPanel` 驱动文件分析子进程，`Motion::SlamResult` 校验会话、帧索引、位姿、统计和点云后才替换当前显示。`tools/motion_lab/slam.py` 将时钟、视觉惯性轨迹、原生深度约束和关键帧图分开处理。回环可合并地图，不能抹去中断。单目分支独立运行时只读 RGB、IMU 载荷。`euroc.py` 在估计落盘后才读参考真值。接口和数据边界见[离线 SLAM](SLAM_OFFLINE.md)。
+正常版 [实机录制页](../sensors/motion/MotionCapturePage.cpp) 在现有成像会话上预览 RGB、ToF 和 IMU。点击开始时记录采集代次和三路进度，在同一代次收到三路新数据后启动写盘，超时可重试。写盘完成后检查清单来源、状态与计数，再向独立的回放窗口传入本次文件。回放和模拟窗口不允许从界面录制，独立离线脚本没有连接实机的入口。
+
+正常版的回放窗口用 `Motion::SlamPanel` 驱动文件分析子进程，`Motion::SlamResult` 校验会话、帧索引、位姿、统计和点云后才替换当前显示。`tools/motion_lab/slam.py` 将时钟、视觉惯性轨迹、原生深度约束和关键帧图分开处理。回环可合并地图，不能抹去中断。单目分支独立运行时只读 RGB、IMU 载荷。`euroc.py` 在估计落盘后才读参考真值。接口和数据边界见[离线 SLAM](SLAM_OFFLINE.md)。
 
 普通和高精度板端档请求 mode24 和 mode25，传感器设置由配套设备服务管理。原生深度通过扩展回调取得径向米制数据、SNR 和有效图，重建测量采集和点云需要的同帧距离码。SDK 将缺测径向距离置零。普通采集和 SYN1 均在扩展回调内获取同帧 SDK XYZ，按设备身份、会话代次、采集标识、档位、帧序号和时间戳核对。普通采集以传感器坐标显示，缺少同帧 XYZ 时清空点云。SYN1 沿用已知装配下的参考投影。F6 射线仍用于旧离线记录和主机模型校正。SDK 采集标识按非空不透明字符串比较，旧 IPC 格式和主机融合的启动身份校验保留。
 
@@ -150,7 +160,7 @@ SDK 回调的 RGB 解码时间属于主机单调时钟。ToF 采集时间属于�
 | `assets/camera/microrgbd/`、`Component_motion.qrc` | 正常版 IMU 姿态窗口的 MicroRGBD 外壳、前盖、圆形和矩形光窗网格。仅用于绘制，见[姿态模型说明](MOTION_RGBD.md#姿态模型) |
 | `assets/tactile/`、`models/tactile/` | 磁触觉布局与 PLY 表面 |
 | `archives/cad/tactile/` | 三种触觉的 STEP 原件；由 `models/tactile/surface_layouts.json` 相对定位并记录 SHA256，不参与运行 |
-| `assets/tactile_glove/`、`archives/cad/tactile_glove/hollowed/` | 正常版编译的左右手镂空 PLY，以及对应的两份定版 STL |
+| `assets/tactile_glove/`、`archives/cad/tactile_glove/hollowed/` | 手套模块编译的左右手镂空 PLY，以及对应的两份定版 STL |
 | `archives/validation/` | 历史构建日志、验证归档、逐文件 SHA-256 清单和原路径索引 |
 | `SensorResources.qrc`、`Component_depth.qrc`、`Component_tactile.qrc` | 编译进程序的翻译、相机校正图和触觉表面 |
 | `translations/` | TS 源和 lrelease 生成的 QM；QM 随资源编译 |
@@ -163,15 +173,17 @@ SDK 回调的 RGB 解码时间属于主机单调时钟。ToF 采集时间属于�
 
 新增源码、头文件和资源时同步维护编译、MOC、RCC 和 filters。修改翻译必须运行 lrelease。
 
-`tools/prepare_glove_meshes.py` 直接从 `archives/cad/tactile_glove/hollowed/` 中的两份定版 STL 生成同名 PLY。腕口盲孔的孔口约 37 × 11 mm，中心深 52 mm。PLY 按米存储顶点，`ambient` 字段记录内腔亮度随深度的衰减。正常版通过 `Component_tactile_glove.qrc` 编入并加载 `left_glove_hollow.ply` 和 `right_glove_hollow.ply`。`TactileGloveModel.cpp` 以右手 XY 坐标定义 13 个阵列，对左右网格分别取掌面交点。
+`tools/prepare_glove_meshes.py` 直接从 `archives/cad/tactile_glove/hollowed/` 中的两份定版 STL 生成同名 PLY。腕口盲孔的孔口约 37 × 11 mm，中心深 52 mm。PLY 按米存储顶点，`ambient` 字段记录内腔亮度随深度的衰减。两版的手套模块通过 `Component_tactile_glove.qrc` 编入并加载 `left_glove_hollow.ply` 和 `right_glove_hollow.ply`。`TactileGloveModel.cpp` 以右手 XY 坐标定义 13 个指部阵列和两个可选掌贴，对左右网格分别取掌面交点。
 
 拇指指根和指尖阵列在右手网格的 XY 平面整体偏移 (+3.5, +0.4) mm，再投影到指腹表面。左手镜像该位移。阵列之间的补点、热图和合力箭头沿用调整后的位置。
 
-手套以 100 Hz 为模拟目标频率。实机由 `TactileGloveSdk` 在单个工作线程内打开、启动、读取、停止和释放 CXWL Touch Glove SDK 2.4.0 会话。读取超时 25 ms，待处理快照队列上限 256 帧，队列从空变为非空时才通知界面。阻塞超过容量会淘汰最旧帧，后续由整手序号差记录缺帧。UDP 与录制经过同一个 SDK 解码器。三种输入都使用 `GloveStream` 处理有效性、整手和分区序号、复用、重启、过期与置零。SDK 独立健康跟踪器按当前安装表启用槽位，告警只参与提示。
+手套模拟频率上限为 50 Hz。实机由 `TactileGloveSdk` 在单个工作线程内打开、启动、读取、停止和释放 CXWL Touch Glove SDK 2.4.0 会话。读取超时 25 ms，待处理快照队列上限 256 帧，队列从空变为非空时才通知界面。阻塞超过容量会淘汰最旧帧，后续由整手序号差记录缺帧。UDP 与录制经过同一个 SDK 解码器。三种输入都使用 `GloveStream` 处理有效性、整手和分区序号、复用、重启、过期与置零。SDK 独立健康跟踪器按当前安装表启用槽位，告警只参与提示。
 
 实测视口和曲线按 16 ms 周期合并刷新，重复保持的读数跳过视口重绘。数值表刷新间隔至少 32 ms，概览通常每 100 ms 更新，选点、置零和回放定位立即生效。曲线最多显示最近 10 秒的有效观测。录制保留原始 TGLV 包与单独的上下文，回放独立调度，拖动时先定位到目标时刻之前的可见历史再正序重建。CSV 导出在后台执行。视口概览只读已映射、过滤和置零的物理点，分区和峰值定位复用同一个选点入口。详见[手套接入与回放](TOUCHGLOVE_OFFLINE.md)。
 
-手套每个区域按 SDK 的安装文件和标准插值权重引用 26、18、8 点之一的布局。P 点在三维、列表和曲线中共享局部身份。18 点指尖的标准插值在顶排两个 P 之间的三分之一和三分之二处各补一个 I，整片共 58 点。26 点拇指尖顶排取中点，各排之间分别错开补 3、4、4、4、4 个 I，整片共 46 点。两类指尖的顶排均以梯形衔接下一排。8 点贴片以中央 60% 的纵向跨度布置两排 P，分别在间距的三分之一和三分之二处插入一排 I，横向半间距采样得到 4×7 个显示点。密度偏好用 native／standard 保存，首次读取兼容旧值 25、45、49、81。
+A3 和 E3 分别使用 SDK 位置 13、14 的前 21 个槽。SDK 仍接收 26 个槽，位置 15 保持预留。两块掌贴的阵列轴均朝 P1 端，A3 朝腕部，E3 朝小指根。沿短边先排三个点，再沿长边推进七列。局部 UV 网格经双线性插值得到 65 个显示点。掌贴共用聚焦视角，各自计算读数、热图与合力。整手置零只要求指部齐全，纳入当时有效的掌贴。SDK 健康掩码仍限指部。
+
+手指各区域按 SDK 的安装文件和标准插值权重引用 26、18、8 点之一的布局。P 点在三维、列表和曲线中共享局部身份。18 点指尖的标准插值在顶排两个 P 之间的三分之一和三分之二处各补一个 I，整片共 58 点。26 点拇指尖顶排取中点，各排之间分别错开补 3、4、4、4、4 个 I，整片共 46 点。两类指尖的顶排均以梯形衔接下一排。8 点贴片以中央 60% 的纵向跨度布置两排 P，分别在间距的三分之一和三分之二处插入一排 I，横向半间距采样得到 4×7 个显示点。密度偏好用 native／standard 保存，首次读取兼容旧值 25、45、49、81。
 
 「法向力与切向力」模式用 Fz 为贴面点着色。「法向力热图与切向力」通过手套表面深度反投影，将可见指腹像素映射到阵列行列坐标。每个像素缓存最多四个原始测点的索引、插值权重和阵列外的衰减距离。视角或覆盖范围改变时重建映射。固定视角下按贴片缓存热图，只有法向读数、可见性、配对或色标改变才重绘对应像素。失效区会清除旧颜色。流畅模式在复用的透明图层上批量绘制点阵，每帧只清理、合成实际覆盖的矩形。
 
@@ -222,7 +234,7 @@ SDK 回调的 RGB 解码时间属于主机单调时钟。ToF 采集时间属于�
 
 ## 运行和客户环境
 
-成像和磁触觉模块使用原生 C++/Qt、TensorRT 与原生 RV 控制。正常版手套运行时加载本地 CXWL Glove DLL。Python 仅用于开发脚本和可选的旧 UDP 发送器，部分验证需要 NumPy。
+成像和磁触觉模块使用原生 C++/Qt、TensorRT 与原生 RV 控制。两版手套模块运行时加载本地 CXWL Glove DLL。Python 仅用于开发脚本和可选的旧 UDP 发送器，部分验证需要 NumPy。
 
 运行包需要 Qt DLL 和插件、CXWL Depth Camera SDK 和 FFmpeg、工程控制 worker 及模型运行时，以及匹配 v143 构建的 x64 VC++ 运行库。主机 FP16 模型需要兼容的 NVIDIA RTX GPU 和驱动。本地模型包携带 TensorRT 与所需的 CUDA 用户态运行库。板端需要配套原生采集服务和受信任档案。串口设备需要对应硬件驱动，配置目录需要可写。
 

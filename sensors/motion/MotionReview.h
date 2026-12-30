@@ -24,6 +24,8 @@ public:
     bool load(const QString &path);
     void refresh();
     bool running() const;
+signals:
+    void processingChanged();
 protected:
     void showEvent(QShowEvent *) override;
     void changeEvent(QEvent *) override;

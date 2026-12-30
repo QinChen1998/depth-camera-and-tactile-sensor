@@ -56,6 +56,15 @@ def norm_squared(values, size):
 
 def validate_attitude(m):
     require(abs(norm_squared(m.get("chip_to_camera_wxyz"), 4)-1.) < .001, "Invalid mounting orientation")
+    if "imu_correction" in m:
+        c = m["imu_correction"]
+        require(m["mount_calibrated"] and "index_sha256" in m and isinstance(c, dict)
+                and type(c.get("schema")) is int and c["schema"] == 1
+                and type(c.get("positions")) is int and c["positions"] in (5, 6)
+                and norm_squared(c.get("accel_bias_m_s2"), 3) < 1.2**2
+                and norm_squared(c.get("gyro_bias_rad_s"), 3) < .085**2
+                and norm_squared(c.get("accel_scale"), 3) > 0
+                and all(.9 < x < 1.1 for x in c["accel_scale"]), "Invalid IMU correction")
     seed = m["initial_pose"]
     if seed:
         require(all(type(seed.get(k)) is int and 0 < seed[k] < 2**63 for k in ("seq", "board_ns"))
@@ -193,6 +202,8 @@ class Recording:
                     digest.update(line)
                 if bound and not index:
                     require(all(type(j.get(k)) is type(m[k]) and j[k] == m[k] for k in IDENTITY)
+                            and ("imu_correction" in j) == ("imu_correction" in m)
+                            and j.get("imu_correction") == m.get("imu_correction")
                             and ("sync_rgb_hz" in j) == ("sync_rgb_hz" in m)
                             and type(j.get("sync_rgb_hz", 0)) is int and j.get("sync_rgb_hz", 0) == self.sync_hz
                             and ("tof_mount_degrees" in j) == ("tof_mount_degrees" in m)
@@ -200,7 +211,7 @@ class Recording:
                             and j.get("tof_mount_degrees", -1) == orientation,
                             "Index belongs to another capture")
                 else:
-                    require(not any(k in j for k in IDENTITY+("tof_mount_degrees", "sync_rgb_hz")), "Unexpected or incomplete capture identity")
+                    require(not any(k in j for k in IDENTITY+("tof_mount_degrees", "sync_rgb_hz", "imu_correction")), "Unexpected or incomplete capture identity")
                 kind = j["stream"]
                 require(kind in self.events, "Unexpected stream")
                 event = Event(j["seq"], j["source_ns"], j["elapsed_ns"], j["offset"], j["bytes"],
@@ -324,7 +335,7 @@ class Recording:
                   & (uv[:, 0] < self.width) & (uv[:, 1] < self.height))
         return cells[inside], xyz[inside], uv[inside]
 
-    def imu(self, seconds=None, *, origin_ns=None, padding_s=.5, include_ticks=False):
+    def imu(self, seconds=None, *, origin_ns=None, padding_s=.5, include_ticks=False, correct_accel=True):
         blocks, spans = [], []
         previous, epoch, segment = 0, -1, 0
         for e in self.events["imu"]:
@@ -349,5 +360,10 @@ class Recording:
         cuts = np.cumsum(np.r_[True, (dt <= 0) | (dt > 5000000) | ~valid[1:] | ~valid[:-1] | (np.diff(labels)!=0)])
         times = (time[valid]-(self.origin if origin_ns is None else origin_ns))*1.e-9
         require(np.all(np.diff(times)>0), "Non-monotonic fitted IMU times")
-        result = times, raw["gyro"][valid].astype(float), raw["acc"][valid].astype(float), cuts[valid]
+        acc = raw["acc"][valid].astype(float)
+        c = self.meta.get("imu_correction")
+        if c and correct_accel:
+            acc = (acc - c["accel_bias_m_s2"]) * c["accel_scale"]
+        # The seed is the total gyro bias, expressed on camera axes.
+        result = times, raw["gyro"][valid].astype(float), acc, cuts[valid]
         return result+(raw["tick"][valid],) if include_ticks else result

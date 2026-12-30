@@ -58,6 +58,8 @@ private:
     void saveCurrentFrame();
     void chooseDiagnosticRecordingFolder();
     void updateDiagnosticRecording();
+    bool clipActive() const;
+    bool depthorSelected() const;
     void editNativeTofRotation();
     void syncNativeTofRotation();
     QWidget *createProjectionControls();
@@ -70,6 +72,7 @@ private:
     QWidget *m_diagnosticsRow = nullptr;
     QPushButton *m_tofPointsButton = nullptr, *m_pairedRgbButton = nullptr;
     QWidget *m_projectionControls = nullptr;
+    QCheckBox *m_fusionUnit = nullptr;
     QLabel *m_projectionOffsetLabel = nullptr;
     QPushButton *m_resetProjectionOffset = nullptr;
     QPushButton *m_recordButton = nullptr, *m_openRecording = nullptr;
@@ -77,6 +80,11 @@ private:
     QTimer *m_recordTimer = nullptr;
     std::unique_ptr<RvDepthDiagnostic::SequenceRecorder> m_recorder;
     QString m_recordingFolder;
+#ifndef DCTS_CUSTOMER_BUILD
+    std::unique_ptr<class DepthorClip> m_clip;
+    QString m_clipModel;
+    quint64 m_clipEpoch=0;
+#endif
     QCheckBox *m_saveCamera = nullptr;
     QCheckBox *m_blackOutsideRange = nullptr;
     QComboBox *m_colorMode = nullptr;

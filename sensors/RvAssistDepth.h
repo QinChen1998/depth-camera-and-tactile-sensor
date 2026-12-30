@@ -19,7 +19,8 @@ public:
     void setEnabled(bool enabled);
     void setHostModel(const QString &model);
     void cancel(const QString &reason);
-    void submitHd(const QImage &rectifiedPreview,const QJsonObject &source,quint64 epoch,const QByteArray &nativeSamples={},const QByteArray &planarInput={});
+    void submitHd(const QImage &rectifiedPreview,const QJsonObject &source,quint64 epoch,const QByteArray &nativeSamples={},const QByteArray &planarInput={},
+                  const QVector<RvTofFrame::SensorPoint> &xyz={});
     // Pure conversion; safe on the bounded RGB preparation worker.
     static QByteArray preparePlanarInput(const QImage &image);
     void setInputRotationDegrees(int degrees);
@@ -41,7 +42,7 @@ signals:
     void frameRejected(const QJsonObject &metadata,const QString &reason);
 private:
     friend int runRvAssistDepthTests(const QString &reportPath);
-    struct Input {QImage camera;RvTofFrame tof;quint64 epoch=0,request=0;qint64 receivedMs=0;QByteArray planarInput;};
+    struct Input {QImage camera;RvTofFrame tof;quint64 epoch=0,request=0;qint64 receivedMs=0;QByteArray planarInput;QByteArray projected;};
     void startWorker();
     bool takePending();
     void sendLatest();
@@ -60,6 +61,7 @@ private:
     quint64 m_lastHdTofSequence=0;
     qint64 m_lastHdTofTimestampNs=0;
     QByteArray m_lastHdTofSamples;
+    QVector<RvTofFrame::SensorPoint> m_lastHdXyz;
     QJsonObject m_lastHdTofContext;
     RvAssistFusion::ScaleContinuity m_scale;
     QPoint m_projectionOffset;

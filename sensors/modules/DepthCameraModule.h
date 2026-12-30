@@ -39,6 +39,9 @@ private:
     void setupSession();
     void createPanels();
     void showMotion(int page);
+#ifndef DCTS_CUSTOMER_BUILD
+    void showPlayback(const QString &path,int page);
+#endif
     RvDeviceManagerDialog *showDeviceManager(bool modal = false);
     void offerBoardImport(const QString &id, quint64 revision);
 
@@ -49,9 +52,11 @@ private:
     QPointer<RvDeviceManagerDialog> m_devices;
     QPointer<MeasurementCaptureDialog> m_measurement;
     QPointer<Motion::Window> m_motionWindow;
+    QPointer<Motion::Window> m_playbackWindow;
     QPointer<QMessageBox> m_inferenceWarning;
     QAction *m_deviceAction = nullptr, *m_measurementAction = nullptr;
-    QAction *m_motionAction = nullptr, *m_recordAction = nullptr;
+    QAction *m_motionAction = nullptr, *m_recordAction = nullptr, *m_facesAction = nullptr;
+    QAction *m_playbackAction = nullptr;
     bool m_closing = false, m_tunerCloseReady = false;
 };
 } // namespace Workbench

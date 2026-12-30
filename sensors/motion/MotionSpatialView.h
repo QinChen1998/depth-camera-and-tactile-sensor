@@ -15,6 +15,7 @@ class SpatialView final : public QWidget {
     Q_OBJECT
 public:
     explicit SpatialView(Session *session,QWidget *parent=nullptr);
+    void setLevelReference(LevelReference reference);
     void refresh();
 protected:
     void changeEvent(QEvent *) override;
@@ -40,6 +41,7 @@ private:
     Packet m_depth,m_video;
     Plane m_plane;
     quint64 m_serial=0;
-    std::optional<QQuaternion> m_correction;
+    LevelReference m_reference=LevelReference::UsbUp;
+    std::optional<Pose> m_matchedPose;
 };
 } // namespace Motion

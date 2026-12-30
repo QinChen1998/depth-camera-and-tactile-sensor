@@ -56,6 +56,7 @@ QJsonObject infoJson(const RecordingInfo &info) {
         {"tof_height",gridFor(info.mode).height()}, {"tof_planes",TofPlanes},
         {"imu_record","CxwlDepthImuSample_LE80"}, {"imu_axes","chip"}, {"hardware_synchronized",false},
         {"clocks",clockDomains(info.syncRgbHz)}};
+    if (info.correction) meta["imu_correction"]=info.correction->json();
     if (info.syncRgbHz) {
         meta["synchronization"]="SYN1";
         meta["sync_rgb_hz"]=info.syncRgbHz;
@@ -103,6 +104,7 @@ bool Recorder::start(const QString &parent, const RecordingInfo &info, QString &
     if (open() || parent.isEmpty() || !QDir(parent).exists() || info.mode < 1 || info.mode > 6
         || info.generation.isEmpty() || info.generation.size()>128 || info.epoch>INT64_MAX
         || (info.syncRgbHz!=0 && info.syncRgbHz!=15 && info.syncRgbHz!=30)
+        || (info.correction && (!info.calibrated || !info.correction->valid()))
         || !validRotation(info.mount) || !enoughSpace(parent)) {
         error = tr("Check the destination and available disk space."); return false;
     }
@@ -237,6 +239,7 @@ void Recorder::write() {
             entry["sdk_mode"]=int(p.mode);
             entry["simulated"]=m_info.simulated;
             entry["tof_mount_degrees"]=m_info.tofMount;
+            if (m_info.correction) entry["imu_correction"]=m_info.correction->json();
             entry["host_start_ns"]=start;
             if (m_info.syncRgbHz) entry["sync_rgb_hz"]=m_info.syncRgbHz;
         }
@@ -285,6 +288,7 @@ void Recorder::write() {
 }
 
 void Reader::close() {
+    m_rgbFrames=m_invalidImuTimes=0;
     m_index.clear();
     m_sessionHash.clear();
     m_info = {}; m_start=0; m_rgbSize={};
@@ -352,6 +356,10 @@ bool Reader::open(const QString &source, QString &error) {
         if (!m_files[i].open(QIODevice::ReadOnly)) return reject();
     }
     const bool bound=meta.contains("index_sha256");
+    if (meta.contains("imu_correction")) {
+        m_info.correction=ImuCorrection::read(meta["imu_correction"].toObject());
+        if (!bound || !m_info.calibrated || !m_info.correction) return reject();
+    }
     QCryptographicHash indexHash(QCryptographicHash::Sha256);
     std::array<qint64,3> offsets{}, counts{}, sequences{}, clocks{}, gaps{};
     if (!bound && !tofMount.isUndefined()) return reject();
@@ -363,7 +371,7 @@ bool Reader::open(const QString &source, QString &error) {
         if (bound) indexHash.addData(bytes);
         const auto e=QJsonDocument::fromJson(bytes).object();
         // Accept unbound legacy schema 1 only if it has no partial identity.
-        for (const auto key:{"session_epoch","capture_generation","sdk_mode","simulated","host_start_ns","tof_mount_degrees","sync_rgb_hz"}) {
+        for (const auto key:{"session_epoch","capture_generation","sdk_mode","simulated","host_start_ns","tof_mount_degrees","sync_rgb_hz","imu_correction"}) {
             if (bound && m_index.isEmpty()) {
                 if (e[key]!=meta[key]) return reject();
             } else if (e.contains(key)) return reject();
@@ -420,6 +428,8 @@ bool Reader::open(const QString &source, QString &error) {
         || flagged!=meta["imu_discontinuities"].toInteger(-1) || hasGaps!=m_info.gaps
         || invalidTimes<0 || invalidTimes>counts[2]
         || (bound && meta["index_sha256"]!=QString::fromLatin1(indexHash.result().toHex()))) return reject();
+    m_rgbFrames=counts[0];
+    m_invalidImuTimes=invalidTimes;
     m_sessionHash=QCryptographicHash::hash(header,QCryptographicHash::Sha256).toHex();
     return true;
 }

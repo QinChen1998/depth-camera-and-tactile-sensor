@@ -174,7 +174,7 @@ void TactileGloveCanvas::HousingLayer::prepare(QSize size, double ratio, bool he
     }
 }
 
-void TactileGloveCanvas::rasterize(const tactileGlove::Model &glove)
+void TactileGloveCanvas::rasterize(const tactileGlove::Model &glove, tactileGlove::Hand hand)
 {
     const int width = m_context.image.width(), height = m_context.image.height();
     struct Target { QRgb *pixels; float *depth; quint8 *owners, *palmarShade; };
@@ -193,8 +193,10 @@ void TactileGloveCanvas::rasterize(const tactileGlove::Model &glove)
     const auto *shades = glove.shades.constData();
     const auto *owners = glove.faceFingers.constData();
     const auto *fingers = glove.vertexFingers.constData();
+    const bool palmFocus = m_focusId == tactileGlove::fingerId(hand, tactileGlove::Finger::Palm);
     const auto emphasis = [&](quint32 index) {
         const auto vertex = fingers[index];
+        if (palmFocus) return int(vertex.palmEmphasis);
         return vertex.id == m_focusId ? int(vertex.emphasis) : 0;
     };
     for (qsizetype i = 0, count = glove.indices.size(); i < count; i += 3) {
@@ -354,7 +356,7 @@ void TactileGloveCanvas::setReadings(const tactileGlove::Readings &raw, const ta
     for (int array = 0; array < tactileGlove::ArrayCount; ++array) {
         auto &gap = m_alignedGaps[array];
         const bool paired = m_updateUs[array] && alignedGaps && (*alignedGaps)[array] &&
-                            array % tactileGlove::RegionsPerHand + 1 < tactileGlove::RegionsPerHand;
+                            array % tactileGlove::RegionsPerHand + 1 < tactileGlove::FingerRegions;
         if (paired != gap.has_value()) redraw = true;
         if (!paired) gap.reset();
         tactile::Force sum;
@@ -444,8 +446,8 @@ TactileGloveCanvas::Camera TactileGloveCanvas::framedCamera(int finger, double p
     QVector3D target;
     auto half = sceneSize() * .5f;
     if (finger) {
-        const auto hand = Hand((finger - 1) / tactileGlove::FingersPerHand);
-        const auto &bounds = model(hand).fingerBounds[(finger - 1) % tactileGlove::FingersPerHand];
+        const auto hand = Hand((finger - 1) / tactileGlove::FocusAreasPerHand);
+        const auto &bounds = model(hand).fingerBounds[(finger - 1) % tactileGlove::FocusAreasPerHand];
         target = (bounds.minimum + bounds.maximum) * .5f + handOffset(hand);
         half = (bounds.maximum - bounds.minimum) * .5f;
     }
@@ -575,7 +577,7 @@ void TactileGloveCanvas::ensureHousing()
             const auto p = projection.project(point + offset);
             *out++ = {float(p.x() * ratio), float(p.y() * ratio), p.z() > 0 ? 1.f / p.z() : 0.f};
         }
-        rasterize(glove);
+        rasterize(glove, hand);
     }
     if (heatmap) {
         mapPressureSurface(m_context, projection, false);
@@ -679,7 +681,12 @@ void TactileGloveCanvas::drawForces(QPainter &painter, const TactileProjection &
     const Painter glyphs(painter, projection, resultantColor(palette()), m_options.arrowWidth);
     QVector<Dot> dots;
     const bool smooth = RenderingSettings::instance()->lowCostRendering();
-    const int capacity = (m_hands == tactileGlove::DisplayHands::Both ? 2 : 1) * (m_options.interpolated ? 502 : 162);
+    int capacity = 0;
+    for (int r = 0; r < tactileGlove::RegionsPerHand; ++r) {
+        const auto &layout = tactileGlove::patchLayout(r);
+        capacity += m_options.interpolated ? int(layout.sites.size()) : layout.nativeCount;
+    }
+    if (m_hands == tactileGlove::DisplayHands::Both) capacity *= 2;
     if (m_options.mode != DisplayMode::NormalHeatmapShear) dots.reserve(capacity);
     m_hits.reserve(capacity);
     struct Resultant { QVector3D anchor; Arrow arrow; };
@@ -878,11 +885,16 @@ TactileGloveCanvas::FingerSelection TactileGloveCanvas::fingerSelectionAt(const 
     const int id = layer.owners[at];
     if (!id) return {};
 
-    const auto hand = Hand((id - 1) / FingersPerHand);
-    const auto finger = Finger((id - 1) % FingersPerHand);
+    const auto hand = Hand((id - 1) / FocusAreasPerHand);
+    const auto finger = Finger((id - 1) % FocusAreasPerHand);
     const TactileProjection projection(size(), m_camera.target, m_camera.distance, m_camera.pitch, m_camera.yaw);
     const QPointF pixelCenter((x + .5) / ratio, (y + .5) / ratio);
     const auto surface = projection.unproject(pixelCenter, 1.f / layer.inverseDepth[at]) - handOffset(hand);
+    if (finger == Finger::Palm) {
+        PressureSample sample;
+        if (!locatePressureSample(hand, finger, surface, false, sample) ||
+            !visibleValues(arrayIndex(hand, sample.nearRegion))) return {};
+    }
     FingerSelection selection{id};
     float closestDistance = std::numeric_limits<float>::infinity();
     for (const auto &region : model(hand).regions) {

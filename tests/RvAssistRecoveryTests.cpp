@@ -232,8 +232,16 @@ int runRvAssistRecoveryTests(const QString &path){
             check(QString("SDK_NATIVE48_PAIR_BUDGET_%1").arg(delta,0,'f',3),
                 fuseGlobalScale(mono,pair,cal,view).ok()==(std::abs(delta)<=165.));
         }
+#ifndef DCTS_CUSTOMER_BUILD
+        for (int flags:{0,8,16,24,32,40,48,56,1,2,4,9,64,128,192,256,-1}) {
+            tof.metadata["tof_warning_flags"]=flags;
+            check(QString("PORTRAIT_NATIVE48_WARNING_%1").arg(flags),
+                fuseGlobalScale(mono,tof,cal,view).ok()==(flags>=0 && flags<=56 && flags%8==0));
+        }
+#else
         tof.metadata["tof_warning_flags"]=16;
         check("PORTRAIT_NATIVE48_WARNED_MEASUREMENT_REJECTED",!fuseGlobalScale(mono,tof,cal,view).ok());
+#endif
         tof.metadata["tof_warning_flags"]=0;
         tof.metadata["assist_experiment"]="G";
         check("PORTRAIT_G_ACCEPTS_FRESH_MEASUREMENT",tof.isValidForHostFusion());

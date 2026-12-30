@@ -29,8 +29,10 @@
     <ClInclude Include="tests\MotionTests.h"/>
     <ClCompile Include="tests\MotionTests.cpp"/>
     <ClCompile Include="tests\MotionLiveValidation.cpp"/>
+    <ClCompile Include="tests\Fusion640Validation.cpp"/>
     <QtMoc Include="sensors\motion\MotionWindow.h"/>
     <ClCompile Include="sensors\motion\MotionWindow.cpp"/>
+    <ClCompile Include="sensors\motion\MotionCapturePage.cpp"/>
     <QtMoc Include="sensors\motion\MotionInstrument.h"/>
     <ClCompile Include="sensors\motion\MotionInstrument.cpp"/>
     <ClInclude Include="sensors\motion\MotionCameraBody.h"/>
@@ -43,6 +45,10 @@
     <ClCompile Include="sensors\motion\MotionGeometry.cpp"/>
     <ClInclude Include="sensors\motion\MotionData.h"/>
     <ClCompile Include="sensors\motion\MotionData.cpp"/>
+    <ClInclude Include="sensors\motion\MotionCalibration.h"/>
+    <ClCompile Include="sensors\motion\MotionCalibration.cpp"/>
+    <QtMoc Include="sensors\motion\MotionCalibrationDialog.h"/>
+    <ClCompile Include="sensors\motion\MotionCalibrationDialog.cpp"/>
     <ClInclude Include="sensors\motion\MotionRecording.h"/>
     <ClCompile Include="sensors\motion\MotionRecording.cpp"/>
     <ClInclude Include="sensors\motion\MotionStartup.h"/>
@@ -73,6 +79,7 @@
     <ClInclude Include="sensors\RvInferenceRuntime.h"/>
     <ClCompile Include="sensors\RvDepthCoverage.cpp"/>
     <ClCompile Include="sensors\RvDepthDiagnostic.cpp"/>
+    <ClCompile Include="sensors\DepthorClip.cpp"/>
     <ClCompile Include="sensors\RvDepthView.cpp"/>
     <ClCompile Include="sensors\RvDeviceManagerDialog.cpp"/>
     <ClCompile Include="sensors\RvDeviceStore.cpp"/>
@@ -83,6 +90,7 @@
     <ClCompile Include="sensors\RvSessionBenefit.cpp"/>
     <ClCompile Include="tests\BenefitPreviewValidation.cpp"/>
     <ClCompile Include="sensors\RvSessionSdk.cpp"/>
+    <ClCompile Include="sensors\Fusion640Geometry.cpp"/>
     <ClCompile Include="sensors\RvTunerController.cpp"/>
     <ClCompile Include="sensors\RvTunerProtocol.cpp"/>
     <ClCompile Include="sensors\RvTunerWidget.cpp"/>
@@ -152,8 +160,12 @@
     <ClInclude Include="sensors\RvAssistFusion.h"/>
     <ClInclude Include="sensors\RvCameraStream.h"/>
     <ClInclude Include="sensors\RvCameraView.h"/>
+    <ClInclude Include="sensors\Fusion640.h"/>
+    <ClInclude Include="sensors\HostTofWarnings.h"/>
+    <ClInclude Include="sensors\Fusion640Geometry.h"/>
     <ClInclude Include="sensors\RvDepthCoverage.h"/>
     <ClInclude Include="sensors\RvDepthDiagnostic.h"/>
+    <ClInclude Include="sensors\DepthorClip.h"/>
     <ClInclude Include="sensors\RvDepthView.h"/>
     <ClInclude Include="sensors\DepthMeasurement.h"/>
     <QtMoc Include="sensors\RvDeviceManagerDialog.h"/>

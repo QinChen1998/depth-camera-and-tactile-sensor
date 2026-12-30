@@ -7,6 +7,7 @@
 #include "RvDepthCoverage.h"
 #include "RvAssistFusion.h"
 #include "RvDepthDiagnostic.h"
+#include "Fusion640Geometry.h"
 #include <QtGui/QHideEvent>
 #include <QtGui/QShowEvent>
 #include <condition_variable>
@@ -166,7 +167,7 @@ bool RvDepthView::setDepth(const QByteArray &bytes,const QJsonObject &metadata,c
     setProperty("sidePredictionActive",false);setProperty("sidePredictionPixels",0);
     const int width=metadata["width"].toInt(),height=metadata["height"].toInt();
     const auto model=metadata["assist_host_model"].toString();
-    const auto &view=RvCameraView::outputProfile(model);
+    const auto view=RvCameraView::forFrame(RvCameraView::outputProfile(model),metadata);
     const bool hostGrid=RvCameraView::isHostDepth(model)&&RvCameraView::validOutputGrid(metadata)
         &&metadata["depth_K"].toArray()==RvCameraView::intrinsics(view)
         &&metadata["rectify_map_sha256"]==QLatin1String(view.mapSha)
@@ -201,7 +202,9 @@ bool RvDepthView::setDepth(const QByteArray &bytes,const QJsonObject &metadata,c
     depthOverlay={};
     if(hostGrid&&!radial&&pairedRgb.size()==depthSize){
         depthOverlay.rgb=pairedRgb;
-        if(RvDepthDiagnostic::matchesPairedNative(metadata,tof)){
+        if(Fusion640::find(model)) {
+            if (Fusion640::paired(metadata,tof)) depthOverlay.native=tof;
+        } else if(RvDepthDiagnostic::matchesPairedNative(metadata,tof)){
             depthOverlay.native=tof;
             if(fit["dtof_corrected"]==true)
                 depthOverlay.adopted=fit["used_native_indices"].toArray();
@@ -251,6 +254,14 @@ std::vector<RvDepthView::TofPoint> RvDepthView::projectTofPoints()const
     const auto &frame=imageOverlay.native;
     if(frame.samples.isEmpty())
         return {};
+    if (Fusion640::find(frame.metadata["assist_host_model"].toString())) {
+        const auto anchors=Fusion640::project(frame);
+        std::vector<TofPoint> points;
+        points.reserve(anchors.size());
+        for (const auto &a : anchors)
+            points.push_back({QPointF(a.u+.5,a.v+.5),a.z,true});
+        return points;
+    }
     const auto fov=frame.metadata.value("dtof_fov_correction").toInt(frame.metadata["tof_fov_correction"].toInt(-1));
     const auto &cal=RvAssistFusion::calibrationForNativeGrid(fov,frame.columns(),frame.rows());
     if(!cal.valid||frame.sampleCount()!=cal.nativeCount())

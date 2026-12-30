@@ -57,7 +57,7 @@ class Matrix:
         self.build = build
         self.receipt = json.loads((build / 'desktop-imaging.json').read_text(encoding='utf-8-sig'))
         self.edition = self.receipt['edition']
-        self.full = {'Normal': 7, 'Customer': 3}[self.edition]
+        self.full = 7
         self.variants = self.receipt['variants']
         source = build / 'test-setup' / 'validate-modules.exe'
         self.with_suites = with_suites
@@ -181,8 +181,6 @@ class Matrix:
                  ('/TYPE=full', '/COMPONENTS=magnetic_tactile'), ('/COMPONENTS=depth_camera,',),
                  ('/TYPE=not-supported',), ('/COMPONENTS=depth_camera', '/COMPONENTS=magnetic_tactile'),
                  ('/TYPE=custom', '/COMPONENTS=!depth_camera')]
-        if self.edition == 'Customer':
-            cases += [('/COMPONENTS=tactile_glove',), ('/COMPONENTS=depth_camera,tactile_glove',)]
         for i, args in enumerate(cases):
             self.install(app, f'invalid-{i}', *args, error=True)
             require(not app.exists(), 'Invalid command created a deployment')

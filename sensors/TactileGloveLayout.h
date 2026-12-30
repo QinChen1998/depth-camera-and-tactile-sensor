@@ -9,7 +9,12 @@
 
 namespace tactileGlove {
 inline constexpr int WireSlots = CXG_SLOT_COUNT;
-inline constexpr std::array<int, CXG_REGION_COUNT> SdkToRegion{1, 0, 4, 3, 2, 7, 6, 5, 10, 9, 8, 12, 11};
+inline constexpr int FingerRegions = CXG_REGION_COUNT;
+inline constexpr int PalmRows = 3, PalmColumns = 7, PalmPoints = PalmRows * PalmColumns;
+inline constexpr int ThumbPalm = CXG_PALM_THUMB, LittlePalm = CXG_PALM_LITTLE;
+inline constexpr int RegionsPerHand = LittlePalm + 1;
+static_assert(ThumbPalm == FingerRegions && LittlePalm == ThumbPalm + 1);
+inline constexpr std::array<int, RegionsPerHand> SdkToRegion{1, 0, 4, 3, 2, 7, 6, 5, 10, 9, 8, 12, 11, ThumbPalm, LittlePalm};
 using ArrayReadings = std::array<tactile::Force, WireSlots>;
 
 struct PointWeights {
@@ -22,7 +27,7 @@ struct LayoutSite {
     PointWeights source;
 };
 struct PatchLayout {
-    QVector<int> rows; // P identities follow the drawing from fingertip toward root.
+    QVector<int> rows; // Width of each cross-section, starting at the P1 end.
     int nativeCount = 0;
     int referencePoint = 0;
     QVector<LayoutSite> sites; // All P sites first; I sites are display-only.
